@@ -63,7 +63,20 @@ The radio manager, framer and deframer above it run as in flight, and the GDS re
 the flight framer writes (say how it frames in `run.gds_args`). `fprime-wsts run --gds`
 connects the two; without a GDS the relay drops downlink. What the GDS sends is applied as
 an action, so it is recorded and journaled, and in stepped time it falls between two ticks.
-Details: [Ground relay](../reference.md#ground-relay).
+
+When flight software does not hand the ground's bytes to a byte stream driver (a DMA engine
+behind a register interface component, a radio with a command protocol of its own), a model
+of that hardware stands between: it is the device on the hardware's endpoint, and the
+relay's flight side on an endpoint of its own.
+
+```yaml
+ground_relay:
+  endpoint: radioGround
+  model: radio            # a model of `models`; it is given `ground_endpoint` and opens a Wsts::GroundPort
+```
+
+The example's `cdh-radio.yaml` does this with a transparent transceiver,
+`mission-sim/Models/Transceiver`. Details: [Ground relay](../reference.md#ground-relay).
 
 ## Name instances
 

@@ -106,6 +106,7 @@ substitute:                      # explicit choices; override the catalog
 
 ground_relay:                    # a ground link that is not a socket (a radio behind a UART): carried to the GDS over TCP
   endpoint: radio                # the byte stream endpoint of the ground link's surrogate (see "Ground relay")
+  # model: radio                 # or: a model of `models` is the flight side of an endpoint of the relay's own
   backlog: 4194304               # bytes of downlink held while no GDS is connected (default 4 MiB; 0 drops them)
 
 telemetry: {bus: true, timing: true, links: true, models: true}   # what the generator adds (see "Simulation telemetry")
@@ -719,15 +720,30 @@ manager, the framer and deframer, is flight code.
   connects, but reads nothing from the GDS until the run is past that tick, so the replay
   and its check get only what the journal holds. A command sent while the restored run is
   paused there is applied once it is resumed or stepped.
+- **A model between.** When what flight software talks to is not the ground's byte stream (a
+  DMA engine on a register endpoint, a radio with a command protocol of its own), the relay
+  is given an endpoint of its own and a model is its flight side: `ground_relay: {endpoint:
+  radioGround, model: radio}`. The generated set-up gives that model the parameter
+  `ground_endpoint`, after it is attached on its own endpoint, and the model opens a
+  `Wsts::GroundPort` there (`Wsts/Core/GroundRelay.hpp`): `send()` towards the ground,
+  and a handler for what the ground sends, called on the thread that applies the uplink
+  action. What the model sends on the endpoint is recorded with `src: flight`, being the
+  flight side of it. In `responses` replay the model still hears the ground's actions,
+  while what it gave flight software is replayed from the recording as well; replay such a
+  run in `stimulus` mode, as a restore does. `mission-sim/Models/Transceiver` is the smallest
+  such model.
+- **Stopping.** The generated set-up calls `Control::beginStop()` and stops the relay in the
+  `stopTasks` phase: from there on an action from outside neither waits for a tick nor for
+  the work it caused, which no task may be left to finish.
 - **Status:** `ground.up`, `ground.endpoint`, `ground.connections`, `ground.uplink_bytes`,
   `ground.downlink_bytes`, `ground.held_bytes`, `ground.dropped_bytes`
   (`WstsBridge.status()["ground"]`).
 
 Errors: no surrogate bound to the endpoint, one that is not a byte stream surrogate (unless
 `bytestream_endpoint`), a byte stream model or a link end on the endpoint, a model named
-`ground_relay`, and a socket ground link the manifest also keeps. Report: `ground_relay:
-{endpoint, instance}`, and a fidelity note. The generated set-up stops the relay in the
-`stopTasks` phase, before the flight tasks are stopped.
+`ground_relay`, and a socket ground link the manifest also keeps. With `model`: no such
+model, an endpoint a surrogate is bound to, and one another model uses. Report:
+`ground_relay: {endpoint, instance}` (or `{endpoint, model}`), and a fidelity note.
 
 ### Surrogates of another kind, or with other port names
 

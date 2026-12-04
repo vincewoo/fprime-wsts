@@ -10,7 +10,7 @@ ground  <--TCP-->  Cdh (VxWorks)  <==hub over Ethernet==>  Payload (Linux)
 | Directory | Contents |
 |---|---|
 | [`mission/`](mission) | The flight project. An ordinary F´ project that knows nothing about simulation; `fprime-wsts` only reads it |
-| [`mission-sim/`](mission-sim) | The simulation project: the system manifest, a manifest per computer, and all simulation code. Its `wsts/Mission/` is generated and checked in |
+| [`mission-sim/`](mission-sim) | The simulation project: the system manifest, a manifest per computer, and all simulation code. Its `wsts/Mission/` is generated and checked in, as is `wsts/CdhRadio/`, a variant of Cdh with a radio-like ground link (`cdh-radio.yaml`) |
 
 **`Cdh`** is the command and data handling computer, a VxWorks downloadable kernel module
 with no `main()`. Its rate groups are driven by a VxWorks watchdog timer. It talks to the
@@ -53,6 +53,17 @@ D=examples/mission-sim/wsts/Mission; pytest tests/e2e -p fprime_wsts.pytest_plug
 ```
 
 runs the end-to-end tests against it.
+
+`cdh-radio.yaml` is Cdh again, built on its own, with its ground link as if it were a radio
+behind a UART: a ground relay carries it to the GDS.
+
+```bash
+fprime-wsts build examples/mission-sim/wsts/CdhRadio
+```
+
+```bash
+D=examples/mission-sim/wsts/CdhRadio; pytest tests/e2e-radio -p fprime_wsts.pytest_plugin --wsts-deployment $D --wsts-gds --dictionary $D/build-artifacts/Linux/Cdh/dict/CdhTopologyDictionary.json
+```
 
 ## Where each feature is
 
@@ -100,6 +111,7 @@ runs the end-to-end tests against it.
 | A device model in another process | an IMU served from Python over Payload's bridge | `test_payload.py::test_python_device_model` |
 | A dynamics simulator in the loop (`dynamics`) | the thermal plant of Payload's heated panel (`mission-sim/plants/thermal.py`) on the heater pin, the serial sensor, the FPGA's temperature register and the over-temperature switch, stepped with the system in lockstep; the same plant as an FMI 2.0 FMU built from C (`plants/thermal_fmu`) | `test_dynamics.py` |
 | The fidelity report | `mission-sim/wsts/Mission/<element>/wsts-report.md` | Python tests |
+| A ground link that is not a socket, carried to the GDS by a ground relay, with a model between | `cdh-radio.yaml` (`wsts/CdhRadio`, a deployment of its own): Cdh's `comDriver` replaced by `Wsts.SimByteStream` on `radio`, `Sim::Transceiver` (`mission-sim/Models`) the device there and the flight side of the relay's endpoint `radioGround` (`ground_relay: {endpoint, model}`) | `tests/e2e-radio/test_ground_relay.py` (commands and telemetry, a fault on the relay's endpoint, a GDS command journaled and restored) |
 
 What the example does not show is covered by the Python tests instead: a manifest kept
 inside the flight project (`test_generate.py`), `control: none`, SPI, surrogates with other

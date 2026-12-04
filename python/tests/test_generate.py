@@ -380,7 +380,7 @@ def test_a_ground_relay_carries_a_ground_link_that_is_not_a_socket(tmp_path):
     assert setup.index("Wsts::Runtime::start(config);") < setup.index("wsts_groundRelay.start();")
     assert setup.index("wsts_groundRelay.stop();") < setup.index("Wsts::Runtime::stop();")
     # and before the flight tasks: ground input applied while they wind down would wait for them
-    assert "void stopTasks() {\n    wsts_groundRelay.stop();\n}" in setup
+    assert "void stopTasks() {\n    Wsts::Control::get().beginStop();\n    wsts_groundRelay.stop();\n}" in setup
     instances = (result.output / "Cdh" / "Top" / "wsts_instances.fpp").read_text()
     assert "phase Fpp.ToCpp.Phases.stopTasks" in instances and "WstsGenerated::stopTasks();" in instances
     assert any("a ground relay carries its endpoint 'radio'" in note for note in report["fidelity_notes"])
@@ -388,6 +388,44 @@ def test_a_ground_relay_carries_a_ground_link_that_is_not_a_socket(tmp_path):
     held = generate(MISSION, radio_manifest(ground_relay={"endpoint": "radio", "backlog": 0}), tmp_path / "held")
     assert 'Wsts::configureModel(&wsts_groundRelay, "backlog", "0")' in \
         (held.output / "Cdh" / "Top" / "WstsSetup.cpp").read_text()
+
+
+def transceiver_manifest(**changes):
+    """Cdh with a model between the replaced ground link driver and the relay: as cdh-radio.yaml of the example"""
+    return radio_manifest(**{"ground_relay": {"endpoint": "radioGround", "model": "radio"},
+                             "models": [{"name": "radio", "class": "Wsts::LoopbackByteStream", "endpoint": "radio",
+                                         "kind": "bytestream"}],
+                             **changes})
+
+
+@needs_fpp
+def test_a_model_can_be_the_flight_side_of_a_ground_relay(tmp_path):
+    result = generate(MISSION, transceiver_manifest(), tmp_path / "out")
+    assert result.report["ground_relay"] == {"endpoint": "radioGround", "model": "radio"}
+    setup = (result.output / "Cdh" / "Top" / "WstsSetup.cpp").read_text()
+    # The model is told its ground side once it is attached on its own endpoint, and before the relay is
+    told = 'configure("radio", Wsts::configureModel(&model_radio, "ground_endpoint", "radioGround"), "ground_endpoint");'
+    assert told in setup
+    assert setup.index('attachByteStream("radio", &model_radio);') < setup.index(told)
+    assert setup.index(told) < setup.index('attachByteStream("radioGround", &wsts_groundRelay);')
+    assert "// The ground link (the model 'radio')" in setup
+    assert any("ends at the model 'radio'" in note for note in result.report["fidelity_notes"])
+
+
+@needs_fpp
+@pytest.mark.parametrize("changes, message", [
+    ({"ground_relay": {"endpoint": "radioGround", "model": "nobody"}}, "no model is called 'nobody'. Models: radio"),
+    ({"ground_relay": {"endpoint": "uart", "model": "radio"}}, "is bound to SensorLink.uart, and with 'model'"),
+    ({"ground_relay": {"endpoint": "radio", "model": "radio"}}, "is bound to Cdh.comDriver"),
+    ({"ground_relay": {"endpoint": "radioGround", "model": "radio"},
+      "models": [{"name": "radio", "class": "Wsts::LoopbackByteStream", "endpoint": "radio", "kind": "bytestream"},
+                 {"name": "other", "class": "Wsts::LoopbackByteStream", "endpoint": "radioGround",
+                  "kind": "none"}]},
+     "is the endpoint of the model\\(s\\) other"),
+])
+def test_ground_relay_model_errors(tmp_path, changes, message):
+    with pytest.raises(WstsError, match=message):
+        generate(MISSION, transceiver_manifest(**changes), tmp_path / "out")
 
 
 @needs_fpp

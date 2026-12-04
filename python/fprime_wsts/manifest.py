@@ -306,6 +306,9 @@ class Manifest:
     ground_relay: Optional[str] = None
     # Bytes of downlink the relay holds while no ground system is connected (`ground_relay.backlog`); None: its default
     ground_relay_backlog: Optional[int] = None
+    # The model that is the flight side of the relay's endpoint (`ground_relay.model`), when no surrogate is: one that
+    # stands between flight software and the ground (a DMA engine, a radio). None: a surrogate is bound there
+    ground_relay_model: Optional[str] = None
     models: List[ModelSpec] = field(default_factory=list)
     control_enabled: bool = True
     control_base_id: Optional[int] = None
@@ -409,7 +412,7 @@ KNOWN_KEYS = {
 SHIMS = {"vxworks": "Wsts/VxWorks"}
 TIME_KEYS = {"mode", "epoch", "journal"}
 #: Keys of `ground_relay`: the byte stream endpoint a Wsts::GroundRelay carries to the ground system
-GROUND_RELAY_KEYS = {"endpoint", "backlog"}
+GROUND_RELAY_KEYS = {"endpoint", "backlog", "model"}
 #: Groups of telemetry the generator writes for a deployment (model_tlm.py, sim_tlm.py)
 TELEMETRY_KEYS = {"models", "bus", "timing", "links"}
 #: How a manifest may write the two ways simulated time advances, and how the report does
@@ -610,6 +613,12 @@ def parse_manifest(data: dict, path: Optional[Path] = None) -> Manifest:
             raise WstsError(f"{where}: ground_relay.endpoint must name the byte stream endpoint of the ground link "
                             "(the endpoint of the surrogate that replaces its driver)")
         manifest.ground_relay = endpoint.strip()
+        if relay.get("model") is not None:
+            model = relay["model"]
+            if not isinstance(model, str) or not model.strip():
+                raise WstsError(f"{where}: ground_relay.model must name a model of `models` that is the flight side of "
+                                "the relay's endpoint")
+            manifest.ground_relay_model = model.strip()
         if relay.get("backlog") is not None:
             backlog = relay["backlog"]
             if isinstance(backlog, bool) or not isinstance(backlog, int) or not 0 <= backlog <= 2 ** 32:

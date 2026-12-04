@@ -209,5 +209,10 @@ def test_ground_relay():
         parse_manifest({"deployment": "D", "ground_relay": {}})
     with pytest.raises(WstsError, match=r"ground_relay: unknown key\(s\): endpoints \(did you mean 'endpoint'\?\)"):
         parse_manifest({"deployment": "D", "ground_relay": {"endpoints": "radio"}})
+    assert parse_manifest({"deployment": "D", "ground_relay": {"endpoint": "radio"}}).ground_relay_model is None
+    relay = parse_manifest({"deployment": "D", "ground_relay": {"endpoint": "radioGround", "model": " radio "}})
+    assert (relay.ground_relay, relay.ground_relay_model) == ("radioGround", "radio")
+    with pytest.raises(WstsError, match="ground_relay.model must name a model"):
+        parse_manifest({"deployment": "D", "ground_relay": {"endpoint": "radioGround", "model": ""}})
     with pytest.raises(WstsError, match=r"ground_relay: unknown key\(s\): \(not a mapping\)"):
         parse_manifest({"deployment": "D", "ground_relay": "radio"})

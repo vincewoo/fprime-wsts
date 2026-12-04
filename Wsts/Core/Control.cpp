@@ -131,6 +131,7 @@ void Control::reset() {
     }
     m_dueRecords.clear();
     m_scenarioFinishing = false;
+    m_stopping.store(false);
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_models.clear();
@@ -566,9 +567,17 @@ void Control::finishTick() {
     m_gate.notify_all();
 }
 
+void Control::beginStop() {
+    {
+        std::lock_guard<std::mutex> lock(m_gateMutex);
+        m_stopping.store(true);
+    }
+    m_gate.notify_all();
+}
+
 Control::ActionGate::ActionGate() : m_held(false) {
     Control& control = Control::get();
-    if (!control.m_stepped.load()) {
+    if (!control.m_stepped.load() || control.m_stopping.load()) {
         return;
     }
     std::unique_lock<std::mutex> lock(control.m_gateMutex);
@@ -576,9 +585,11 @@ Control::ActionGate::ActionGate() : m_held(false) {
     // Bounded: a tick that cannot finish is reported by its own limit; an action is not
     // held up for ever behind it
     (void)control.m_gate.wait_for(lock, std::chrono::milliseconds(control.m_stepLimitMs.load() + 1000),
-                                  [&control]() { return !control.m_tickOpen && !control.m_actionOpen; });
+                                  [&control]() {
+                                      return (!control.m_tickOpen && !control.m_actionOpen) || control.m_stopping.load();
+                                  });
     control.m_actionsWaiting--;
-    if (!control.m_tickOpen && !control.m_actionOpen) {
+    if (!control.m_tickOpen && !control.m_actionOpen && !control.m_stopping.load()) {
         control.m_actionOpen = true;
         m_held = true;
     }
@@ -609,7 +620,7 @@ Control::ActionGate::~ActionGate() {
     // are told now, so that it is said before the next tick and not at some moment after
     control.notifyListeners(true);
     const auto limit = Clock::now() + std::chrono::milliseconds(control.m_stepLimitMs.load());
-    while (Activity::get().pendingElsewhere() > 0 && Clock::now() < limit) {
+    while (Activity::get().pendingElsewhere() > 0 && Clock::now() < limit && !control.m_stopping.load()) {
         (void)Activity::get().waitQuiescent(std::chrono::milliseconds(1));
     }
     {

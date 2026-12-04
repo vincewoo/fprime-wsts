@@ -220,8 +220,17 @@ class Control : public BusObserver {
     //! Held around an action that comes from outside the simulation (a bridge client). In
     //! stepped time it waits for the tick being taken to finish, keeps the next one from
     //! starting, and lets go when what the action caused is finished. Nothing in real time.
+    //! The deployment is stopping: its tasks are being told to exit. What comes from outside
+    //! after this (a ground relay's uplink, a bridge action) is applied without waiting for
+    //! work no task may be left to finish. Called by the generated set-up before the tasks are
+    //! stopped (where a ground relay is: WstsGenerated::stopTasks).
+    void beginStop();
+    bool stopping() const { return m_stopping.load(); }
+
     class ActionGate {
       public:
+        //! Once the deployment is stopping (beginStop), it neither waits nor holds: the tasks
+        //! that would finish the work it waits for may be gone
         ActionGate();
         ~ActionGate();
         ActionGate(const ActionGate&) = delete;
@@ -352,6 +361,7 @@ class Control : public BusObserver {
     std::atomic<bool> m_lockstep{false};
     std::atomic<double> m_steppedRate{0.0};  //!< pace of stepped time against the wall clock; 0: as fast as it goes
     std::atomic<std::uint32_t> m_stepLimitMs{10000};
+    std::atomic<bool> m_stopping{false};  //!< beginStop(): the flight tasks are being stopped
     std::atomic<bool> m_startedUp{false};  //!< stepped time: the tasks were let go before the first tick
     std::atomic<bool> m_settled{false};    //!< ... and had settled
     std::atomic<std::uint64_t> m_epochSeconds{DEFAULT_EPOCH};

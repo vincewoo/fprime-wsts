@@ -821,6 +821,26 @@ TEST_F(CoreTest, ATickIsTakenWhenTheLastOneIsFinished) {
     Wsts::Activity::get().end();
 }
 
+TEST_F(CoreTest, AnActionWhileTheDeploymentStopsDoesNotWaitForItsTasks) {
+    Control& control = Control::get();
+    control.setStepped(true);
+    // A task's work that will never finish: the task was told to exit
+    std::thread([]() { Wsts::Activity::get().begin(); }).join();
+    ASSERT_GT(Wsts::Activity::get().pendingElsewhere(), 0u);
+    control.beginStop();
+    EXPECT_TRUE(control.stopping());
+    const auto start = std::chrono::steady_clock::now();
+    {
+        Control::ActionGate gate;  // a ground relay's uplink, say
+    }
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(500))
+        << "not the step limit's ten seconds";
+    Wsts::Activity::get().end();
+    control.setStepped(false);
+    control.reset();
+    EXPECT_FALSE(control.stopping());
+}
+
 TEST_F(CoreTest, TickTimesKeepTheSlowestTicks) {
     Wsts::TickTimes times;
     const std::uint64_t ns[] = {100, 900, 300, 900, 50, 700, 1200, 200};
@@ -2230,6 +2250,50 @@ TEST_F(CoreTest, AGroundRelayDoesNotHearTheGroundUntilARestoreIsPastItsSnapshot)
     Control::get().onTick();
     ASSERT_TRUE(eventually([&]() { return radio.got() == "cmd-2"; })) << radio.got();
     relay.stop();
+}
+
+TEST_F(CoreTest, AModelCanBeTheFlightSideOfAGroundRelay) {
+    TestGround ground;
+    Wsts::GroundRelay relay;
+    ASSERT_TRUE(relay.set("endpoint", "radioGround"));
+    ASSERT_TRUE(relay.set("address", ground.address()));
+    Bus::get().attachByteStream("radioGround", &relay);
+
+    // A radio model: what it puts on the air goes to the ground, what the ground sends comes to it
+    std::mutex mutex;
+    std::string heard;
+    Wsts::GroundPort port;
+    EXPECT_FALSE(port.isOpen());
+    EXPECT_EQ(port.send(text("lost")), 0) << "not open: nothing is sent";
+    ASSERT_TRUE(port.open("radioGround", [&](const Bytes& data) {
+        std::lock_guard<std::mutex> lock(mutex);
+        heard.append(data.begin(), data.end());
+    }));
+    EXPECT_FALSE(port.open("elsewhere", [](const Bytes&) {})) << "one endpoint";
+    EXPECT_EQ(port.endpoint(), "radioGround");
+
+    EXPECT_EQ(port.send(text("beacon")), 0);  // before the ground system is there: held
+    relay.start();
+    ground.accept();
+    EXPECT_EQ(ground.receive(6), "beacon");
+    EXPECT_EQ(port.send(text("tm")), 0);
+    EXPECT_EQ(ground.receive(2), "tm");
+    ground.send("tc");
+    ASSERT_TRUE(eventually([&]() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return heard == "tc";
+    }));
+    EXPECT_EQ(relay.uplinkBytes(), 2u);
+
+    // Faults on the relay's endpoint act on the model's side as on a surrogate's
+    ASSERT_TRUE(run(R"({"op": "fault_set", "endpoint": "radioGround", "kind": "error", "dir": "to_device", "arg": 3})"));
+    EXPECT_EQ(port.send(text("x")), 3);
+    ASSERT_TRUE(run(R"({"op": "fault_clear"})"));
+
+    relay.stop();
+    port.close();
+    EXPECT_FALSE(port.isOpen());
+    EXPECT_FALSE(Bus::get().byteStreamBound("radioGround"));
 }
 
 TEST_F(CoreTest, AGroundRelayWithoutAnAddressStaysDown) {

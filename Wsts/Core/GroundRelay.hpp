@@ -34,12 +34,21 @@
 // waits in the socket until the run moves past that tick (WSTS_GROUND_HOLD_TICK, which
 // `fprime-wsts run --from` sets), so that the replay, and the check of it at the snapshot's
 // pause, are given exactly what the journal holds.
+//
+// The flight side of the relay's endpoint is usually a surrogate: the replaced driver of the
+// ground link. It may instead be a model of the simulation that stands between flight software
+// and the ground, when what flight software talks to is not a byte stream (a DMA engine, a radio
+// with a command protocol of its own, on a register endpoint). Such a model opens a GroundPort on
+// the relay's endpoint (the manifest's `ground_relay: {endpoint, model}` tells it which, as its
+// parameter `ground_endpoint`), sends the ground what it would put on the air, and is handed what
+// the ground sends. Recording, faults on the endpoint, journaling and restores are the same.
 // ======================================================================
 #ifndef WSTS_CORE_GROUNDRELAY_HPP
 #define WSTS_CORE_GROUNDRELAY_HPP
 
 #include <atomic>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -48,6 +57,35 @@
 #include <Wsts/Core/Control.hpp>
 
 namespace Wsts {
+
+//! The flight side of a ground relay's endpoint, for a model that stands between flight software
+//! and the ground (a DMA engine or radio model). Open it from the model's `set("ground_endpoint",
+//! ...)`, which the generated set-up calls with the endpoint of `ground_relay`.
+class GroundPort {
+  public:
+    using Handler = std::function<void(const Bytes&)>;
+
+    GroundPort() = default;
+    //! Leaves the endpoint bound: a model is a static of the generated set-up, which may outlive
+    //! the bus at exit. Call close() to unbind.
+    ~GroundPort() = default;
+    GroundPort(const GroundPort&) = delete;
+    GroundPort& operator=(const GroundPort&) = delete;
+
+    //! Bind the endpoint: what the ground sends is handed to `fromGround`, on the thread that
+    //! applies it (the relay's, between two ticks in stepped time, or a scenario's). False when
+    //! the endpoint is empty or the port is already open on another one.
+    bool open(const std::string& endpoint, Handler fromGround);
+    //! Towards the ground. Returns 0, or the driver status of an `error` fault on the endpoint.
+    //! Downlink sent before the relay connects is held by it, as from a surrogate.
+    int send(const Bytes& data) const;
+    bool isOpen() const { return !m_endpoint.empty(); }
+    const std::string& endpoint() const { return m_endpoint; }
+    void close();
+
+  private:
+    std::string m_endpoint;
+};
 
 //! The ground end of a deployment's ground link, over TCP.
 //! Parameters: endpoint, address ("host:port"; default: WSTS_GROUND_ADDRESS), backlog (bytes

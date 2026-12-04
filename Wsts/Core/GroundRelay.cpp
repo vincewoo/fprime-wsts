@@ -147,6 +147,29 @@ bool GroundRelay::get(const std::string& key, std::string& value) {
     return true;
 }
 
+bool GroundPort::open(const std::string& endpoint, Handler fromGround) {
+    if (endpoint.empty() || (!m_endpoint.empty() && m_endpoint != endpoint)) {
+        return false;
+    }
+    m_endpoint = endpoint;
+    Bus::get().bindByteStream(endpoint, std::move(fromGround));
+    return true;
+}
+
+int GroundPort::send(const Bytes& data) const {
+    if (m_endpoint.empty()) {
+        return 0;
+    }
+    return Bus::get().byteStreamSend(m_endpoint, data);
+}
+
+void GroundPort::close() {
+    if (!m_endpoint.empty()) {
+        Bus::get().unbind(m_endpoint);
+        m_endpoint.clear();
+    }
+}
+
 void GroundRelay::start() {
     if (m_running.load()) {
         return;

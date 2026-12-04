@@ -86,8 +86,10 @@ interface component under the driver, with a register model, when the driver its
 to be exercised) and add `ground_relay: {endpoint: <its endpoint>}`. The relay carries the
 endpoint's bytes to the GDS over TCP; the radio manager, framer and deframer stay flight
 code. Ask how the ground frames (`run.gds_args`). `survey` and `init` write this for a
-ground-role driver that is not a socket. The relay needs a surrogate bound to the endpoint:
-a model of a DMA engine or a radio that owns the endpoint itself cannot be relayed yet.
+ground-role driver that is not a socket. When a model of the hardware (a DMA engine, the
+radio) stands between flight software and the ground, give the relay an endpoint of its own
+and name the model: `ground_relay: {endpoint: radioGround, model: radio}`; the model opens a
+`Wsts::GroundPort` on it (`examples/mission-sim/Models/Transceiver` is the smallest one).
 
 A deployment with no ground link of its own (Payload in the example, reached through the
 hub) needs no `keep`: in a system, the GDS connects to the `ground` element.

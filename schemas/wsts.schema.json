@@ -45,7 +45,11 @@
       "properties": {
         "endpoint": {
           "type": "string",
-          "description": "The byte stream endpoint of the surrogate that replaces the ground link's driver"
+          "description": "The byte stream endpoint of the surrogate that replaces the ground link's driver, or, with `model`, an endpoint of the relay's own whose flight side that model is"
+        },
+        "model": {
+          "type": "string",
+          "description": "A model of `models` that stands between flight software and the ground (a DMA engine, a radio): it is given the endpoint as its parameter `ground_endpoint` and opens a Wsts::GroundPort on it"
         },
         "backlog": {
           "type": "integer",
