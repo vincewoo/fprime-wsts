@@ -43,6 +43,12 @@ def test_a_drop_fault_on_the_relays_endpoint_loses_the_command(gds, wsts):
     gds.send_and_assert_command("CdhCore.cmdDisp.CMD_NO_OP", max_delay=T)
 
 
+def sim_seconds(wsts):
+    """The deployment's simulated time: what the relay's passes and rates are counted in"""
+    status = wsts.status()
+    return status["tick"] * status["tick_period_ns"] / 1e9
+
+
 def start(command, log_dir):
     """`fprime-wsts run ...` in the background; returns the process and the run file once it is up"""
     process = subprocess.Popen([sys.executable, "-m", "fprime_wsts", "run", *command, "--auto-ports",
@@ -120,3 +126,50 @@ def test_a_command_from_the_gds_is_journaled_and_restored(deployment_dir, tmp_pa
     finally:
         stop(restored)
     assert no_ops_received(restored_dir) == 2, "the journal's NO_OP once, and the new one"
+
+
+def test_outside_a_pass_nothing_crosses_the_link(gds, wsts):
+    """A pass schedule set while the deployment runs (model_set, a journaled action): the next pass
+    is far ahead, so the station has lost the spacecraft"""
+    now = sim_seconds(wsts)
+    wsts.model_set("ground_relay", "passes", f"{now + 10000:.0f}-{now + 10600:.0f}")
+    try:
+        before = wsts.status()["ground"]
+        assert not before["in_pass"]
+        gds.send_command("CdhCore.cmdDisp.CMD_NO_OP")
+        time.sleep(QUIET)
+        ground = wsts.status()["ground"]
+        assert ground["uplink_dropped_bytes"] > before["uplink_dropped_bytes"], "the command was discarded"
+        assert ground["uplink_bytes"] == before["uplink_bytes"], "nothing reached flight software"
+        assert ground["dropped_bytes"] > before["dropped_bytes"], "and the downlink was lost"
+    finally:
+        wsts.model_set("ground_relay", "passes", "")
+    assert wsts.status()["ground"]["in_pass"]
+    gds.send_and_assert_command("CdhCore.cmdDisp.CMD_NO_OP", max_delay=T)
+
+
+def test_a_slow_uplink_hands_flight_software_a_command_over_several_ticks(gds, wsts):
+    """At 300 bits a second a command frame takes the better part of a second of simulated time:
+    the flight deframer is given it in pieces, as a radio would, and still dispatches it"""
+    wsts.model_set("ground_relay", "uplink_bps", 300)
+    try:
+        assert wsts.model_get("ground_relay", "uplink_bps") == "300"
+        start = sim_seconds(wsts)
+        gds.send_and_assert_command("CdhCore.cmdDisp.CMD_NO_OP", max_delay=T)
+        assert sim_seconds(wsts) - start > 0.3, "it took simulated time to cross"
+    finally:
+        wsts.model_set("ground_relay", "uplink_bps", 0)
+
+
+def test_bit_errors_on_the_link_lose_the_command(gds, wsts):
+    """A bit error every 40 bits on the way up: the frame's check fails in the flight deframer"""
+    wsts.fault_set("radioGround", "bit_errors", arg=40, direction="to_flight")
+    try:
+        gds.send_command("CdhCore.cmdDisp.CMD_NO_OP")
+        time.sleep(QUIET)
+        names = [e.template.get_full_name() for e in gds.get_event_test_history().retrieve()]
+        assert "CdhCore.cmdDisp.OpCodeDispatched" not in names, names
+        assert wsts.status()["active_faults"] >= 1
+    finally:
+        wsts.fault_clear()
+    gds.send_and_assert_command("CdhCore.cmdDisp.CMD_NO_OP", max_delay=T)

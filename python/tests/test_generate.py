@@ -385,9 +385,14 @@ def test_a_ground_relay_carries_a_ground_link_that_is_not_a_socket(tmp_path):
     assert "phase Fpp.ToCpp.Phases.stopTasks" in instances and "WstsGenerated::stopTasks();" in instances
     assert any("a ground relay carries its endpoint 'radio'" in note for note in report["fidelity_notes"])
     assert "backlog" not in setup, "the relay's default"
-    held = generate(MISSION, radio_manifest(ground_relay={"endpoint": "radio", "backlog": 0}), tmp_path / "held")
-    assert 'Wsts::configureModel(&wsts_groundRelay, "backlog", "0")' in \
-        (held.output / "Cdh" / "Top" / "WstsSetup.cpp").read_text()
+    held = generate(MISSION, radio_manifest(ground_relay={"endpoint": "radio", "backlog": 0, "uplink_bps": 2400,
+                                                          "passes": {"period": 90, "duration": 10}}),
+                    tmp_path / "held")
+    setup = (held.output / "Cdh" / "Top" / "WstsSetup.cpp").read_text()
+    assert 'Wsts::configureModel(&wsts_groundRelay, "backlog", "0")' in setup
+    # The link, as the relay's parameters
+    for key, value in (("uplink_bps", "2400"), ("pass_period", "90"), ("pass_duration", "10")):
+        assert f'configure("ground relay", Wsts::configureModel(&wsts_groundRelay, "{key}", "{value}"), "{key}");' in setup
 
 
 def transceiver_manifest(**changes):

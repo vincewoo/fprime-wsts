@@ -212,6 +212,24 @@ def test_ground_relay():
     assert parse_manifest({"deployment": "D", "ground_relay": {"endpoint": "radio"}}).ground_relay_model is None
     relay = parse_manifest({"deployment": "D", "ground_relay": {"endpoint": "radioGround", "model": " radio "}})
     assert (relay.ground_relay, relay.ground_relay_model) == ("radioGround", "radio")
+    assert parse_manifest({"deployment": "D", "ground_relay": {"endpoint": "radio"}}).ground_relay_link == {}
+    link = parse_manifest({"deployment": "D", "ground_relay": {
+        "endpoint": "radio", "uplink_bps": 2400, "downlink_bps": 9600, "downlink_buffer": 4096,
+        "passes": [[0, 600], [5400.5, 6000]]}}).ground_relay_link
+    assert link == {"uplink_bps": "2400", "downlink_bps": "9600", "downlink_buffer": "4096",
+                    "passes": "0-600,5400.5-6000"}
+    periodic = parse_manifest({"deployment": "D", "ground_relay": {
+        "endpoint": "radio", "passes": {"period": 5400, "duration": 600, "offset": 300}}}).ground_relay_link
+    assert periodic == {"pass_period": "5400", "pass_duration": "600", "pass_offset": "300"}
+    for passes, message in (([[600, 0]], "ends before it starts"), ([[0]], r"each window is \[start, end\]"),
+                            ([], "must be a list"), ({"period": 10}, "needs period and duration"),
+                            ({"period": 10, "duration": 20}, "duration no longer"),
+                            ({"period": 10, "duration": 2, "every": 1}, r"unknown key\(s\): every"),
+                            ([[-1, 2]], "not negative")):
+        with pytest.raises(WstsError, match=message):
+            parse_manifest({"deployment": "D", "ground_relay": {"endpoint": "radio", "passes": passes}})
+    with pytest.raises(WstsError, match="ground_relay.uplink_bps must be a whole number of bits a second"):
+        parse_manifest({"deployment": "D", "ground_relay": {"endpoint": "radio", "uplink_bps": 1.5}})
     with pytest.raises(WstsError, match="ground_relay.model must name a model"):
         parse_manifest({"deployment": "D", "ground_relay": {"endpoint": "radioGround", "model": ""}})
     with pytest.raises(WstsError, match=r"ground_relay: unknown key\(s\): \(not a mapping\)"):

@@ -108,6 +108,10 @@ ground_relay:                    # a ground link that is not a socket (a radio b
   endpoint: radio                # the byte stream endpoint of the ground link's surrogate (see "Ground relay")
   # model: radio                 # or: a model of `models` is the flight side of an endpoint of the relay's own
   backlog: 4194304               # bytes of downlink held while no GDS is connected (default 4 MiB; 0 drops them)
+  uplink_bps: 2400               # the link, in simulated time (see "Ground relay"): bits a second each way, 0 = no limit
+  downlink_bps: 64000
+  downlink_buffer: 65536         # bytes of downlink a paced link queues before it drops a send (default 64 KiB)
+  passes: [[0, 600], [5400, 6000]]   # seconds when the station is in view; or {period: 5400, duration: 600, offset: 0}
 
 telemetry: {bus: true, timing: true, links: true, models: true}   # what the generator adds (see "Simulation telemetry")
 models:                          # in-process C++ device models
@@ -732,17 +736,42 @@ manager, the framer and deframer, is flight code.
   while what it gave flight software is replayed from the recording as well; replay such a
   run in `stimulus` mode, as a restore does. `mission-sim/Models/Transceiver` is the smallest
   such model.
+- **The link.** The relay can stand for the radio link as well as for the station's
+  socket, in simulated time (`Control::elapsedNs()`), so a stepped run gives the same
+  result twice:
+  - `uplink_bps`, `downlink_bps`: bits a second. What the GDS sends, or flight software
+    sends, waits in a queue and is passed on as the rate allows, in pieces: a command frame
+    reaches the flight deframer over several ticks, as from a radio. 0 (the default) passes
+    it on at once. Downlink beyond `downlink_buffer` bytes queued is dropped whole sends at
+    a time (`ground.dropped_bytes`); the uplink queue is not bounded.
+  - `passes`: when the station is in view. A list of `[start, end]` windows in seconds, or a
+    mapping `{period, duration, offset}` for a pass every `period` seconds from `offset`.
+    Outside a pass the uplink is discarded (`ground.uplink_dropped_bytes`) and so is the
+    downlink (`ground.dropped_bytes`); at loss of signal what is queued is discarded, and
+    `sim.log` has a line at each acquisition and loss. With no `passes` the link is always up.
+  - Bit errors and bursts are faults on the endpoint (`bit_errors`, `burst_errors`, see
+    "Faults"), in either direction.
+
+  Every one of them can be changed while a run is up, as the relay's parameters:
+  `model_set ground_relay <key> <value>` with `uplink_bps`, `downlink_bps`,
+  `downlink_buffer`, `passes` (`"0-600,5400-6000"`, empty for always up), `pass_period`,
+  `pass_duration` and `pass_offset`. That is an action: recorded, journaled and restored.
+  `model_get` reads them back, and `in_pass` too. Flight software sees none of this, as
+  with a radio whose link is down: it keeps sending.
 - **Stopping.** The generated set-up calls `Control::beginStop()` and stops the relay in the
   `stopTasks` phase: from there on an action from outside neither waits for a tick nor for
   the work it caused, which no task may be left to finish.
 - **Status:** `ground.up`, `ground.endpoint`, `ground.connections`, `ground.uplink_bytes`,
-  `ground.downlink_bytes`, `ground.held_bytes`, `ground.dropped_bytes`
-  (`WstsBridge.status()["ground"]`).
+  `ground.downlink_bytes`, `ground.held_bytes`, `ground.dropped_bytes`, `ground.in_pass`,
+  `ground.queued_uplink`, `ground.queued_downlink` (bytes waiting for the rate),
+  `ground.uplink_dropped_bytes` (`WstsBridge.status()["ground"]`).
 
 Errors: no surrogate bound to the endpoint, one that is not a byte stream surrogate (unless
 `bytestream_endpoint`), a byte stream model or a link end on the endpoint, a model named
 `ground_relay`, and a socket ground link the manifest also keeps. With `model`: no such
-model, an endpoint a surrogate is bound to, and one another model uses. Report:
+model, an endpoint a surrogate is bound to, and one another model uses. Of the link: a rate
+or buffer that is not a whole number, a window that ends before it starts, a periodic pass
+without `period` and `duration` or longer than its period, and negative times. Report:
 `ground_relay: {endpoint, instance}` (or `{endpoint, model}`), and a fidelity note.
 
 ### Surrogates of another kind, or with other port names
@@ -900,6 +929,15 @@ to the log directory, or `--files-dir`).
 | `duplicate` | Delivered twice | | | | Delivered twice | |
 | `error` | Send returns an error status | Transaction returns status `arg` | Call returns status `arg` | The model is not reached; a read is all ones | The send fails (the buffer driver interface has no status: the surrogate returns the buffer, and the packet is not sent) | driver status value (0 means 1) |
 | `stuck` | Data discarded | Read bytes all `arg` | Reads return `arg`; writes ignored | Reads return `arg`; writes ignored | The packet is lost | value |
+| `bit_errors` | One bit flipped every `arg` bits on average | | | | One bit flipped every `arg` bits on average | mean bits between errors (a bit error rate of 1/`arg`); not 0 |
+| `burst_errors` | A burst every `arg` bytes on average: 1 to 16 consecutive bytes replaced by random ones | | | | As for a byte stream | mean bytes between bursts; not 0 |
+
+`bit_errors` and `burst_errors` act on byte streams and packets: the errors fall where the
+count of bits or bytes since the last one says, across sends, as on a serial line, and a
+send can have several or none. `count` counts errors (bursts), not sends. Where they fall
+comes from a generator seeded with the endpoint's name and the fault's number, never the
+host: two stepped runs get the same errors. They apply after `corrupt`, and not to what
+`drop` or `stuck` discarded.
 
 For I2C, status values are those of `Drv.I2cStatus` (1 address, 2 write, 3 read, 5 other).
 

@@ -214,7 +214,7 @@ One module of this deployment does something that waits on the host: one keeps t
 
 ## Fidelity notes
 
-- The ground link ends at the model 'radio' (Sim::Transceiver): a ground relay carries what it sends on endpoint 'radioGround' to the GDS over TCP, and what the GDS sends back to it. Flight software up to the model's endpoint 'radio' runs as in flight; what the model does (a DMA engine, the radio) is only as faithful as the model.
+- The ground link ends at the model 'radio' (Sim::Transceiver): a ground relay carries what it sends on endpoint 'radioGround' to the GDS over TCP, and what the GDS sends back to it. Flight software up to the model's endpoint 'radio' runs as in flight; what the model does (a DMA engine, the radio) is only as faithful as the model. The link's data rates and station passes are those of ground_relay (none by default), and its errors those of faults on the endpoint.
 - Cdh.chronoTime is replaced by SensorSim.SimTime, which has no bus endpoint: it talks to the flight components over their ports directly. Fault injection, recording, replay and the bridge do not reach that link.
 - Simulator components (see 'Simulator components') are part of the simulated deployment only: their commands, events, telemetry and parameters are in its dictionary and not in the flight one, and they use command dispatcher, telemetry and rate group capacity that flight does not.
 - Operating system: flight OSAL implementations are replaced by the Linux/POSIX ones. Task priorities are advisory and scheduling is not real-time, so timing and preemption order differ from the target.

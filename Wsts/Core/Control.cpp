@@ -1183,6 +1183,12 @@ bool Control::faultSet(const JsonObj& action, std::string& error) {
         return false;
     }
     fault.arg = static_cast<std::uint32_t>(action.num("arg", 0));
+    if ((fault.kind == FaultKind::BIT_ERRORS || fault.kind == FaultKind::BURST_ERRORS) && fault.arg == 0) {
+        error = std::string(faultKindName(fault.kind)) + ": arg is the mean distance between errors (" +
+                (fault.kind == FaultKind::BIT_ERRORS ? "bits: 1000000 is a bit error rate of 1e-6" : "bytes") +
+                "), and must be at least 1";
+        return false;
+    }
     fault.count = static_cast<std::uint32_t>(action.num("count", 0));
     const std::int64_t ticks = action.num("ticks", 0);
     fault.expireTick = (ticks > 0) ? (m_tick.load() + static_cast<std::uint64_t>(ticks)) : 0;

@@ -42,6 +42,18 @@
 // the relay's endpoint (the manifest's `ground_relay: {endpoint, model}` tells it which, as its
 // parameter `ground_endpoint`), sends the ground what it would put on the air, and is handed what
 // the ground sends. Recording, faults on the endpoint, journaling and restores are the same.
+//
+// The link itself (all in simulated time, so stepped runs and their replays agree):
+// - `uplink_bps`: what the ground sends is applied no faster than this, in pieces as simulated
+//   time passes, so flight software receives a command over several ticks as from a radio.
+// - `downlink_bps`: what flight software sends reaches the ground no faster than this; up to
+//   `downlink_buffer` bytes wait for the air (a radio's transmit buffer), and the rest is lost.
+//   Flight software is not slowed: the driver or radio model in front of the relay decides that.
+// - passes: windows of simulated time in which the link is up (`passes`: "start-end,..." in
+//   seconds; or `pass_period`, `pass_duration`, `pass_offset`). Outside them downlink is lost and
+//   what the ground sends is discarded, as with no station in view.
+// Each may be changed while the deployment runs (model_set on "ground_relay", an action that is
+// journaled). Bit errors on the link are faults on the endpoint (`bit_errors`, `burst_errors`).
 // ======================================================================
 #ifndef WSTS_CORE_GROUNDRELAY_HPP
 #define WSTS_CORE_GROUNDRELAY_HPP
@@ -52,6 +64,8 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include <Wsts/Core/Bus.hpp>
 #include <Wsts/Core/Control.hpp>
@@ -89,13 +103,17 @@ class GroundPort {
 
 //! The ground end of a deployment's ground link, over TCP.
 //! Parameters: endpoint, address ("host:port"; default: WSTS_GROUND_ADDRESS), backlog (bytes
-//! of downlink held while no ground system is connected; default 4 MiB, 0 drops them).
+//! of downlink held while no ground system is connected; default 4 MiB, 0 drops them), and the
+//! link's: uplink_bps, downlink_bps (0: as fast as they come), downlink_buffer (default 64 KiB),
+//! passes, pass_period, pass_duration, pass_offset (seconds of simulated time).
 class GroundRelay : public Model, public ByteStreamDevice {
   public:
     //! Largest read from the ground system applied as one action
     static constexpr std::size_t CHUNK = 4096;
     //! Default of `backlog`
     static constexpr std::size_t BACKLOG = 4 * 1024 * 1024;
+    //! Default of `downlink_buffer`
+    static constexpr std::size_t DOWNLINK_BUFFER = 64 * 1024;
 
     GroundRelay() = default;
     ~GroundRelay() override;
@@ -103,7 +121,9 @@ class GroundRelay : public Model, public ByteStreamDevice {
     GroundRelay& operator=(const GroundRelay&) = delete;
 
     bool set(const std::string& key, const std::string& value) override;
-    //! `up` (0 or 1), `connections`, `uplink_bytes`, `downlink_bytes`, `held_bytes`, `dropped_bytes`
+    //! `up` (0 or 1), `connections`, `uplink_bytes`, `downlink_bytes`, `held_bytes`, `dropped_bytes`,
+    //! `in_pass` (0 or 1), `queued_uplink`, `queued_downlink`, `uplink_dropped_bytes`, and the
+    //! link's parameters
     bool get(const std::string& key, std::string& value) override;
     void onBytes(const Bytes& tx, ByteSink& reply) override;
     //! Downlink still reaches the ground while recorded responses are replayed
@@ -123,6 +143,13 @@ class GroundRelay : public Model, public ByteStreamDevice {
     std::uint64_t heldBytes() const;
     //! Connections made to the ground system so far
     std::uint64_t connections() const { return m_connections.load(); }
+    //! What the ground sent that was discarded (outside a pass)
+    std::uint64_t uplinkDroppedBytes() const { return m_uplinkDropped.load(); }
+    //! Whether the link is up at this instant of simulated time (the pass schedule)
+    bool inPass() const;
+    //! Bytes waiting for the link: from the ground, and for it
+    std::uint64_t queuedUplink() const;
+    std::uint64_t queuedDownlink() const;
     const std::string& endpoint() const { return m_endpoint; }
     const std::string& address() const { return m_address; }
 
@@ -142,6 +169,15 @@ class GroundRelay : public Model, public ByteStreamDevice {
     void uplink(const Bytes& data);
     //! Drop what is held (m_sendMutex held)
     void dropHeld();
+    //! Downlink that has crossed the link: to the ground system, or held for it (m_sendMutex held)
+    void toGround(const Bytes& data);
+    //! The link's parameters (m_sendMutex held)
+    bool setLink(const std::string& key, const std::string& value);
+    bool inPassLocked(std::uint64_t ns) const;
+    //! Release what the link's rates allow since the last call, in simulated time
+    void pace();
+    //! What the ground sent, read from the socket: applied, queued for the link, or discarded
+    void fromGround(const Bytes& data);
 
     std::string m_endpoint;
     std::string m_address;
@@ -156,6 +192,22 @@ class GroundRelay : public Model, public ByteStreamDevice {
     std::atomic<std::uint64_t> m_dropped{0};
     std::atomic<std::uint64_t> m_connections{0};
     std::uint64_t m_holdTick = 0;  //!< uplink is not read up to this tick (a restore's replay)
+    std::atomic<std::uint64_t> m_uplinkDropped{0};
+    std::thread m_pacer;
+    // The link (m_sendMutex)
+    std::uint64_t m_uplinkBps = 0;
+    std::uint64_t m_downlinkBps = 0;
+    std::size_t m_downlinkBuffer = DOWNLINK_BUFFER;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> m_passes;  //!< [start, end) in ns
+    std::uint64_t m_passPeriodNs = 0;
+    std::uint64_t m_passDurationNs = 0;
+    std::uint64_t m_passOffsetNs = 0;
+    Bytes m_upQueue;    //!< from the ground, waiting for the uplink's rate
+    Bytes m_downQueue;  //!< from flight software, waiting for the downlink's rate
+    std::uint64_t m_lastPaceNs = 0;
+    std::uint64_t m_upCredit = 0;    //!< bits the uplink may still carry
+    std::uint64_t m_downCredit = 0;  //!< bits the downlink may still carry
+    bool m_wasInPass = true;
     mutable std::mutex m_sendMutex;  //!< m_fd, writes to it, and what is held
     int m_fd = -1;
     std::size_t m_backlog = BACKLOG;

@@ -12,6 +12,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -28,6 +29,57 @@ const int POLL_MS = 100;  //!< How often blocked calls look at the stop flag
 //! Between two attempts to connect, as F Prime's Drv.TcpClient waits (SOCKET_RETRY_INTERVAL)
 const int RETRY_MS = 1000;
 const int SEND_TIMEOUT_S = 2;  //!< A ground system that stops reading for this long is given up
+const int PACE_MS = 5;  //!< How often the link's rates and passes are looked at, in host time
+const std::uint64_t NS = 1000000000ull;
+
+//! Bits a link of `bps` carries in `ns` nanoseconds
+std::uint64_t bitsIn(std::uint64_t ns, std::uint64_t bps) {
+    return static_cast<std::uint64_t>(static_cast<unsigned __int128>(ns) * bps / NS);
+}
+
+//! Seconds (a decimal number, not negative) as nanoseconds
+bool parseSeconds(const std::string& text, std::uint64_t& ns) {
+    if (text.empty()) {
+        return false;
+    }
+    char* end = nullptr;
+    const double seconds = std::strtod(text.c_str(), &end);
+    if (end == nullptr || *end != '\0' || !(seconds >= 0.0) || seconds > 1e9) {
+        return false;
+    }
+    ns = static_cast<std::uint64_t>(seconds * 1e9 + 0.5);
+    return true;
+}
+
+//! "start-end,start-end" in seconds; empty: no list
+bool parsePasses(const std::string& text, std::vector<std::pair<std::uint64_t, std::uint64_t>>& passes) {
+    passes.clear();
+    std::size_t at = 0;
+    while (at < text.size()) {
+        std::size_t comma = text.find(',', at);
+        if (comma == std::string::npos) {
+            comma = text.size();
+        }
+        std::string window = text.substr(at, comma - at);
+        while (!window.empty() && window.front() == ' ') {
+            window.erase(window.begin());
+        }
+        while (!window.empty() && window.back() == ' ') {
+            window.pop_back();
+        }
+        const std::size_t dash = window.find('-');
+        std::uint64_t start = 0;
+        std::uint64_t end = 0;
+        if (dash == std::string::npos || !parseSeconds(window.substr(0, dash), start) ||
+            !parseSeconds(window.substr(dash + 1), end) || end <= start) {
+            passes.clear();
+            return false;
+        }
+        passes.emplace_back(start, end);
+        at = comma + 1;
+    }
+    return true;
+}
 
 std::mutex s_activeMutex;
 GroundRelay* s_active = nullptr;
@@ -89,9 +141,87 @@ void GroundRelay::status(JsonObj& out) {
     out.setNum("ground.downlink_bytes", static_cast<std::int64_t>(s_active->downlinkBytes()));
     out.setNum("ground.held_bytes", static_cast<std::int64_t>(s_active->heldBytes()));
     out.setNum("ground.dropped_bytes", static_cast<std::int64_t>(s_active->droppedBytes()));
+    out.setBool("ground.in_pass", s_active->inPass());
+    out.setNum("ground.queued_uplink", static_cast<std::int64_t>(s_active->queuedUplink()));
+    out.setNum("ground.queued_downlink", static_cast<std::int64_t>(s_active->queuedDownlink()));
+    out.setNum("ground.uplink_dropped_bytes", static_cast<std::int64_t>(s_active->uplinkDroppedBytes()));
+}
+
+bool GroundRelay::setLink(const std::string& key, const std::string& value) {
+    std::uint64_t number = 0;
+    if (key == "uplink_bps" || key == "downlink_bps" || key == "downlink_buffer") {
+        if (!parseUInt(value, number) || number > (std::uint64_t(1) << 40)) {
+            return false;
+        }
+        if (key == "uplink_bps") {
+            m_uplinkBps = number;
+        } else if (key == "downlink_bps") {
+            m_downlinkBps = number;
+        } else {
+            m_downlinkBuffer = static_cast<std::size_t>(number);
+        }
+        return true;
+    }
+    if (key == "passes") {
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> passes;
+        if (!parsePasses(value, passes)) {
+            return false;
+        }
+        m_passes = std::move(passes);
+        return true;
+    }
+    if (key == "pass_period" || key == "pass_duration" || key == "pass_offset") {
+        if (!parseSeconds(value, number)) {
+            return false;
+        }
+        (key == "pass_period" ? m_passPeriodNs : key == "pass_duration" ? m_passDurationNs : m_passOffsetNs) = number;
+        return true;
+    }
+    return false;
+}
+
+bool GroundRelay::inPassLocked(std::uint64_t ns) const {
+    if (!m_passes.empty()) {
+        for (const auto& pass : m_passes) {
+            if (ns >= pass.first && ns < pass.second) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if (m_passPeriodNs > 0) {
+        return ns >= m_passOffsetNs && (ns - m_passOffsetNs) % m_passPeriodNs < m_passDurationNs;
+    }
+    return true;
+}
+
+bool GroundRelay::inPass() const {
+    std::lock_guard<std::mutex> lock(m_sendMutex);
+    return this->inPassLocked(Control::get().elapsedNs());
+}
+
+std::uint64_t GroundRelay::queuedUplink() const {
+    std::lock_guard<std::mutex> lock(m_sendMutex);
+    return m_upQueue.size();
+}
+
+std::uint64_t GroundRelay::queuedDownlink() const {
+    std::lock_guard<std::mutex> lock(m_sendMutex);
+    return m_downQueue.size();
 }
 
 bool GroundRelay::set(const std::string& key, const std::string& value) {
+    {
+        // The link's parameters may change while the deployment runs
+        std::lock_guard<std::mutex> lock(m_sendMutex);
+        if (this->setLink(key, value)) {
+            return true;
+        }
+        if (key == "uplink_bps" || key == "downlink_bps" || key == "downlink_buffer" || key == "passes" ||
+            key == "pass_period" || key == "pass_duration" || key == "pass_offset") {
+            return false;
+        }
+    }
     if (m_running.load()) {
         return false;  // configured before it starts
     }
@@ -141,8 +271,25 @@ bool GroundRelay::get(const std::string& key, std::string& value) {
         value = std::to_string(this->heldBytes());
     } else if (key == "dropped_bytes") {
         value = std::to_string(m_dropped.load());
+    } else if (key == "in_pass") {
+        value = this->inPass() ? "1" : "0";
+    } else if (key == "queued_uplink") {
+        value = std::to_string(this->queuedUplink());
+    } else if (key == "queued_downlink") {
+        value = std::to_string(this->queuedDownlink());
+    } else if (key == "uplink_dropped_bytes") {
+        value = std::to_string(m_uplinkDropped.load());
     } else {
-        return false;
+        std::lock_guard<std::mutex> lock(m_sendMutex);
+        if (key == "uplink_bps") {
+            value = std::to_string(m_uplinkBps);
+        } else if (key == "downlink_bps") {
+            value = std::to_string(m_downlinkBps);
+        } else if (key == "downlink_buffer") {
+            value = std::to_string(m_downlinkBuffer);
+        } else {
+            return false;
+        }
     }
     return true;
 }
@@ -213,8 +360,19 @@ void GroundRelay::start() {
     if (holdTick != nullptr && parseUInt(holdTick, hold)) {
         m_holdTick = hold;
     }
+    {
+        std::lock_guard<std::mutex> lock(m_sendMutex);
+        m_lastPaceNs = Control::get().elapsedNs();
+        m_wasInPass = this->inPassLocked(m_lastPaceNs);
+    }
     m_running.store(true);
     m_thread = std::thread([this]() { this->run(); });
+    m_pacer = std::thread([this]() {
+        while (m_running.load()) {
+            this->pace();
+            std::this_thread::sleep_for(std::chrono::milliseconds(PACE_MS));
+        }
+    });
 }
 
 void GroundRelay::stop() {
@@ -223,6 +381,9 @@ void GroundRelay::stop() {
     }
     if (m_thread.joinable()) {
         m_thread.join();
+    }
+    if (m_pacer.joinable()) {
+        m_pacer.join();
     }
     std::lock_guard<std::mutex> lock(s_activeMutex);
     if (s_active == this) {
@@ -233,6 +394,23 @@ void GroundRelay::stop() {
 void GroundRelay::onBytes(const Bytes& tx, ByteSink& reply) {
     (void)reply;
     std::lock_guard<std::mutex> lock(m_sendMutex);
+    if (!this->inPassLocked(Control::get().elapsedNs())) {
+        m_dropped += tx.size();  // no station in view
+        return;
+    }
+    if (m_downlinkBps > 0 || !m_downQueue.empty()) {
+        // Waits for the air; a send that does not fit in the radio's buffer is lost whole
+        if (m_downQueue.size() + tx.size() > m_downlinkBuffer) {
+            m_dropped += tx.size();
+        } else {
+            m_downQueue.insert(m_downQueue.end(), tx.begin(), tx.end());
+        }
+        return;
+    }
+    this->toGround(tx);
+}
+
+void GroundRelay::toGround(const Bytes& tx) {
     if (m_fd >= 0) {
         if (writeFully(m_fd, tx.data(), tx.size())) {
             m_downlink += tx.size();
@@ -288,6 +466,76 @@ int GroundRelay::connectSocket() const {
         (void)::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
     }
     return fd;
+}
+
+void GroundRelay::fromGround(const Bytes& data) {
+    {
+        std::lock_guard<std::mutex> lock(m_sendMutex);
+        if (!this->inPassLocked(Control::get().elapsedNs())) {
+            m_uplinkDropped += data.size();  // the spacecraft is not in view
+            return;
+        }
+        if (m_uplinkBps > 0 || !m_upQueue.empty()) {
+            m_upQueue.insert(m_upQueue.end(), data.begin(), data.end());  // in order behind what waits
+            return;
+        }
+    }
+    this->uplink(data);
+}
+
+void GroundRelay::pace() {
+    Bytes up;
+    {
+        std::lock_guard<std::mutex> lock(m_sendMutex);
+        const std::uint64_t now = Control::get().elapsedNs();
+        const std::uint64_t elapsed = now > m_lastPaceNs ? now - m_lastPaceNs : 0;
+        m_lastPaceNs = now;
+        const bool inPass = this->inPassLocked(now);
+        if (inPass != m_wasInPass) {
+            m_wasInPass = inPass;
+            std::fprintf(stderr, "[WSTS] ground relay on %s: %s at %.3f s of simulated time\n", m_endpoint.c_str(),
+                         inPass ? "acquisition of signal" : "loss of signal", static_cast<double>(now) / 1e9);
+        }
+        if (!inPass) {
+            // What was still waiting for the air does not cross it
+            m_dropped += m_downQueue.size();
+            m_uplinkDropped += m_upQueue.size();
+            m_downQueue.clear();
+            m_upQueue.clear();
+            m_downCredit = 0;
+            m_upCredit = 0;
+            return;
+        }
+        // Credit only builds while something waits: a link does not save up the time it was idle.
+        // A rate set back to 0 lets out what waits at once, before anything newer.
+        if (!m_downQueue.empty()) {
+            m_downCredit = m_downlinkBps == 0 ? std::uint64_t(8) * m_downQueue.size()
+                                              : m_downCredit + bitsIn(elapsed, m_downlinkBps);
+            const std::size_t n = std::min<std::uint64_t>(m_downQueue.size(), m_downCredit / 8);
+            if (n > 0) {
+                const Bytes piece(m_downQueue.begin(), m_downQueue.begin() + static_cast<std::ptrdiff_t>(n));
+                m_downQueue.erase(m_downQueue.begin(), m_downQueue.begin() + static_cast<std::ptrdiff_t>(n));
+                m_downCredit -= n * 8;
+                this->toGround(piece);
+            }
+        } else {
+            m_downCredit = 0;
+        }
+        if (!m_upQueue.empty()) {
+            m_upCredit = m_uplinkBps == 0 ? std::uint64_t(8) * m_upQueue.size() : m_upCredit + bitsIn(elapsed, m_uplinkBps);
+            const std::size_t n = std::min<std::uint64_t>(m_upQueue.size(), m_upCredit / 8);
+            if (n > 0) {
+                up.assign(m_upQueue.begin(), m_upQueue.begin() + static_cast<std::ptrdiff_t>(n));
+                m_upQueue.erase(m_upQueue.begin(), m_upQueue.begin() + static_cast<std::ptrdiff_t>(n));
+                m_upCredit -= n * 8;
+            }
+        } else {
+            m_upCredit = 0;
+        }
+    }
+    if (!up.empty()) {
+        this->uplink(up);  // outside the lock: an action, which may wait for the tick
+    }
 }
 
 void GroundRelay::uplink(const Bytes& data) {
@@ -363,7 +611,7 @@ void GroundRelay::serve(int fd) {
         if (got <= 0) {
             break;
         }
-        this->uplink(Bytes(buffer.begin(), buffer.begin() + got));
+        this->fromGround(Bytes(buffer.begin(), buffer.begin() + got));
     }
 
     m_up.store(false);

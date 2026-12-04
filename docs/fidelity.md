@@ -14,8 +14,10 @@ the concrete list for that deployment.
 - The ground interface: the deployment's own communication stack talks to the GDS. A
   ground link that is not a socket has its driver replaced, and a
   [ground relay](reference.md#ground-relay) carries the driver's bytes to the GDS over TCP:
-  the link's rate, latency, errors and station passes are not reproduced (faults on the
-  endpoint and `backlog: 0` give some of them).
+  the link's data rates and station passes are the relay's (`uplink_bps`, `downlink_bps`,
+  `passes`), and its errors are faults on the endpoint (`bit_errors`, `burst_errors`, `drop`).
+  Propagation delay, Doppler and the radio's own behaviour are not reproduced unless a model
+  stands for the radio.
 
 ## What is different
 

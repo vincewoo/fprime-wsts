@@ -79,7 +79,8 @@ def link_traffic(response: dict) -> dict:
 
 def ground_relay_status(response: dict) -> dict:
     """Gather the flat `ground.<key>` of a status, there when the deployment has a ground relay, into
-    response["ground"] = {"up", "endpoint", "connections", "uplink_bytes", "downlink_bytes", "dropped_bytes"}"""
+    response["ground"] = {"up", "endpoint", "connections", "uplink_bytes", "downlink_bytes", "held_bytes",
+    "dropped_bytes", "in_pass", "queued_uplink", "queued_downlink", "uplink_dropped_bytes"}"""
     keys = [key for key in response if key.startswith("ground.")]
     if keys:
         response["ground"] = {key[len("ground."):]: response.pop(key) for key in keys}
@@ -469,7 +470,8 @@ class WstsBridge:
     # ---- Faults and injection ----
 
     def fault_set(self, endpoint: str, kind: str, arg: int = 0, count: int = 0, ticks: int = 0, direction: str = "both") -> None:
-        """Arm a fault. kind: drop, corrupt, delay, duplicate, error, stuck."""
+        """Arm a fault. kind: drop, corrupt, delay, duplicate, error, stuck, bit_errors (arg: mean bits between
+        errors), burst_errors (arg: mean bytes between bursts)."""
         self.request("fault_set", endpoint=endpoint, kind=kind, arg=arg, count=count, ticks=ticks, dir=direction)
 
     def fault_clear(self, endpoint: str = "*") -> None:

@@ -55,6 +55,43 @@
           "type": "integer",
           "minimum": 0,
           "description": "Bytes of downlink held while no ground system is connected, sent first when one connects (default 4 MiB). 0 drops them, as with no station in view"
+        },
+        "uplink_bps": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "What the ground sends reaches flight software no faster than this many bits a second of simulated time (0, the default: as it comes)"
+        },
+        "downlink_bps": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "What flight software sends reaches the ground no faster than this many bits a second of simulated time (0, the default: as it comes). Flight software is not slowed"
+        },
+        "downlink_buffer": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "With downlink_bps: bytes that may wait for the air (default 65536); a send that does not fit is lost"
+        },
+        "passes": {
+          "description": "When the link is up, in seconds of simulated time (default: always). Outside, downlink is lost and what the ground sends is discarded",
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {"type": "array", "items": {"type": "number", "minimum": 0}, "minItems": 2, "maxItems": 2},
+              "minItems": 1,
+              "description": "Windows [start, end]"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["period", "duration"],
+              "properties": {
+                "period": {"type": "number", "exclusiveMinimum": 0},
+                "duration": {"type": "number", "minimum": 0},
+                "offset": {"type": "number", "minimum": 0, "description": "Start of the first pass (default 0)"}
+              },
+              "description": "A pass of `duration` every `period`, the first at `offset`"
+            }
+          ]
         }
       },
       "description": "Carry a ground link that is not a socket (a radio behind a UART) to the GDS: a Wsts::GroundRelay on the endpoint connects to the ground system over TCP, as Drv.TcpClient would (`fprime-wsts run --gds` gives it the GDS's port)"

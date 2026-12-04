@@ -76,7 +76,23 @@ ground_relay:
 ```
 
 The example's `cdh-radio.yaml` does this with a transparent transceiver,
-`mission-sim/Models/Transceiver`. Details: [Ground relay](../reference.md#ground-relay).
+`mission-sim/Models/Transceiver`.
+
+The relay can also stand for the link: its data rates and when the station is in view, in
+simulated time. Bit errors are faults on the endpoint.
+
+```yaml
+ground_relay:
+  endpoint: radio
+  uplink_bps: 2400          # bits a second; 0 or none: no limit
+  downlink_bps: 64000
+  passes: {period: 5400, duration: 600}   # or a list of [start, end] seconds
+```
+
+All of these can be changed while a run is up (`fprime-wsts ctl <dir> model_set
+model=ground_relay key=passes value=...`), and bit errors armed with `fault_set
+endpoint=radio kind=bit_errors arg=100000` (a bit error rate of 1e-5). Details:
+[Ground relay](../reference.md#ground-relay).
 
 ## Name instances
 

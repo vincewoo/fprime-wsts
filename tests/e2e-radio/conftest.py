@@ -17,8 +17,11 @@ import pytest
 
 
 @pytest.fixture
-def gds(wsts_simulation, fprime_test_api):
-    """GDS test API, with the deployment guaranteed to be up first"""
+def gds(wsts_simulation, wsts, fprime_test_api):
+    """GDS test API, with the deployment guaranteed to be up first. Simulated time is held to
+    real time: in stepped time (`--wsts-stepped`) the deployment otherwise runs as fast as the host
+    computes, faster than the GDS decodes its downlink, and events arrive later and later."""
+    wsts.set_rate(1)
     fprime_test_api.clear_histories()
     return fprime_test_api
 

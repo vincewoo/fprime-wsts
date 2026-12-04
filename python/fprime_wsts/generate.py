@@ -415,8 +415,9 @@ def _plan_ground_relay(plan: Plan, manifest: Manifest, endpoints: Dict[str, str]
     plan.fidelity_notes.append(
         f"The ground link is {sub.instance.name}, replaced by {sub.surrogate.name}: a ground relay carries its endpoint "
         f"'{endpoint}' to the GDS over TCP, byte for byte. The flight software above the driver (framing, deframing, "
-        "the radio's manager) runs as in flight. The radio itself (link timing, data rate, latency, outages, its own "
-        "command protocol) is not simulated unless a model or faults on the endpoint stand in for it.")
+        "the radio's manager) runs as in flight. The radio itself (its own command protocol, its timing) is not "
+        "simulated unless a model stands in for it; the link's data rates and station passes are those of "
+        "ground_relay (none by default), and its errors those of faults on the endpoint.")
     return GroundRelayPlan(endpoint, instance=sub.instance.name)
 
 
@@ -443,7 +444,8 @@ def _plan_ground_relay_model(plan: Plan, manifest: Manifest, endpoints: Dict[str
         f"The ground link ends at the model '{name}' ({spec.cls}): a ground relay carries what it sends on endpoint "
         f"'{endpoint}' to the GDS over TCP, and what the GDS sends back to it. Flight software up to the model's "
         f"endpoint '{spec.endpoint}' runs as in flight; what the model does (a DMA engine, the radio) is only as "
-        "faithful as the model.")
+        "faithful as the model. The link's data rates and station passes are those of ground_relay (none by default), "
+        "and its errors those of faults on the endpoint.")
     return GroundRelayPlan(endpoint, model=name)
 
 
@@ -1874,6 +1876,9 @@ def render_setup(plan: Plan, manifest: Manifest, topology_header: str) -> str:
             f"    configure(\"ground relay\", Wsts::configureModel(&wsts_groundRelay, \"endpoint\", {endpoint}), \"endpoint\");",
             *([f"    configure(\"ground relay\", Wsts::configureModel(&wsts_groundRelay, \"backlog\", "
                f"\"{manifest.ground_relay_backlog}\"), \"backlog\");"] if manifest.ground_relay_backlog is not None else []),
+            # The link: rates and passes in simulated time
+            *[f"    configure(\"ground relay\", Wsts::configureModel(&wsts_groundRelay, {_cpp_string(key)}, "
+              f"{_cpp_string(value)}), {_cpp_string(key)});" for key, value in manifest.ground_relay_link.items()],
             f"    Wsts::Bus::get().attachByteStream({endpoint}, &wsts_groundRelay);",
             f"    Wsts::registerModel({_cpp_string(GROUND_RELAY_MODEL)}, &wsts_groundRelay);",
         ]

@@ -235,6 +235,12 @@ version, unset `JAVA_HOME` so the bundled JRE is used.
   orders that phase's code by instance name, so some tasks are already told to exit). With
   `ground_relay.model` a model is the flight side of the relay's endpoint (`Wsts::GroundPort`,
   given `ground_endpoint`); `examples/mission-sim/Models/Transceiver` is the example.
+  The relay's link (`uplink_bps`, `downlink_bps`, `downlink_buffer`, `passes`; parameters of the
+  model `ground_relay`, so `model_set` changes them as an action) is paced by a thread of its own
+  in `Control::elapsedNs()` (what flight software sends is dropped or not by simulated time). Bit and burst
+  errors are faults (`bit_errors`, `burst_errors`: `Bus::applyErrors`, seeded by endpoint and
+  fault id, counted in bits or bytes across sends). The GDS decodes downlink slower than an
+  unpaced stepped run makes it: `tests/e2e-radio` holds the run to real time (`set_rate(1)`).
 - `I2C_ANY_ADDRESS` (`address: any`): the device for the addresses of an endpoint that have none.
 - `Bus` counts traffic per endpoint and per I2C address or register offset in `emit()`
   (`traffic()`, the bridge's `bus_stats`, `status --bus`, `final_status.bus_traffic`). A record
