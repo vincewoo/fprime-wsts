@@ -1,0 +1,130 @@
+# yaml-language-server: $schema=../../schemas/wsts.schema.json
+# WSTS manifest for Cdh as if its ground link were a radio behind a UART rather than a TCP
+# client: the same flight software as cdh.yaml, built on its own (wsts/CdhRadio), with the
+# ground link's driver replaced and a ground relay carrying it to the GDS. Everything else is
+# cdh.yaml's. tests/e2e-radio runs against it.
+#
+# The flight driver, comDriver, is replaced by a byte stream surrogate on endpoint `radio`.
+# The model `radio` (Models/Transceiver) is the device there and passes what flight software
+# sends to the relay's endpoint `radioGround`, and what the ground sends back: where a project
+# would put its radio or DMA engine model. The framer, deframer and the rest of the com stack
+# are flight code. A project whose driver writes the bytes itself would leave out the model and
+# give the relay the surrogate's endpoint: `ground_relay: {endpoint: radio}`.
+#
+# Notes from cdh.yaml:
+#
+# `project` makes this directory a standalone simulation project: the flight project is
+# read, never written. Paths to flight things (deployment, sources) are relative to the
+# flight project; paths to simulation things (catalogs, cmake files, libraries) are
+# relative to this file.
+#
+# Nothing here names the hardware drivers. The watchdog timer is replaced from the
+# surrogate catalog; so is the UART driver, although it is inside the SensorLink
+# subtopology of the flight project's library lib/sensor-lib. Its qualified name is
+# SensorLink.uart; the base name `uart` is enough wherever it is unambiguous, as below.
+# The Ethernet driver to the payload computer is replaced because wsts-system.yaml ends a
+# link at it.
+project: ../mission
+deployment: Cdh
+
+# The ground link: the transceiver model on the replaced driver's endpoint, and the relay to
+# the GDS on the model's other side
+ground_relay:
+  endpoint: radioGround
+  model: radio
+
+models:
+  - name: radio
+    class: Sim::Transceiver
+    header: Models/Transceiver.hpp
+    endpoint: radio
+    kind: bytestream
+
+# A downloadable kernel module has no main(): the flight entry points are called by the
+# VxWorks start-up script. The generated main() calls them, with the flight hub port.
+main:
+  generate: true
+  declarations: |
+    extern "C" int cdhStart(const char* hostname, int port, int hubPort);
+    extern "C" void cdhStop();
+  start: cdhStart(hostname, port, 50050)
+  stop: cdhStop()
+
+# Cdh/Heartbeat is written against the VxWorks kernel API (taskLib, semLib, msgQLib,
+# wdLib) and has no simulation guards. The toolkit's VxWorks API shim compiles it unchanged
+# and runs its task, watchdog and system clock in simulated time.
+shims: [vxworks]
+
+# Where the files of flight software land on the host, relative to the generated directory
+# of this element (wsts/Mission/cdh/), not to this file. SensorSim.prmDb saves its parameter
+# database as /ram0/SensorSimPrmDb.dat; with the sandbox it lands at
+# wsts/Mission/cdh/wsts-files/ram0/, not in the log directory, and survives the clearing of
+# one and regeneration. Without the key the files directory of the run (WSTS_DIR) is the sandbox.
+files:
+  sandbox: ./wsts-files
+
+# The flight time source is replaced by a component of this project that has the same
+# port and talks to nothing else: no bus endpoint.
+substitute:
+  - instance: chronoTime
+    with: SensorSim.SimTime
+    endpoint: none
+  - instance: comDriver
+    with: Wsts.SimByteStream
+    endpoint: radio
+
+# Instances this project adds to the simulated topology. SensorSim.Simulator is a
+# subtopology (SensorSim/Top/SensorSim.fpp): the serial sensor simulator, its buffer
+# manager, the adapter that puts it on the bus, and a gyro model on a clock of its own.
+simulators:
+  topologies:
+    - SensorSim.Simulator
+  # Included for the phase code of those instances
+  headers:
+    - SensorSim/Top/SubtopologyTopologyDefs.hpp
+  # Connections between the added instances and flight ones. No port numbers: a free
+  # rate group port is chosen, and the flight connections keep theirs.
+  connections:
+    - rateGroup1Hz.RateGroupMemberOut -> SensorSim.Simulator.schedIn
+    - rateGroup1Hz.RateGroupMemberOut -> SensorSim.txBuffers.schedIn
+
+# The adapter instance is the device on the endpoint of the flight UART: the serial sensor
+# is an F Prime component, not a C++ model
+devices:
+  - instance: SensorSim.sensorPort
+    endpoint: uart
+
+# SensorSim.simClock cycles the simulation's own rate group, which steps the gyro model.
+# 125 Hz is faster than any flight rate group and not a multiple of the 10 Hz flight tick.
+clocks:
+  - instance: SensorSim.simClock
+    hz: 125
+
+# A library vendored in this project, with its own library.cmake and module names
+libraries:
+  sim:
+    - lib/sim-common
+
+cmake:
+  # This project's library.cmake builds only the modules this element uses
+  cache:
+    MISSION_SIM_MODULES: [Models, SensorSim/SerialSensorSim, SensorSim/GyroSim, SensorSim/SimTime, SensorSim/Top]
+  # The model's module, for the generated set-up that creates it
+  depends: [Models]
+  # sensor-lib uses memcpy without including <cstring>, which the flight compiler's
+  # standard library brings in and the host's does not. Here for every C++ source of the
+  # build; payload.yaml gives the same flag to the one module that needs it.
+  cxx_flags: ["-include cstring"]
+  # CMake this simulation needs around the flight modules: an alias for one of them
+  include:
+    - sim.cmake
+
+# Environment of the simulated deployment. A value that starts with ./ or ../ is a path
+# relative to this file.
+run:
+  env:
+    SENSOR_SIM_PROFILE: ./profiles/calm.txt
+
+output: wsts/CdhRadio
+
+bridge: tcp:50102

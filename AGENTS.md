@@ -7,7 +7,7 @@ Start with [README.md](README.md); the design is in [docs/design.md](docs/design
 
 | Path | Contents |
 |---|---|
-| `Wsts/Core/` | Plain C++: bus (byte stream, I2C, SPI, GPIO, registers, packets), faults, control core, cycle clocks, scenario player, recorder, bridge, reference models, links between elements, `RegisterSurrogate` (the bus side of a register interface surrogate), `Dma` (address translation a project registers), `Signal` (values of simulated time for model parameters: `sine(...) as u16be`). No F´ dependencies |
+| `Wsts/Core/` | Plain C++: bus (byte stream, I2C, SPI, GPIO, registers, packets), faults, control core, cycle clocks, scenario player, recorder, bridge, reference models, links between elements, `RegisterSurrogate` (the bus side of a register interface surrogate), `Dma` (address translation a project registers), `Signal` (values of simulated time for model parameters: `sine(...) as u16be`), `GroundRelay` (a ground link that is not a socket, carried to the GDS over TCP). No F´ dependencies |
 | `Wsts/Os/` | The `Os::Queue`, `Os::Task` and `Os::RawTime` of a simulated deployment (`Wsts_Os_Queue`, `Wsts_Os_Task`, `Wsts_Os_RawTime`, chosen by the overlay's `register_fprime_deployment()`): the framework's generic priority queue and POSIX task and raw time, with what stepped time needs around them (the count of outstanding messages, the turn, simulated time). `docs/stepped-time.md` |
 | `Wsts/VxWorks/` | The VxWorks API shim (`shims: [vxworks]`, `docs/vxworks-shim.md`): `include/` has `vxWorks.h`, `taskLib.h`, `semLib.h`, `msgQLib.h`, `wdLib.h`, … for project code; `Kernel.cpp` tasks (as `Os::Task`s), waiting and the system clock (a `CycleClock` at `sysClkRate`); `Objects.cpp` the semaphores, queues, watchdogs and the small libraries |
 | `Wsts/Drv/`, `Wsts/Svc/` | F´ components: surrogates (`SimRegister` is the one for register interface components, `SimSpaceWire` the one for SpaceWire drivers on `Drv.PassiveBufferDriver`), the bus device adapters `BusByteStreamDevice`/`BusI2cDevice`/`BusSpiDevice`/`BusGpioDevice` (each puts an F´ simulator on the endpoint of its bus kind), `SimCycle` (cycle source with its own rate), `SimTime` (the time source: host clock, or simulated time in stepped time), `SimControl` (commands/events/telemetry), `SimSetup` (anchor) |
@@ -15,8 +15,9 @@ Start with [README.md](README.md); the design is in [docs/design.md](docs/design
 | `schemas/` | JSON Schemas of `wsts.yaml` and `wsts-system.yaml`, for editors. Written by hand: a new manifest key goes there too (`python/tests/test_schema.py` compares them with the parser's key sets) |
 | `python/fprime_wsts/` | `generate.py` (transform), `fpp.py` (model loading), `flight_cmake.py` (flight CMake read as text: root `CMakeLists.txt`, nested modules, SDK links, `BUILD_TESTING` branches, the build tree), `hostcheck.py` (what the build takes from the host, and `check-host`), `hostwait.py` (code in the built components that waits on the host: the report's Time section, what may keep stepped time from working), `build.py` (`fprime-wsts build`: configures and builds overlays), `survey.py` (`fprime-wsts survey` and `init`: what a flight project needs, and starter manifests; the `wsts-configure` skill's `scripts/survey.py` calls it), `toolkit.py` (the toolkit a simulation project pins as its `lib/fprime-wsts` submodule: `init` adds it, the CLI hands commands on the project to it), `manifest.py`, `simulators.py` (added F´ instances, bus devices), `registers.py` (`Wsts.SimRegister` written for a flight register interface component), `system.py` (multi-element systems), `bridge.py`, `models.py` (serves the Python device models of `run.models` for a run), `runner.py`, `lockstep.py` (the conductor of a system in lockstep, system scenarios), `scaffold.py`, `newmodel.py` (`fprime-wsts new-model` and `init --models`: device model skeletons, named in a manifest edited as text), `signals.py` (`Signal.hpp` again, to check manifests and for Python models), `model_tlm.py` (a channel per register of the stock register models: `WstsAdapted.ModelTelemetry`), `sim_tlm.py` (the simulation's own channels: bus endpoints, timing, links: `WstsAdapted.SimTelemetry`), `mcp_server.py` (`fprime-wsts mcp`: the MCP server agents drive simulations with; `Session` holds the logic, without the `mcp` package), `snapshots.py` (journals, `snapshot`, restoring with `run --from`, the record-by-record check), `dynamics.py` (plants: dynamics simulators the conductor steps between instants, the `dynamics` section of both manifests), `fmi.py` (FMI 2.0/3.0 co-simulation FMUs through ctypes, `build_fmu`), `plant_socket.py` (plants in a process of their own: the JSON protocol, `SocketPlant`, the reference server), `fortytwo.py` (NASA's 42 as a plant over its TXRX socket, `prepare_case`), `cli.py` |
 | `examples/mission/` | The example's flight project: `Cdh` (VxWorks, no `main()`, UART inside the `SensorLink` subtopology of `lib/sensor-lib`, `CONFIGURATION_OVERRIDES`, `system.fpp`, and `Cdh/Heartbeat`, which calls the VxWorks kernel without guards) and `Payload` (Linux: I2C, SPI, UART, GPIO, an FPGA driver on the register interface component of `lib/sensor-lib`, and `Components/Imager`, which links a camera SDK and has a stub under `if (BUILD_TESTING)`), joined by a `GenericHub`. Only read by the toolkit |
-| `examples/mission-sim/` | The example's simulation project: `wsts-system.yaml`, `cdh.yaml`, `payload.yaml`, simulators written as F´ components, a 125 Hz clock, a bus-less surrogate, mirror surrogates, a device model, a register block with an interrupt, a vendored library, configuration overrides, a thermal plant on Payload's heater loop (`plants/`, Python and an FMU built from C). Its `wsts/Mission/` is **generated** and checked in. `examples/README.md` maps each feature to where it is |
+| `examples/mission-sim/` | The example's simulation project: `wsts-system.yaml`, `cdh.yaml`, `payload.yaml`, `cdh-radio.yaml` (Cdh with a radio-like ground link through a ground relay, `wsts/CdhRadio`, generated and checked in too), simulators written as F´ components, a 125 Hz clock, a bus-less surrogate, mirror surrogates, a device model, a register block with an interrupt, a vendored library, configuration overrides, a thermal plant on Payload's heater loop (`plants/`, Python and an FMU built from C). Its `wsts/Mission/` is **generated** and checked in. `examples/README.md` maps each feature to where it is |
 | `mkdocs.yml`, `docs/`, `docs-site/` | The documentation site (GitHub Pages, `.github/workflows/docs.yml`): the user guide in `docs/getting-started/` and `docs/user-guide/`, the reference documents at the top of `docs/`. `docs-site/hooks.py` points links to files outside `docs/` at GitHub. Build with `pip install -r docs-site/requirements.txt && mkdocs build --strict` |
+| `tests/e2e-radio/` | End-to-end tests of the ground relay against `wsts/CdhRadio` (one deployment, `--wsts-deployment`) |
 | `tests/e2e/` | End-to-end tests against the running Mission system and a GDS (`test_system.py`, `test_cdh.py`, `test_payload.py`, `test_spacewire.py`, `test_stepped.py`, `test_lockstep.py`, `test_snapshots.py`, `test_dynamics.py`, `test_mcp.py`) |
 | `lib/` | Pinned submodules: `fprime` (v4.4.2), `fprime-vxworks` |
 | `.claude/skills/` | Agent skills: `wsts-configure` (configure, build and run a simulation of a flight project checked out beside this one, one deployment or a system), `wsts-device-model` (a device model from a datasheet and the real device). Each has scripts, references and evals |
@@ -55,7 +56,7 @@ version, unset `JAVA_HOME` so the bundled JRE is used.
 ## Rules of thumb
 
 - Never edit files under `examples/mission-sim/wsts/`. CI runs `fprime-wsts generate --check`
-  on it.
+  on it (`wsts-system.yaml` and `cdh-radio.yaml`).
 - After changing anything under `Wsts/`, rebuild both elements of the example before running
   e2e tests. Build them from the same checkout state: the GDS refuses to merge dictionaries
   whose project versions differ (`-dirty` on one of them). `fprime-wsts build` warns and
@@ -223,6 +224,23 @@ version, unset `JAVA_HOME` so the bundled JRE is used.
   send through its `PacketSink`, as byte stream models do. `simulators.endpoint_kind` calls a
   surrogate with `bufferIn` and `bufferOut` a packet endpoint. `Wsts::rmapCrc` and
   `Components/SunSensor`'s CRC must agree with ECSS-E-ST-50-52C (table `00 91 E3 72`).
+- Ground relay (`ground_relay`, `Wsts/Core/GroundRelay`): the device on the endpoint of a ground
+  link's surrogate, connecting to the GDS (`WSTS_GROUND_ADDRESS`, set by `run --gds`). Uplink is
+  an `inject_bytes` action with `via: ground` under an `ActionGate` (recorded `src: ground`,
+  journaled); downlink is held up to `backlog` while no GDS is connected, so the GDS reads the
+  stream from its first byte. Flight software never sees whether a GDS is there. A restore sets
+  `WSTS_GROUND_HOLD_TICK`: no uplink up to the snapshot's tick. It is stopped in the anchor's
+  `stopTasks` phase after `Control::beginStop()`: from there an `ActionGate` neither waits nor
+  holds, since an action applied while tasks wind down would wait for work none finishes (FPP
+  orders that phase's code by instance name, so some tasks are already told to exit). With
+  `ground_relay.model` a model is the flight side of the relay's endpoint (`Wsts::GroundPort`,
+  given `ground_endpoint`); `examples/mission-sim/Models/Transceiver` is the example.
+  The relay's link (`uplink_bps`, `downlink_bps`, `downlink_buffer`, `passes`; parameters of the
+  model `ground_relay`, so `model_set` changes them as an action) is paced by a thread of its own
+  in `Control::elapsedNs()` (what flight software sends is dropped or not by simulated time). Bit and burst
+  errors are faults (`bit_errors`, `burst_errors`: `Bus::applyErrors`, seeded by endpoint and
+  fault id, counted in bits or bytes across sends). The GDS decodes downlink slower than an
+  unpaced stepped run makes it: `tests/e2e-radio` holds the run to real time (`set_rate(1)`).
 - `I2C_ANY_ADDRESS` (`address: any`): the device for the addresses of an endpoint that have none.
 - `Bus` counts traffic per endpoint and per I2C address or register offset in `emit()`
   (`traffic()`, the bridge's `bus_stats`, `status --bus`, `final_status.bus_traffic`). A record

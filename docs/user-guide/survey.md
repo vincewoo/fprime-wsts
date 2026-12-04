@@ -37,7 +37,8 @@ topology `.cpp`) and its `Main.cpp`:
       automatically. A project component that is both clock and tick (a "time unit"
       driver) is not, and the deployment would start and then do nothing.
 - [ ] **The ground link.** Usually a `Drv.TcpClient` or `Drv.TcpServer` named `comDriver`.
-      Keep it real, so the GDS connects as in flight.
+      Keep it real, so the GDS connects as in flight. One that is not a socket (a radio
+      UART) is substituted, and a `ground_relay` carries it to the GDS.
 - [ ] **Project drivers.** Components of your project that reach hardware through ports of
       their own. Decide per driver (see the chart below).
 - [ ] **A register interface component.** A component that FPGA or SoC drivers read and

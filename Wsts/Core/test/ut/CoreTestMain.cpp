@@ -7,6 +7,7 @@
 
 #include <unistd.h>
 #include <arpa/inet.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <sys/stat.h>
@@ -27,6 +28,7 @@
 #include <Wsts/Core/Activity.hpp>
 #include <Wsts/Core/Control.hpp>
 #include <Wsts/Core/Dma.hpp>
+#include <Wsts/Core/GroundRelay.hpp>
 #include <Wsts/Core/Link.hpp>
 #include <Wsts/Core/LinkDatagram.hpp>
 #include <Wsts/Core/LinkRegistry.hpp>
@@ -818,6 +820,26 @@ TEST_F(CoreTest, ATickIsTakenWhenTheLastOneIsFinished) {
     EXPECT_EQ(control.status().busyTicks, 0u);
     control.setStepped(false);  // lets the last tick go
     Wsts::Activity::get().end();
+}
+
+TEST_F(CoreTest, AnActionWhileTheDeploymentStopsDoesNotWaitForItsTasks) {
+    Control& control = Control::get();
+    control.setStepped(true);
+    // A task's work that will never finish: the task was told to exit
+    std::thread([]() { Wsts::Activity::get().begin(); }).join();
+    ASSERT_GT(Wsts::Activity::get().pendingElsewhere(), 0u);
+    control.beginStop();
+    EXPECT_TRUE(control.stopping());
+    const auto start = std::chrono::steady_clock::now();
+    {
+        Control::ActionGate gate;  // a ground relay's uplink, say
+    }
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(500))
+        << "not the step limit's ten seconds";
+    Wsts::Activity::get().end();
+    control.setStepped(false);
+    control.reset();
+    EXPECT_FALSE(control.stopping());
 }
 
 TEST_F(CoreTest, TickTimesKeepTheSlowestTicks) {
@@ -2036,6 +2058,498 @@ TEST(RegisterTimeUnit, InterruptCyclesFlightAndRegistersFollowSimulatedTime) {
 }
 
 }  // namespace
+
+// ----------------------------------------------------------------------
+// The ground relay
+// ----------------------------------------------------------------------
+
+namespace {
+
+//! A ground system as the GDS is to the relay: it listens, and the relay connects
+class TestGround {
+  public:
+    TestGround() {
+        m_listener = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        address.sin_port = 0;
+        EXPECT_EQ(::bind(m_listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)), 0);
+        EXPECT_EQ(::listen(m_listener, 1), 0);
+        socklen_t size = sizeof(address);
+        EXPECT_EQ(::getsockname(m_listener, reinterpret_cast<sockaddr*>(&address), &size), 0);
+        port = ntohs(address.sin_port);
+    }
+    ~TestGround() {
+        this->drop();
+        (void)::close(m_listener);
+    }
+    std::string address() const { return "127.0.0.1:" + std::to_string(port); }
+    void accept() { m_fd = ::accept(m_listener, nullptr, nullptr); }
+    void drop() {
+        if (m_fd >= 0) {
+            (void)::close(m_fd);
+            m_fd = -1;
+        }
+    }
+    void send(const std::string& data) { EXPECT_EQ(::send(m_fd, data.data(), data.size(), 0), static_cast<ssize_t>(data.size())); }
+    //! What the relay downlinks within `ms` milliseconds
+    std::string receiveFor(int ms) {
+        std::string got;
+        char buffer[256];
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        while (std::chrono::steady_clock::now() < until) {
+            pollfd waiting{m_fd, POLLIN, 0};
+            if (::poll(&waiting, 1, 10) <= 0) {
+                continue;
+            }
+            const ssize_t n = ::recv(m_fd, buffer, sizeof(buffer), 0);
+            if (n <= 0) {
+                break;
+            }
+            got.append(buffer, static_cast<std::size_t>(n));
+        }
+        return got;
+    }
+    //! What the relay downlinked, until `size` bytes have come
+    std::string receive(std::size_t size) {
+        std::string got;
+        char buffer[256];
+        while (got.size() < size) {
+            const ssize_t n = ::recv(m_fd, buffer, sizeof(buffer), 0);
+            if (n <= 0) {
+                break;
+            }
+            got.append(buffer, static_cast<std::size_t>(n));
+        }
+        return got;
+    }
+    std::uint16_t port = 0;
+
+  private:
+    int m_listener = -1;
+    int m_fd = -1;
+};
+
+//! The flight side of the radio endpoint: what reached flight software
+struct TestRadio {
+    TestRadio() {
+        Bus::get().bindByteStream("radio", [this](const Bytes& data) {
+            std::lock_guard<std::mutex> lock(mutex);
+            received.append(data.begin(), data.end());
+        });
+    }
+    std::string got() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return received;
+    }
+    std::mutex mutex;
+    std::string received;
+};
+
+}  // namespace
+
+TEST_F(CoreTest, AGroundRelayCarriesTheGroundLinkBothWays) {
+    TestRadio radio;
+    TestGround ground;
+    Wsts::GroundRelay relay;
+    ASSERT_TRUE(relay.set("endpoint", "radio"));
+    EXPECT_FALSE(relay.set("address", "no port"));
+    ASSERT_TRUE(relay.set("address", ground.address()));
+    Bus::get().attachByteStream("radio", &relay);
+
+    // Before the ground system is there, downlink is held for it, and it reads the stream from
+    // its first byte
+    EXPECT_EQ(Bus::get().byteStreamSend("radio", text("early")), 0);
+    EXPECT_EQ(relay.heldBytes(), 5u);
+    EXPECT_EQ(relay.droppedBytes(), 0u);
+
+    relay.start();
+    ground.accept();
+    ASSERT_TRUE(eventually([&]() { return relay.up(); }));
+    EXPECT_EQ(ground.receive(5), "early");
+    EXPECT_EQ(relay.heldBytes(), 0u);
+    EXPECT_EQ(relay.downlinkBytes(), 5u);
+    EXPECT_EQ(Wsts::GroundRelay::active(), &relay);
+    EXPECT_FALSE(relay.set("address", "127.0.0.1:1")) << "configured before it starts";
+
+    // Downlink: the bytes flight software sends, as they are
+    EXPECT_EQ(Bus::get().byteStreamSend("radio", text("frame-1")), 0);
+    EXPECT_EQ(ground.receive(7), "frame-1");
+    EXPECT_EQ(relay.downlinkBytes(), 12u);
+
+    // Uplink: an action, recorded, and no INJECTED event for it
+    const std::string path = tempFile("ground.jsonl");
+    ASSERT_TRUE(run(R"({"op": "record_start", "path": ")" + path + R"("})"));
+    ground.send("cmd-1");
+    ASSERT_TRUE(eventually([&]() { return radio.got() == "cmd-1"; })) << radio.got();
+    ASSERT_TRUE(eventually([&]() { return relay.uplinkBytes() == 5u; }));
+    ASSERT_TRUE(run(R"({"op": "record_stop"})"));
+    Wsts::SimEvent event;
+    while (Control::get().popEvent(event)) {
+        EXPECT_NE(event.code, Wsts::SimEvent::INJECTED) << "the ground's commands are not injections";
+    }
+    std::ifstream file(path);
+    std::vector<JsonObj> lines;
+    std::string line;
+    while (std::getline(file, line)) {
+        JsonObj parsed;
+        std::string error;
+        ASSERT_TRUE(parsed.parse(line, error)) << error;
+        if (parsed.str("op") != "record_start") {
+            lines.push_back(parsed);
+        }
+    }
+    file.close();
+    ASSERT_EQ(lines.size(), 2u);
+    EXPECT_EQ(lines[0].str("rec"), "bs_rx");
+    EXPECT_EQ(lines[0].str("src"), "ground");
+    EXPECT_EQ(lines[1].str("op"), "inject_bytes");
+    EXPECT_EQ(lines[1].str("via"), "ground");
+    EXPECT_EQ(lines[1].str("data"), "636d642d31");
+
+    JsonObj status;
+    Wsts::GroundRelay::status(status);
+    EXPECT_TRUE(status.flag("ground.up"));
+    EXPECT_EQ(status.str("ground.endpoint"), "radio");
+    EXPECT_EQ(status.num("ground.uplink_bytes"), 5);
+    EXPECT_EQ(status.num("ground.connections"), 1);
+
+    // The ground system goes away: the relay connects again (the listener's backlog takes the
+    // connection at once, so it is not seen down for long)
+    EXPECT_EQ(relay.connections(), 1u);
+    ground.drop();
+    ground.accept();
+    ASSERT_TRUE(eventually([&]() { return relay.connections() == 2u && relay.up(); }));
+    EXPECT_EQ(Bus::get().byteStreamSend("radio", text("frame-2")), 0);
+    EXPECT_EQ(ground.receive(7), "frame-2");
+
+    relay.stop();
+    EXPECT_EQ(Wsts::GroundRelay::active(), nullptr);
+
+    // Replayed with recorded responses: the uplink is delivered once, from its action
+    radio.received.clear();
+    ASSERT_TRUE(run(R"({"op": "scenario_load", "path": ")" + path + R"(", "mode": "responses"})"));
+    ASSERT_TRUE(run(R"({"op": "scenario_start"})"));
+    for (int i = 0; i < 3; i++) {
+        Control::get().onTick();
+    }
+    ASSERT_TRUE(eventually([&]() { return radio.got() == "cmd-1"; })) << radio.got();
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    EXPECT_EQ(radio.got(), "cmd-1") << "not twice";
+    std::remove(path.c_str());
+}
+
+TEST_F(CoreTest, AGroundRelayDoesNotHearTheGroundUntilARestoreIsPastItsSnapshot) {
+    TestRadio radio;
+    TestGround ground;
+    Wsts::GroundRelay relay;
+    ASSERT_TRUE(relay.set("endpoint", "radio"));
+    ASSERT_TRUE(relay.set("address", ground.address()));
+    Bus::get().attachByteStream("radio", &relay);
+    const std::uint64_t snapshotTick = Control::get().tick() + 2;
+    ::setenv("WSTS_GROUND_HOLD_TICK", std::to_string(snapshotTick).c_str(), 1);
+    relay.start();
+    ::unsetenv("WSTS_GROUND_HOLD_TICK");
+    ground.accept();
+    ASSERT_TRUE(eventually([&]() { return relay.up(); }));
+
+    // The replay is under way: what the ground sends waits, and downlink still reaches it
+    ground.send("cmd-2");
+    while (Control::get().tick() < snapshotTick) {
+        Control::get().onTick();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    EXPECT_EQ(radio.got(), "") << "not while the replay is at the snapshot's tick";
+    EXPECT_EQ(relay.uplinkBytes(), 0u);
+    EXPECT_EQ(Bus::get().byteStreamSend("radio", text("tm")), 0);
+    EXPECT_EQ(ground.receive(2), "tm");
+
+    // Past it, the run is the ground's again
+    Control::get().onTick();
+    ASSERT_TRUE(eventually([&]() { return radio.got() == "cmd-2"; })) << radio.got();
+    relay.stop();
+}
+
+TEST_F(CoreTest, AModelCanBeTheFlightSideOfAGroundRelay) {
+    TestGround ground;
+    Wsts::GroundRelay relay;
+    ASSERT_TRUE(relay.set("endpoint", "radioGround"));
+    ASSERT_TRUE(relay.set("address", ground.address()));
+    Bus::get().attachByteStream("radioGround", &relay);
+
+    // A radio model: what it puts on the air goes to the ground, what the ground sends comes to it
+    std::mutex mutex;
+    std::string heard;
+    Wsts::GroundPort port;
+    EXPECT_FALSE(port.isOpen());
+    EXPECT_EQ(port.send(text("lost")), 0) << "not open: nothing is sent";
+    ASSERT_TRUE(port.open("radioGround", [&](const Bytes& data) {
+        std::lock_guard<std::mutex> lock(mutex);
+        heard.append(data.begin(), data.end());
+    }));
+    EXPECT_FALSE(port.open("elsewhere", [](const Bytes&) {})) << "one endpoint";
+    EXPECT_EQ(port.endpoint(), "radioGround");
+
+    EXPECT_EQ(port.send(text("beacon")), 0);  // before the ground system is there: held
+    relay.start();
+    ground.accept();
+    EXPECT_EQ(ground.receive(6), "beacon");
+    EXPECT_EQ(port.send(text("tm")), 0);
+    EXPECT_EQ(ground.receive(2), "tm");
+    ground.send("tc");
+    ASSERT_TRUE(eventually([&]() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return heard == "tc";
+    }));
+    EXPECT_EQ(relay.uplinkBytes(), 2u);
+
+    // Faults on the relay's endpoint act on the model's side as on a surrogate's
+    ASSERT_TRUE(run(R"({"op": "fault_set", "endpoint": "radioGround", "kind": "error", "dir": "to_device", "arg": 3})"));
+    EXPECT_EQ(port.send(text("x")), 3);
+    ASSERT_TRUE(run(R"({"op": "fault_clear"})"));
+
+    relay.stop();
+    port.close();
+    EXPECT_FALSE(port.isOpen());
+    EXPECT_FALSE(Bus::get().byteStreamBound("radioGround"));
+}
+
+//! A device on "link" that keeps what flight software sent it
+struct LinkSink : public Wsts::ByteStreamDevice {
+    void onBytes(const Bytes& tx, Wsts::ByteSink& reply) override {
+        (void)reply;
+        got.insert(got.end(), tx.begin(), tx.end());
+    }
+    Bytes got;
+};
+
+std::size_t bitsSet(const Bytes& data) {
+    std::size_t bits = 0;
+    for (const std::uint8_t b : data) {
+        bits += static_cast<std::size_t>(__builtin_popcount(b));
+    }
+    return bits;
+}
+
+TEST_F(CoreTest, BitErrorsFlipBitsAtTheirRateAndCountThemselves) {
+    LinkSink sink;
+    Bus::get().attachByteStream("link", &sink);
+    std::string error;
+    EXPECT_FALSE(run(R"({"op": "fault_set", "endpoint": "link", "kind": "bit_errors", "arg": 0})"));
+    // A bit error rate of 1e-3 over 80000 bits: about 80 flips, wherever the sends are cut
+    ASSERT_TRUE(run(R"({"op": "fault_set", "endpoint": "link", "kind": "bit_errors", "dir": "to_device", "arg": 1000})"));
+    for (int i = 0; i < 100; i++) {
+        EXPECT_EQ(Bus::get().byteStreamSend("link", Bytes(100, 0)), 0);
+    }
+    ASSERT_EQ(sink.got.size(), 10000u);
+    const std::size_t flips = bitsSet(sink.got);
+    EXPECT_GT(flips, 45u);
+    EXPECT_LT(flips, 125u);
+    // Only towards the device
+    received.clear();
+    Bus::get().byteStreamInject("uart", Bytes(100, 0));
+    ASSERT_TRUE(run(R"({"op": "fault_clear"})"));
+
+    // `count` counts errors: three, and the fault is gone
+    sink.got.clear();
+    ASSERT_TRUE(run(R"({"op": "fault_set", "endpoint": "link", "kind": "bit_errors", "arg": 50, "count": 3})"));
+    for (int i = 0; i < 20; i++) {
+        (void)Bus::get().byteStreamSend("link", Bytes(100, 0));
+    }
+    EXPECT_EQ(bitsSet(sink.got), 3u);
+    EXPECT_EQ(Bus::get().activeFaults(), 0u);
+    Bus::get().detach("link");
+}
+
+TEST_F(CoreTest, BurstErrorsReplaceRunsOfBytes) {
+    // Towards flight software, on the fixture's uart
+    ASSERT_TRUE(run(R"({"op": "fault_set", "endpoint": "uart", "kind": "burst_errors", "arg": 500, "count": 4})"));
+    for (int i = 0; i < 50; i++) {
+        Bus::get().byteStreamInject("uart", Bytes(200, 0));
+    }
+    Bytes all;
+    for (const Bytes& piece : received) {
+        all.insert(all.end(), piece.begin(), piece.end());
+    }
+    ASSERT_EQ(all.size(), 10000u);
+    std::size_t touched = 0;
+    std::size_t runs = 0;
+    for (std::size_t i = 0; i < all.size(); i++) {
+        if (all[i] != 0) {
+            touched++;
+            runs += (i == 0 || all[i - 1] == 0) ? 1 : 0;
+        }
+    }
+    EXPECT_GE(runs, 1u);
+    EXPECT_LE(runs, 4u) << "four bursts, which may touch";
+    EXPECT_LE(touched, 64u) << "at most sixteen bytes a burst";
+    EXPECT_EQ(Bus::get().activeFaults(), 0u);
+}
+
+TEST_F(CoreTest, AGroundRelaysLinkKeepsItsRatesInSimulatedTime) {
+    TestRadio radio;
+    TestGround ground;
+    Wsts::GroundRelay relay;
+    ASSERT_TRUE(relay.set("endpoint", "radio"));
+    ASSERT_TRUE(relay.set("address", ground.address()));
+    ASSERT_TRUE(relay.set("uplink_bps", "800"));    // 100 bytes a second: 10 a tick of 100 ms
+    ASSERT_TRUE(relay.set("downlink_bps", "1600"));  // 20 a tick
+    ASSERT_TRUE(relay.set("downlink_buffer", "60"));
+    EXPECT_FALSE(relay.set("uplink_bps", "fast"));
+    Bus::get().attachByteStream("radio", &relay);
+    Control& control = Control::get();
+    control.setTickPeriod(100000000);
+    relay.start();
+    ground.accept();
+    ASSERT_TRUE(eventually([&]() { return relay.up(); }));
+
+    // Uplink: 50 bytes take five ticks to cross, whenever the ground sent them
+    ground.send(std::string(50, 'u'));
+    ASSERT_TRUE(eventually([&]() { return relay.queuedUplink() == 50u; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    EXPECT_EQ(radio.got().size(), 0u) << "no simulated time has passed";
+    control.onTick();
+    ASSERT_TRUE(eventually([&]() { return radio.got().size() == 10u; })) << radio.got().size();
+    for (int i = 0; i < 4; i++) {
+        control.onTick();
+    }
+    ASSERT_TRUE(eventually([&]() { return radio.got().size() == 50u; })) << radio.got().size();
+    EXPECT_EQ(relay.queuedUplink(), 0u);
+
+    // Downlink: 40 bytes reach the ground over two ticks; a send that does not fit the radio's
+    // buffer is lost whole
+    EXPECT_EQ(Bus::get().byteStreamSend("radio", Bytes(40, 'd')), 0);
+    EXPECT_EQ(Bus::get().byteStreamSend("radio", Bytes(30, 'x')), 0);
+    EXPECT_EQ(relay.droppedBytes(), 30u);
+    EXPECT_EQ(relay.queuedDownlink(), 40u);
+    EXPECT_EQ(ground.receiveFor(50), "");
+    control.onTick();
+    EXPECT_EQ(ground.receiveFor(100), std::string(20, 'd'));
+    control.onTick();
+    EXPECT_EQ(ground.receiveFor(100), std::string(20, 'd'));
+
+    // While the deployment runs, as model_set does: back to as fast as it comes
+    ASSERT_TRUE(relay.set("uplink_bps", "0"));
+    ground.send("now");
+    ASSERT_TRUE(eventually([&]() { return radio.got().size() == 53u; }));
+    std::string value;
+    ASSERT_TRUE(relay.get("downlink_bps", value));
+    EXPECT_EQ(value, "1600");
+    relay.stop();
+    control.setTickPeriod(0);
+}
+
+TEST_F(CoreTest, AGroundRelaysLinkIsUpOnlyInItsPasses) {
+    TestRadio radio;
+    TestGround ground;
+    Wsts::GroundRelay relay;
+    ASSERT_TRUE(relay.set("endpoint", "radio"));
+    ASSERT_TRUE(relay.set("address", ground.address()));
+    EXPECT_FALSE(relay.set("passes", "2-1"));
+    EXPECT_FALSE(relay.set("passes", "1"));
+    ASSERT_TRUE(relay.set("passes", "0.3-0.5, 1-1.2"));
+    Bus::get().attachByteStream("radio", &relay);
+    Control& control = Control::get();
+    control.setTickPeriod(100000000);
+    relay.start();
+    ground.accept();
+    ASSERT_TRUE(eventually([&]() { return relay.up(); }));
+
+    // t = 0: no station in view. Downlink is lost, and what the ground sends is discarded
+    EXPECT_FALSE(relay.inPass());
+    EXPECT_EQ(Bus::get().byteStreamSend("radio", text("tm")), 0);
+    EXPECT_EQ(relay.droppedBytes(), 2u);
+    ground.send("tc");
+    ASSERT_TRUE(eventually([&]() { return relay.uplinkDroppedBytes() == 2u; }));
+    EXPECT_EQ(radio.got(), "");
+
+    // t = 0.3 s: in view
+    for (int i = 0; i < 3; i++) {
+        control.onTick();
+    }
+    EXPECT_TRUE(relay.inPass());
+    EXPECT_EQ(Bus::get().byteStreamSend("radio", text("tm")), 0);
+    EXPECT_EQ(ground.receive(2), "tm");
+    ground.send("tc");
+    ASSERT_TRUE(eventually([&]() { return radio.got() == "tc"; }));
+
+    // t = 0.5 s: out of view again, until 1 s
+    control.onTick();
+    control.onTick();
+    EXPECT_FALSE(relay.inPass());
+    JsonObj status;
+    Wsts::GroundRelay::status(status);
+    EXPECT_FALSE(status.flag("ground.in_pass"));
+    EXPECT_EQ(status.num("ground.uplink_dropped_bytes"), 2);
+
+    // A periodic schedule, set while it runs (model_set): 0.2 s in every second, from 0.4 s
+    ASSERT_TRUE(relay.set("passes", ""));
+    Wsts::registerModel("relay_under_test", &relay);
+    ASSERT_TRUE(run(R"({"op": "model_set", "model": "relay_under_test", "key": "pass_period", "value": "1"})"));
+    ASSERT_TRUE(relay.set("pass_duration", "0.2"));
+    ASSERT_TRUE(relay.set("pass_offset", "0.4"));
+    EXPECT_TRUE(relay.inPass()) << "0.5 s";
+    control.onTick();
+    EXPECT_FALSE(relay.inPass()) << "0.6 s";
+    for (int i = 0; i < 8; i++) {
+        control.onTick();
+    }
+    EXPECT_TRUE(relay.inPass()) << "1.4 s";
+    relay.stop();
+    control.setTickPeriod(0);
+}
+
+TEST_F(CoreTest, AGroundRelayWithoutAnAddressStaysDown) {
+    ::unsetenv("WSTS_GROUND_ADDRESS");
+    Wsts::GroundRelay relay;
+    ASSERT_TRUE(relay.set("endpoint", "radio"));
+    Bus::get().attachByteStream("radio", &relay);
+    EXPECT_EQ(Bus::get().byteStreamSend("radio", text("held")), 0);
+    relay.start();
+    EXPECT_FALSE(relay.up());
+    EXPECT_EQ(Wsts::GroundRelay::active(), nullptr);
+    EXPECT_EQ(relay.droppedBytes(), 4u) << "no ground system will come for what was held";
+    EXPECT_EQ(Bus::get().byteStreamSend("radio", text("abc")), 0);
+    EXPECT_EQ(relay.droppedBytes(), 7u);
+    EXPECT_EQ(relay.heldBytes(), 0u);
+    std::string value;
+    ASSERT_TRUE(relay.get("dropped_bytes", value));
+    EXPECT_EQ(value, "7");
+    EXPECT_FALSE(relay.get("unknown", value));
+}
+
+TEST_F(CoreTest, AGroundRelaysBacklogKeepsTheNewestWholeSends) {
+    Wsts::GroundRelay relay;
+    ASSERT_TRUE(relay.set("endpoint", "radio"));
+    EXPECT_FALSE(relay.set("backlog", "lots"));
+    ASSERT_TRUE(relay.set("backlog", "10"));
+    Bus::get().attachByteStream("radio", &relay);
+    for (const char* send : {"aaaa", "bbbb", "cccc"}) {
+        EXPECT_EQ(Bus::get().byteStreamSend("radio", text(send)), 0);
+    }
+    EXPECT_EQ(relay.heldBytes(), 8u) << "bbbb and cccc";
+    EXPECT_EQ(relay.droppedBytes(), 4u) << "aaaa, whole";
+    EXPECT_EQ(Bus::get().byteStreamSend("radio", text("too long for it")), 0);
+    EXPECT_EQ(relay.heldBytes(), 8u) << "a send longer than the backlog is not held";
+    EXPECT_EQ(relay.droppedBytes(), 19u);
+
+    TestGround ground;
+    ASSERT_TRUE(relay.set("address", ground.address()));
+    relay.start();
+    ground.accept();
+    EXPECT_EQ(ground.receive(8), "bbbbcccc");
+    relay.stop();
+
+    // No backlog: as with no station in view
+    Wsts::GroundRelay dropping;
+    ASSERT_TRUE(dropping.set("endpoint", "radio"));
+    ASSERT_TRUE(dropping.set("backlog", "0"));
+    Bus::get().attachByteStream("radio", &dropping);
+    EXPECT_EQ(Bus::get().byteStreamSend("radio", text("gone")), 0);
+    EXPECT_EQ(dropping.heldBytes(), 0u);
+    EXPECT_EQ(dropping.droppedBytes(), 4u);
+}
 
 // ----------------------------------------------------------------------
 // Links between elements

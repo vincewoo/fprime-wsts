@@ -27,6 +27,13 @@ D=examples/mission-sim/wsts/Mission
 pytest tests/e2e -p fprime_wsts.pytest_plugin --wsts-system "$D" --wsts-gds --dictionary "$D/wsts-logs/MissionDictionary.json"
 ```
 
+The ground relay's end-to-end tests, after `fprime-wsts build examples/mission-sim/wsts/CdhRadio`:
+
+```bash
+D=examples/mission-sim/wsts/CdhRadio
+pytest tests/e2e-radio -p fprime_wsts.pytest_plugin --wsts-deployment "$D" --wsts-gds --dictionary "$D/build-artifacts/Linux/Cdh/dict/CdhTopologyDictionary.json"
+```
+
 Add `--wsts-auto-ports` when another run may be up, and `--wsts-stepped` for stepped time
 (lockstep for a system). One file: replace `tests/e2e` with e.g. `tests/e2e/test_payload.py`.
 
@@ -34,6 +41,10 @@ CI (`.github/workflows/ci.yml`) also runs these, which a change should keep pass
 
 ```bash
 fprime-wsts generate examples/mission-sim/wsts-system.yaml --check
+```
+
+```bash
+fprime-wsts generate examples/mission-sim/cdh-radio.yaml --check
 ```
 
 ```bash

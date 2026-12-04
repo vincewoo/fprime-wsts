@@ -301,6 +301,17 @@ class Manifest:
     # GPIO endpoints that exist without a surrogate: a model or setup code drives them through the bus, and a
     # gpio link of a system may end at one
     gpio_endpoints: List[str] = field(default_factory=list)
+    # The byte stream endpoint whose bytes are the deployment's ground link, carried to the GDS over TCP by a
+    # Wsts::GroundRelay (`ground_relay.endpoint`): for a ground link that is not a socket (a radio behind a UART)
+    ground_relay: Optional[str] = None
+    # Bytes of downlink the relay holds while no ground system is connected (`ground_relay.backlog`); None: its default
+    ground_relay_backlog: Optional[int] = None
+    # The model that is the flight side of the relay's endpoint (`ground_relay.model`), when no surrogate is: one that
+    # stands between flight software and the ground (a DMA engine, a radio). None: a surrogate is bound there
+    ground_relay_model: Optional[str] = None
+    # The relay's link (`ground_relay.uplink_bps`, `downlink_bps`, `downlink_buffer`, `passes`), as the relay's
+    # parameters: name -> value
+    ground_relay_link: Dict[str, str] = field(default_factory=dict)
     models: List[ModelSpec] = field(default_factory=list)
     control_enabled: bool = True
     control_base_id: Optional[int] = None
@@ -398,10 +409,15 @@ KNOWN_KEYS = {
     "project", "deployment", "topology", "topology_dir", "output", "substitute", "keep", "models", "control", "bridge", "tick_hz",
     "catalogs", "sources", "main", "cmake", "libraries", "fpp_exclude", "defines", "simulators", "devices",
     "clocks", "run", "host", "setup", "time", "shims", "files", "ids", "gpio_endpoints", "telemetry", "dynamics",
+    "ground_relay",
 }
 #: Operating system APIs the toolkit implements for project code that calls them (`shims`)
 SHIMS = {"vxworks": "Wsts/VxWorks"}
 TIME_KEYS = {"mode", "epoch", "journal"}
+#: Keys of `ground_relay`: the byte stream endpoint a Wsts::GroundRelay carries to the ground system
+GROUND_RELAY_KEYS = {"endpoint", "backlog", "model", "uplink_bps", "downlink_bps", "downlink_buffer", "passes"}
+#: Keys of `ground_relay.passes` given as a mapping: a periodic schedule, in seconds of simulated time
+GROUND_PASS_KEYS = {"period", "duration", "offset"}
 #: Groups of telemetry the generator writes for a deployment (model_tlm.py, sim_tlm.py)
 TELEMETRY_KEYS = {"models", "bus", "timing", "links"}
 #: How a manifest may write the two ways simulated time advances, and how the report does
@@ -572,6 +588,55 @@ def load_manifest(path: Path) -> Manifest:
     return parse_manifest(read_yaml(path), path)
 
 
+def _seconds(value, what: str) -> str:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+        raise WstsError(f"{what} must be a number of seconds, not negative")
+    return repr(value) if isinstance(value, float) else str(value)
+
+
+def _ground_link(relay: dict, where: str) -> Dict[str, str]:
+    """`ground_relay`'s link keys as the relay's parameters"""
+    link: Dict[str, str] = {}
+    for key in ("uplink_bps", "downlink_bps", "downlink_buffer"):
+        value = relay.get(key)
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 2 ** 40:
+            raise WstsError(f"{where}: ground_relay.{key} must be a whole number"
+                            + (" of bytes" if key == "downlink_buffer" else " of bits a second (0: no limit)"))
+        link[key] = str(value)
+    passes = relay.get("passes")
+    if passes is None:
+        return link
+    if isinstance(passes, dict):
+        unknown = set(passes) - GROUND_PASS_KEYS
+        if unknown:
+            raise WstsError(f"{where}: ground_relay.passes: unknown key(s): {unknown_keys(unknown, GROUND_PASS_KEYS)}")
+        if "period" not in passes or "duration" not in passes:
+            raise WstsError(f"{where}: ground_relay.passes needs period and duration (and may have offset), in "
+                            "seconds of simulated time")
+        for key in ("period", "duration", "offset"):
+            if key in passes:
+                link[f"pass_{key}"] = _seconds(passes[key], f"{where}: ground_relay.passes.{key}")
+        if float(passes["period"]) <= 0 or float(passes["duration"]) > float(passes["period"]):
+            raise WstsError(f"{where}: ground_relay.passes: the period must be above 0 and the duration no longer")
+        return link
+    windows = []
+    if not isinstance(passes, list) or not passes:
+        raise WstsError(f"{where}: ground_relay.passes must be a list of [start, end] windows or a mapping of "
+                        "period, duration and offset, in seconds of simulated time")
+    for window in passes:
+        if not isinstance(window, list) or len(window) != 2:
+            raise WstsError(f"{where}: ground_relay.passes: each window is [start, end] in seconds, not {window!r}")
+        start = _seconds(window[0], f"{where}: ground_relay.passes: a start")
+        end = _seconds(window[1], f"{where}: ground_relay.passes: an end")
+        if float(end) <= float(start):
+            raise WstsError(f"{where}: ground_relay.passes: the window {window!r} ends before it starts")
+        windows.append(f"{start}-{end}")
+    link["passes"] = ",".join(windows)
+    return link
+
+
 def parse_manifest(data: dict, path: Optional[Path] = None) -> Manifest:
     where = str(path) if path else "manifest"
     unknown = set(data) - KNOWN_KEYS
@@ -592,6 +657,29 @@ def parse_manifest(data: dict, path: Optional[Path] = None) -> Manifest:
     if len(set(gpio_endpoints)) != len(gpio_endpoints):
         raise WstsError(f"{where}: gpio_endpoints names an endpoint twice")
     manifest.gpio_endpoints = list(gpio_endpoints)
+    relay = data.get("ground_relay")
+    if relay is not None:
+        unknown = set(relay) - GROUND_RELAY_KEYS if isinstance(relay, dict) else {"(not a mapping)"}
+        if unknown:
+            raise WstsError(f"{where}: ground_relay: unknown key(s): {unknown_keys(unknown, GROUND_RELAY_KEYS)}")
+        endpoint = relay.get("endpoint")
+        if not isinstance(endpoint, str) or not endpoint.strip():
+            raise WstsError(f"{where}: ground_relay.endpoint must name the byte stream endpoint of the ground link "
+                            "(the endpoint of the surrogate that replaces its driver)")
+        manifest.ground_relay = endpoint.strip()
+        if relay.get("model") is not None:
+            model = relay["model"]
+            if not isinstance(model, str) or not model.strip():
+                raise WstsError(f"{where}: ground_relay.model must name a model of `models` that is the flight side of "
+                                "the relay's endpoint")
+            manifest.ground_relay_model = model.strip()
+        manifest.ground_relay_link = _ground_link(relay, where)
+        if relay.get("backlog") is not None:
+            backlog = relay["backlog"]
+            if isinstance(backlog, bool) or not isinstance(backlog, int) or not 0 <= backlog <= 2 ** 32:
+                raise WstsError(f"{where}: ground_relay.backlog must be a number of bytes (0 drops downlink while no "
+                                "ground system is connected)")
+            manifest.ground_relay_backlog = backlog
     manifest.bridge = str(data.get("bridge", "none"))
     time = data.get("time") or {}
     unknown = set(time) - TIME_KEYS if isinstance(time, dict) else {"(not a mapping)"}

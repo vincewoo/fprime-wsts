@@ -23,6 +23,7 @@
 
 #include <Wsts/Core/Bus.hpp>
 #include <Wsts/Core/Control.hpp>
+#include <Wsts/Core/GroundRelay.hpp>
 #include <Wsts/Core/Link.hpp>
 #include <Wsts/Core/LinkRegistry.hpp>
 
@@ -277,6 +278,7 @@ class Bridge::Client : public std::enable_shared_from_this<Bridge::Client> {
             response.setNum("links", LinkByteStream::started());
             response.setNum("links_up", LinkByteStream::connected());
             LinkByteStream::traffic(response);
+            GroundRelay::status(response);
         } else if (op == "bus_stats") {
             // Flat, as every bridge message is: bus.<endpoint>.<counter> and
             // bus.<endpoint>.at.<address>.<counter> (fprime_wsts.bridge.bus_traffic nests them)

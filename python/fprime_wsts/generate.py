@@ -101,6 +101,10 @@ class Plan:
     substitutions: List[PlannedSubstitution] = field(default_factory=list)
     kept_hardware: List[str] = field(default_factory=list)
     ground_servers: List[str] = field(default_factory=list)  # kept ground link drivers that listen (Drv.TcpServer)
+    ground_clients: List[str] = field(default_factory=list)  # kept ground link drivers that connect (Drv.TcpClient)
+    # `ground_relay` in the manifest: the endpoint a Wsts::GroundRelay carries to the ground system, and what is
+    # bound to its flight side
+    ground_relay: Optional["GroundRelayPlan"] = None
     warnings: List[str] = field(default_factory=list)
     fidelity_notes: List[str] = field(default_factory=list)
     setup_base_id: int = 0
@@ -356,6 +360,95 @@ def adapt_register_surrogates(model: fpp.Model, manifest: Manifest, topology: fp
     return dataclasses.replace(manifest, substitutions=entries), adapted
 
 
+#: The model name a ground relay is registered under (the bridge's model_get reaches it)
+GROUND_RELAY_MODEL = "ground_relay"
+#: The parameter a model named by `ground_relay.model` is given: the endpoint to open a Wsts::GroundPort on
+GROUND_ENDPOINT_PARAM = "ground_endpoint"
+
+
+@dataclass
+class GroundRelayPlan:
+    endpoint: str
+    instance: Optional[str] = None  # the instance whose surrogate is bound to the endpoint
+    model: Optional[str] = None  # or the model that is its flight side
+
+    @property
+    def flight_side(self) -> str:
+        return self.instance if self.instance else f"the model '{self.model}'"
+
+
+def _plan_ground_relay(plan: Plan, manifest: Manifest, endpoints: Dict[str, str], no_endpoint_hint) -> GroundRelayPlan:
+    """Check `ground_relay` against the plan: its endpoint is a byte stream endpoint a surrogate is bound to (or, with
+    `model`, one nothing else uses, whose flight side that model is), nothing else is the device there, and no socket
+    ground link is kept beside it."""
+    endpoint = manifest.ground_relay
+    for spec in manifest.models:
+        if spec.name == GROUND_RELAY_MODEL:
+            raise WstsError(f"a model may not be called '{GROUND_RELAY_MODEL}' when the manifest has ground_relay: the "
+                            "relay is registered under that name")
+    kept = plan.ground_servers + plan.ground_clients
+    if kept:
+        raise WstsError(
+            f"ground_relay: the deployment also keeps the socket ground link {', '.join(kept)}, and the GDS of a run "
+            "talks to one. Leave out ground_relay to use the socket, or substitute that driver too")
+    for link in plan.links:
+        if link.endpoint == endpoint:
+            raise WstsError(f"ground_relay: endpoint '{endpoint}' is the end of the link '{link.end.link}': a byte "
+                            "stream endpoint has one device")
+    if manifest.ground_relay_model is not None:
+        return _plan_ground_relay_model(plan, manifest, endpoints)
+    if endpoint not in endpoints:
+        raise WstsError(
+            f"ground_relay: no surrogate is bound to endpoint '{endpoint}'.{no_endpoint_hint(endpoint)} Name the "
+            "endpoint of the surrogate that replaces the ground link's driver (its instance's base name unless the "
+            f"'substitute' entry gives it another). Endpoints: {', '.join(sorted(endpoints)) or 'none'}")
+    sub = next(sub for sub in plan.substitutions if sub.bind and sub.endpoint == endpoint)
+    if sims.endpoint_kind(sub.surrogate.ports) != "bytestream" and not sub.bytestream_endpoint:
+        raise WstsError(
+            f"ground_relay: endpoint '{endpoint}' is bound to {sub.instance.name} as {sub.surrogate.name}, which is not "
+            "a byte stream surrogate (it has no send and recv ports). A project surrogate that serves a byte stream "
+            "through ports of its own shape says so with 'bytestream_endpoint: true' in its 'substitute' entry")
+    for spec in manifest.models:
+        if spec.endpoint == endpoint and spec.kind == "bytestream":
+            raise WstsError(f"ground_relay: endpoint '{endpoint}' also has the model '{spec.name}': a byte stream "
+                            "endpoint has one device, and here it is the relay")
+    plan.fidelity_notes.append(
+        f"The ground link is {sub.instance.name}, replaced by {sub.surrogate.name}: a ground relay carries its endpoint "
+        f"'{endpoint}' to the GDS over TCP, byte for byte. The flight software above the driver (framing, deframing, "
+        "the radio's manager) runs as in flight. The radio itself (its own command protocol, its timing) is not "
+        "simulated unless a model stands in for it; the link's data rates and station passes are those of "
+        "ground_relay (none by default), and its errors those of faults on the endpoint.")
+    return GroundRelayPlan(endpoint, instance=sub.instance.name)
+
+
+def _plan_ground_relay_model(plan: Plan, manifest: Manifest, endpoints: Dict[str, str]) -> GroundRelayPlan:
+    """`ground_relay: {endpoint, model}`: the model is the flight side of an endpoint of the relay's own"""
+    endpoint, name = manifest.ground_relay, manifest.ground_relay_model
+    spec = next((spec for spec in manifest.models if spec.name == name), None)
+    if spec is None:
+        raise WstsError(f"ground_relay.model: no model is called '{name}'. Models: "
+                        f"{', '.join(spec.name for spec in manifest.models) or 'none'}")
+    if endpoint in endpoints:
+        sub = next(sub for sub in plan.substitutions if sub.bind and sub.endpoint == endpoint)
+        raise WstsError(
+            f"ground_relay: endpoint '{endpoint}' is bound to {sub.instance.name}, and with 'model' the model is its "
+            f"flight side. Name an endpoint of the relay's own (the model's ground side, say '{name}Ground'), or leave "
+            "out 'model' to relay what the surrogate sends")
+    users = [other.name for other in manifest.models if other.endpoint == endpoint]
+    if users:
+        raise WstsError(f"ground_relay: endpoint '{endpoint}' is the endpoint of the model(s) {', '.join(users)}: the "
+                        f"relay's endpoint is between '{name}' and the relay alone")
+    if endpoint in manifest.gpio_endpoints:
+        raise WstsError(f"ground_relay: endpoint '{endpoint}' is a gpio endpoint")
+    plan.fidelity_notes.append(
+        f"The ground link ends at the model '{name}' ({spec.cls}): a ground relay carries what it sends on endpoint "
+        f"'{endpoint}' to the GDS over TCP, and what the GDS sends back to it. Flight software up to the model's "
+        f"endpoint '{spec.endpoint}' runs as in flight; what the model does (a DMA engine, the radio) is only as "
+        "faithful as the model. The link's data rates and station passes are those of ground_relay (none by default), "
+        "and its errors those of faults on the endpoint.")
+    return GroundRelayPlan(endpoint, model=name)
+
+
 def make_plan(model: fpp.Model, manifest: Manifest, catalog: List[Surrogate], topology: fpp.Topology, roots: List[Path],
               framework: Optional[Path] = None,
               adapted: Optional[Dict[str, registers.AdaptedSurrogate]] = None,
@@ -479,11 +572,11 @@ def make_plan(model: fpp.Model, manifest: Manifest, catalog: List[Surrogate], to
                     f"is mapped to it. Add a 'substitute' entry to the manifest. Surrogates whose ports fit: {candidates}."
                 )
         if chosen is None:
-            if original.name == "Drv.TcpServer":
+            if original.name in ("Drv.TcpServer", "Drv.TcpClient"):
                 # Imported here: the survey imports this module
                 from .survey import bytestream_role
                 if bytestream_role(model, topology, name) == "ground":
-                    plan.ground_servers.append(name)
+                    (plan.ground_servers if original.name == "Drv.TcpServer" else plan.ground_clients).append(name)
             if restriction:
                 plan.kept_hardware.append(name)
                 plan.warnings.append(f"{name} ({original.name}) is kept by the manifest although it is restricted: {restriction}")
@@ -760,6 +853,8 @@ def make_plan(model: fpp.Model, manifest: Manifest, catalog: List[Surrogate], to
             "physical base, size), and the model has to be given the same translation (Wsts::Dma, registered from "
             "'setup' in the manifest). See docs/vxworks-conversion.md, 'Memory shared with hardware'."
         )
+    if manifest.ground_relay is not None:
+        plan.ground_relay = _plan_ground_relay(plan, manifest, endpoints, no_endpoint_hint)
     _check_tick_sources(plan, model, framework, manifest)
 
     # ---- Simulator components and bus devices ----
@@ -1494,6 +1589,11 @@ def render_instances(plan: Plan, manifest: Manifest) -> str:
         f'{indent}  phase Fpp.ToCpp.Phases.configComponents """',
         f"{indent}  WstsGenerated::setup();",
         f'{indent}  """',
+        # The ground relay stops before the tasks do: ground input applied while they wind down would
+        # wait for work no task is left to finish
+        *([f'{indent}  phase Fpp.ToCpp.Phases.stopTasks """',
+           f"{indent}  WstsGenerated::stopTasks();",
+           f'{indent}  """'] if plan.ground_relay else []),
         f'{indent}  phase Fpp.ToCpp.Phases.tearDownComponents """',
         f"{indent}  WstsGenerated::teardown();",
         f'{indent}  """',
@@ -1660,6 +1760,7 @@ def render_compat(plan: Plan, model: fpp.Model, manifest: Manifest, header_of) -
         "namespace WstsGenerated {",
         "//! Bind surrogates to bus endpoints, attach models and start the WSTS runtime",
         "void setup();",
+        *(["//! Before the flight tasks are stopped", "void stopTasks();"] if plan.ground_relay else []),
         "void teardown();",
         "}  // namespace WstsGenerated",
         "",
@@ -1690,6 +1791,8 @@ def render_setup(plan: Plan, manifest: Manifest, topology_header: str) -> str:
     ]
     for header in sorted({LINK_HEADER[link.kind] for link in plan.links}):
         lines.append(f"#include <{header}>")
+    if plan.ground_relay:
+        lines.append("#include <Wsts/Core/GroundRelay.hpp>")
     for header in sorted({m.header for m in manifest.models}):
         lines.append(f"#include <{header}>")
     if manifest.setup:
@@ -1700,6 +1803,8 @@ def render_setup(plan: Plan, manifest: Manifest, topology_header: str) -> str:
         lines.append(f"{spec.cls} model_{_identifier(spec.name)};")
     for link in plan.links:
         lines.append(f"{LINK_MODEL[link.kind]} link_{_identifier(link.end.link)};")
+    if plan.ground_relay:
+        lines.append("Wsts::GroundRelay wsts_groundRelay;")
     lines += [
         "",
         "void configure(const char* model, bool accepted, const char* key) {",
@@ -1759,6 +1864,24 @@ def render_setup(plan: Plan, manifest: Manifest, topology_header: str) -> str:
             )
         attach = "attachGpio" if link.kind == "gpio" else "attachByteStream"
         lines.append(f"    Wsts::Bus::get().{attach}({_cpp_string(link.endpoint)}, &{var});")
+    if plan.ground_relay:
+        endpoint = _cpp_string(plan.ground_relay.endpoint)
+        lines += [
+            "",
+            f"    // The ground link ({plan.ground_relay.flight_side}), carried to the ground system over TCP "
+            "(WSTS_GROUND_ADDRESS)",
+            *([f"    configure({_cpp_string(plan.ground_relay.model)}, Wsts::configureModel("
+               f"&model_{_identifier(plan.ground_relay.model)}, \"{GROUND_ENDPOINT_PARAM}\", {endpoint}), "
+               f"\"{GROUND_ENDPOINT_PARAM}\");"] if plan.ground_relay.model else []),
+            f"    configure(\"ground relay\", Wsts::configureModel(&wsts_groundRelay, \"endpoint\", {endpoint}), \"endpoint\");",
+            *([f"    configure(\"ground relay\", Wsts::configureModel(&wsts_groundRelay, \"backlog\", "
+               f"\"{manifest.ground_relay_backlog}\"), \"backlog\");"] if manifest.ground_relay_backlog is not None else []),
+            # The link: rates and passes in simulated time
+            *[f"    configure(\"ground relay\", Wsts::configureModel(&wsts_groundRelay, {_cpp_string(key)}, "
+              f"{_cpp_string(value)}), {_cpp_string(key)});" for key, value in manifest.ground_relay_link.items()],
+            f"    Wsts::Bus::get().attachByteStream({endpoint}, &wsts_groundRelay);",
+            f"    Wsts::registerModel({_cpp_string(GROUND_RELAY_MODEL)}, &wsts_groundRelay);",
+        ]
     lines.append("")
     if manifest.setup:
         lines += [
@@ -1788,9 +1911,16 @@ def render_setup(plan: Plan, manifest: Manifest, topology_header: str) -> str:
           if manifest.time_mode == "stepped" else []),
         "    Wsts::Runtime::start(config);",
         *[f"    link_{_identifier(link.end.link)}.start();" for link in plan.links],
+        # Once the runtime is up: what the ground uplinks is an action, recorded and journaled
+        *(["    wsts_groundRelay.start();"] if plan.ground_relay else []),
         "}",
         "",
+        # What the ground sends from here on is applied without waiting for tasks that are going: an uplink under
+        # way when they are told to exit would otherwise wait for them up to the step limit
+        *(["void stopTasks() {", "    Wsts::Control::get().beginStop();", "    wsts_groundRelay.stop();", "}", ""]
+          if plan.ground_relay else []),
         "void teardown() {",
+        *(["    wsts_groundRelay.stop();"] if plan.ground_relay else []),
         *[f"    link_{_identifier(link.end.link)}.stop();" for link in plan.links],
         "    Wsts::Runtime::stop();",
         "}",
@@ -2010,6 +2140,11 @@ def build_report(plan: Plan, model: fpp.Model, manifest: Manifest, libraries: Di
         # side listens, so the GDS has to connect to it (`fprime-wsts run`)
         **({"ground_link": {"instance": plan.ground_servers[0], "component": "Drv.TcpServer"}}
            if plan.ground_servers else {}),
+        # Only when there is one: the GDS listens, and the relay connects to it (`fprime-wsts run` tells it where)
+        **({"ground_relay": {"endpoint": plan.ground_relay.endpoint,
+                             **({"model": plan.ground_relay.model} if plan.ground_relay.model else
+                                {"instance": plan.ground_relay.instance})}}
+           if plan.ground_relay else {}),
         "models": [
             {"name": m.name, "class": m.cls, "endpoint": m.endpoint, "kind": m.kind,
              "address": "any" if m.address == I2C_ANY_ADDRESS else m.address,

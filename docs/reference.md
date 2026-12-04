@@ -104,6 +104,15 @@ substitute:                      # explicit choices; override the catalog
   - component: Proj.FpgaDriver   # ... or every instance of a component
     with: Proj.SimFpga
 
+ground_relay:                    # a ground link that is not a socket (a radio behind a UART): carried to the GDS over TCP
+  endpoint: radio                # the byte stream endpoint of the ground link's surrogate (see "Ground relay")
+  # model: radio                 # or: a model of `models` is the flight side of an endpoint of the relay's own
+  backlog: 4194304               # bytes of downlink held while no GDS is connected (default 4 MiB; 0 drops them)
+  uplink_bps: 2400               # the link, in simulated time (see "Ground relay"): bits a second each way, 0 = no limit
+  downlink_bps: 64000
+  downlink_buffer: 65536         # bytes of downlink a paced link queues before it drops a send (default 64 KiB)
+  passes: [[0, 600], [5400, 6000]]   # seconds when the station is in view; or {period: 5400, duration: 600, offset: 0}
+
 telemetry: {bus: true, timing: true, links: true, models: true}   # what the generator adds (see "Simulation telemetry")
 models:                          # in-process C++ device models
   - name: imu                    # used by model_set / MODEL_SET
@@ -690,6 +699,81 @@ keep. Report: `dynamics`, with each plant's path relative to the generated direc
 line under "Simulation build and run inputs". `generate` checks that the models and
 endpoints a plant names exist.
 
+### Ground relay
+
+A deployment whose ground link is a socket keeps its driver (`keep`), and the GDS connects
+to it as in flight. One whose ground link is not a socket (a radio behind a UART, a
+SpaceWire or DMA-fed serial link) has its driver replaced by a byte stream surrogate, and
+`ground_relay` carries that surrogate's endpoint to the GDS: `Wsts::GroundRelay` is the
+device on the endpoint and connects to the GDS as `Drv.TcpClient` would, at
+`WSTS_GROUND_ADDRESS` (`fprime-wsts run --gds` sets it to the GDS's port, and the GDS
+listens). Everything above the endpoint, the driver's own framing and buffering, a radio
+manager, the framer and deframer, is flight code.
+
+- **Bytes, not frames.** The relay neither adds nor removes anything; the GDS must expect
+  what the flight framer writes (`run.gds_args`).
+- **Downlink** is written as flight software sends it. While no GDS is connected it is held,
+  up to `backlog` bytes, whole sends, oldest dropped first, and written first when one
+  connects, so the GDS reads the stream from its first byte (a GDS that joins a CCSDS stream
+  mid-packet can lose every packet after it). `backlog: 0` drops it instead, as with no
+  station in view. Flight software sees none of this: the surrogate is always ready.
+- **Uplink** is applied as an `inject_bytes` action with `"via": "ground"`, under the same
+  gate as a bridge client's: recorded (`src: ground`), journaled, and between two ticks in
+  stepped time. It posts no `INJECTED` event. Faults on the endpoint act on both directions.
+- **Restores.** `run --from` sets `WSTS_GROUND_HOLD_TICK` to the snapshot's tick: the relay
+  connects, but reads nothing from the GDS until the run is past that tick, so the replay
+  and its check get only what the journal holds. A command sent while the restored run is
+  paused there is applied once it is resumed or stepped.
+- **A model between.** When what flight software talks to is not the ground's byte stream (a
+  DMA engine on a register endpoint, a radio with a command protocol of its own), the relay
+  is given an endpoint of its own and a model is its flight side: `ground_relay: {endpoint:
+  radioGround, model: radio}`. The generated set-up gives that model the parameter
+  `ground_endpoint`, after it is attached on its own endpoint, and the model opens a
+  `Wsts::GroundPort` there (`Wsts/Core/GroundRelay.hpp`): `send()` towards the ground,
+  and a handler for what the ground sends, called on the thread that applies the uplink
+  action. What the model sends on the endpoint is recorded with `src: flight`, being the
+  flight side of it. In `responses` replay the model still hears the ground's actions,
+  while what it gave flight software is replayed from the recording as well; replay such a
+  run in `stimulus` mode, as a restore does. `mission-sim/Models/Transceiver` is the smallest
+  such model.
+- **The link.** The relay can stand for the radio link as well as for the station's
+  socket, in simulated time (`Control::elapsedNs()`), so a stepped run gives the same
+  result twice:
+  - `uplink_bps`, `downlink_bps`: bits a second. What the GDS sends, or flight software
+    sends, waits in a queue and is passed on as the rate allows, in pieces: a command frame
+    reaches the flight deframer over several ticks, as from a radio. 0 (the default) passes
+    it on at once. Downlink beyond `downlink_buffer` bytes queued is dropped whole sends at
+    a time (`ground.dropped_bytes`); the uplink queue is not bounded.
+  - `passes`: when the station is in view. A list of `[start, end]` windows in seconds, or a
+    mapping `{period, duration, offset}` for a pass every `period` seconds from `offset`.
+    Outside a pass the uplink is discarded (`ground.uplink_dropped_bytes`) and so is the
+    downlink (`ground.dropped_bytes`); at loss of signal what is queued is discarded, and
+    `sim.log` has a line at each acquisition and loss. With no `passes` the link is always up.
+  - Bit errors and bursts are faults on the endpoint (`bit_errors`, `burst_errors`, see
+    "Faults"), in either direction.
+
+  Every one of them can be changed while a run is up, as the relay's parameters:
+  `model_set ground_relay <key> <value>` with `uplink_bps`, `downlink_bps`,
+  `downlink_buffer`, `passes` (`"0-600,5400-6000"`, empty for always up), `pass_period`,
+  `pass_duration` and `pass_offset`. That is an action: recorded, journaled and restored.
+  `model_get` reads them back, and `in_pass` too. Flight software sees none of this, as
+  with a radio whose link is down: it keeps sending.
+- **Stopping.** The generated set-up calls `Control::beginStop()` and stops the relay in the
+  `stopTasks` phase: from there on an action from outside neither waits for a tick nor for
+  the work it caused, which no task may be left to finish.
+- **Status:** `ground.up`, `ground.endpoint`, `ground.connections`, `ground.uplink_bytes`,
+  `ground.downlink_bytes`, `ground.held_bytes`, `ground.dropped_bytes`, `ground.in_pass`,
+  `ground.queued_uplink`, `ground.queued_downlink` (bytes waiting for the rate),
+  `ground.uplink_dropped_bytes` (`WstsBridge.status()["ground"]`).
+
+Errors: no surrogate bound to the endpoint, one that is not a byte stream surrogate (unless
+`bytestream_endpoint`), a byte stream model or a link end on the endpoint, a model named
+`ground_relay`, and a socket ground link the manifest also keeps. With `model`: no such
+model, an endpoint a surrogate is bound to, and one another model uses. Of the link: a rate
+or buffer that is not a whole number, a window that ends before it starts, a periodic pass
+without `period` and `duration` or longer than its period, and negative times. Report:
+`ground_relay: {endpoint, instance}` (or `{endpoint, model}`), and a fidelity note.
+
 ### Surrogates of another kind, or with other port names
 
 A `substitute` entry, or a catalog entry, may say how a surrogate differs in shape:
@@ -818,7 +902,7 @@ Used identically by the bridge, scenario files and (through its commands) `Wsts.
 | `set_rate` | `rate` (0.01–1000) | Simulated time per wall-clock time. In stepped time a limit, and 0 (the default there) is none |
 | `fault_set` | `endpoint`, `kind`, `dir`=`both`, `arg`=0, `count`=0, `ticks`=0 | Arm a fault; `count`/`ticks` of 0 mean unbounded |
 | `fault_clear` | `endpoint`=`*` | Remove faults |
-| `inject_bytes` | `endpoint`, `data` (hex) or `text` | Bytes to flight software as if from the device |
+| `inject_bytes` | `endpoint`, `data` (hex) or `text`, `via` | Bytes to flight software as if from the device. `via: ground` marks what a [ground relay](#ground-relay) received from the GDS: recorded with `src: ground`, and no `INJECTED` event |
 | `inject_packet` | `endpoint`, `data` (hex) | One packet to flight software on a packet (SpaceWire) endpoint, as if a node had sent it |
 | `gpio_force` | `endpoint`, `level` | Drive a GPIO input |
 | `i2c_reg_set` | `endpoint`, `addr`, `reg`, `value` | Set a register of a register-addressed I2C model |
@@ -845,6 +929,15 @@ to the log directory, or `--files-dir`).
 | `duplicate` | Delivered twice | | | | Delivered twice | |
 | `error` | Send returns an error status | Transaction returns status `arg` | Call returns status `arg` | The model is not reached; a read is all ones | The send fails (the buffer driver interface has no status: the surrogate returns the buffer, and the packet is not sent) | driver status value (0 means 1) |
 | `stuck` | Data discarded | Read bytes all `arg` | Reads return `arg`; writes ignored | Reads return `arg`; writes ignored | The packet is lost | value |
+| `bit_errors` | One bit flipped every `arg` bits on average | | | | One bit flipped every `arg` bits on average | mean bits between errors (a bit error rate of 1/`arg`); not 0 |
+| `burst_errors` | A burst every `arg` bytes on average: 1 to 16 consecutive bytes replaced by random ones | | | | As for a byte stream | mean bytes between bursts; not 0 |
+
+`bit_errors` and `burst_errors` act on byte streams and packets: the errors fall where the
+count of bits or bytes since the last one says, across sends, as on a serial line, and a
+send can have several or none. `count` counts errors (bursts), not sends. Where they fall
+comes from a generator seeded with the endpoint's name and the fault's number, never the
+host: two stepped runs get the same errors. They apply after `corrupt`, and not to what
+`drop` or `stuck` discarded.
 
 For I2C, status values are those of `Drv.I2cStatus` (1 address, 2 write, 3 read, 5 other).
 
@@ -878,7 +971,7 @@ One JSON object per line. Blank lines and lines starting with `#` are ignored.
   Recordings made before this rule replay their actions from outside one tick earlier.
 - Recording lines have `rec` (`bs_tx`, `bs_rx`, `i2c`, `spi`, `gpio_out`, `gpio_in`,
   `reg_rd`, `reg_wr`, `reg_irq`, `pkt_tx`, `pkt_rx`),
-  `tick`, `endpoint`, `src` (`flight`, `model`, `link`, `inject`, `replay`) and the data. They are
+  `tick`, `endpoint`, `src` (`flight`, `model`, `link`, `inject`, `ground`, `replay`) and the data. They are
   ignored in `stimulus` mode and replayed in `responses` mode. A packet flight software sent
   (`pkt_tx`) has its whole `data`, its `status`, and the logical address it was routed to
   (`addr`; none for a packet without one); a packet to flight software (`pkt_rx`) has its
@@ -985,6 +1078,8 @@ lines starting with `#` are skipped.
 | `WSTS_LOCKSTEP` | `1`: an element of a system stepped as a whole (implies stepped time): its ticks are granted by the conductor. Set by `fprime-wsts run <system> --stepped` |
 | `WSTS_EPOCH` | Where simulated time starts, seconds since 1970, over the manifest's `time.epoch` |
 | `WSTS_STEP_LIMIT_MS` | Stepped time: wall-clock milliseconds a tick may take to finish before it is reported and the simulation pauses (default 10000) |
+| `WSTS_GROUND_ADDRESS` | `host:port` the [ground relay](#ground-relay) connects to. Set by `fprime-wsts run --gds`; without it the relay drops downlink |
+| `WSTS_GROUND_HOLD_TICK` | The ground relay reads nothing from the GDS up to this tick. Set by `fprime-wsts run --from` to the snapshot's tick |
 | `WSTS_START_PAUSED` | `1`: start paused. `fprime-wsts run` sets it for a deployment with `run.models`, and resumes once they are attached |
 | any in `run.env` or `--env` | Set by `fprime-wsts run` and the pytest plugin for the simulator components' phase code |
 | `WSTS_LINK_DIR` | Directory of the link sockets of a system. A stream link is `<link>.sock`; a datagram link binds `<link>.a.sock` at its `a` end and `<link>.b.sock` at its `b` end. Set by `fprime-wsts run`; without it links stay down |

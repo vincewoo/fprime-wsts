@@ -1,6 +1,6 @@
 # Snapshots (design)
 
-**Status: built, except for ground commands, which are not journaled.** Snapshots of a running
+**Status: built. Ground commands are journaled when they come through a [ground relay](reference.md#ground-relay), not over a kept socket ground link.** Snapshots of a running
 simulation that a later run is restored from, so a test can start where a long start-up, a
 commissioning sequence or a fault left off, and a fault campaign can branch many runs from
 one instant. How to use them is in the user guide ([Snapshots](user-guide/snapshots.md)).
@@ -147,7 +147,10 @@ fix:
   was given one differs from the record the command first changed, and the check says so (its
   message names ground commands among the causes). Journaling them means holding the run at
   an instant to send each, and sending it again through a GDS at the same instant of the
-  restore; that is left for later. Commands of `Wsts.SimControl` are actions, and are in the
+  restore; that is left for later. A deployment whose ground link goes through a
+  [ground relay](reference.md#ground-relay) is the exception: the relay applies what the GDS
+  sends as actions (`via: ground`), so they are journaled, the GDS's keepalives with them,
+  and a restore holds the new GDS off until the replay is past the snapshot's tick. Commands of `Wsts.SimControl` are actions, and are in the
   journal.
 
 ## Design
@@ -215,7 +218,7 @@ for fault in campaign:
 |---|---|---|---|
 | 0. Spike | A recorded stepped run replayed to the same tick and compared | Small | Done: the approach holds; two corrections ([above](#phase-0-what-it-showed)) |
 | 1. Exact replay | Actions recorded at the tick they take effect in; scenario steps between ticks; how a run is driven kept out of flight software; a test that a stepped run driven from a bridge client replays to the same bytes, hub included | Small to medium | Built ([above](#phase-1-what-is-built)) |
-| 2. One deployment | The journal, `snapshot`, `run --from` with the check, the Python and pytest API, ground commands through the toolkit | Medium | Built, but for ground commands ([above](#phases-2-to-4-what-is-built)) |
+| 2. One deployment | The journal, `snapshot`, `run --from` with the check, the Python and pytest API, ground commands through the toolkit | Medium | Built; ground commands only through a ground relay ([above](#phases-2-to-4-what-is-built)) |
 | 3. Systems | System snapshots and restore through the conductor | Medium | Built: the example system restored end to end (`tests/e2e/test_snapshots.py`) |
 | 4. Tools | The MCP tools, `fprime-wsts snapshot` and `snapshots` (listing), docs | Small | Built; there is no pruning: a snapshot is a directory to delete |
 
@@ -229,7 +232,8 @@ for fault in campaign:
   time is a minute of replay. Faster restores would need state saved by the components
   themselves, which this design leaves out.
 - **Ground commands outside the toolkit.** They cannot be journaled without a relay on the
-  ground link, which the toolkit does not have (the example keeps the flight TCP client).
+  ground link. There is one (`ground_relay`) for a ground link that is not a socket; a kept
+  socket ground link (the example's flight TCP client) still bypasses the journal.
 - **Files written outside the sandbox** (the raw I/O API of the VxWorks shim with absolute
   host paths) are not copied and may differ.
 

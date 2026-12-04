@@ -7,6 +7,7 @@
 #include <Wsts/Core/Activity.hpp>
 
 #include <cctype>
+#include <cmath>
 #include <chrono>
 #include <thread>
 
@@ -14,7 +15,7 @@ namespace Wsts {
 
 namespace {
 
-const char* const KIND_NAMES[] = {"drop", "corrupt", "delay", "duplicate", "error", "stuck"};
+const char* const KIND_NAMES[] = {"drop", "corrupt", "delay", "duplicate", "error", "stuck", "bit_errors", "burst_errors"};
 const char* const DIR_NAMES[] = {"both", "to_device", "to_flight"};
 
 std::string lower(const std::string& in) {
@@ -23,6 +24,24 @@ std::string lower(const std::string& in) {
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     }
     return out;
+}
+
+bool isErrorFault(FaultKind kind) {
+    return kind == FaultKind::BIT_ERRORS || kind == FaultKind::BURST_ERRORS;
+}
+
+std::uint64_t splitmix(std::uint64_t& state) {
+    std::uint64_t z = (state += 0x9E3779B97F4A7C15ull);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    return z ^ (z >> 31);
+}
+
+//! Distance to the next error: exponential with the given mean, at least 1
+std::uint64_t nextGap(std::uint64_t& rng, std::uint32_t mean) {
+    const double u = (static_cast<double>(splitmix(rng) >> 11) + 0.5) / 9007199254740992.0;  // (0, 1)
+    const double gap = -std::log(u) * static_cast<double>(mean == 0 ? 1 : mean);
+    return gap < 1.0 ? 1 : (gap > 1e18 ? 1000000000000000000ull : static_cast<std::uint64_t>(gap));
 }
 
 void corrupt(Bytes& data, std::uint8_t mask) {
@@ -53,12 +72,12 @@ void delay(std::uint32_t ms) {
 }  // namespace
 
 const char* faultKindName(FaultKind kind) {
-    return KIND_NAMES[static_cast<std::uint8_t>(kind) % 6];
+    return KIND_NAMES[static_cast<std::uint8_t>(kind) % FAULT_KINDS];
 }
 
 bool faultKindFromName(const std::string& name, FaultKind& kind) {
     const std::string n = lower(name);
-    for (std::uint8_t i = 0; i < 6; i++) {
+    for (std::uint8_t i = 0; i < FAULT_KINDS; i++) {
         if (n == KIND_NAMES[i] || n == std::to_string(i)) {
             kind = static_cast<FaultKind>(i);
             return true;
@@ -336,6 +355,14 @@ std::uint32_t Bus::addFault(const Fault& fault) {
     Fault copy = fault;
     copy.id = m_nextFaultId++;
     copy.hits = 0;
+    if (isErrorFault(copy.kind)) {
+        std::uint64_t seed = 0xCBF29CE484222325ull;  // FNV-1a of the endpoint, then the id
+        for (const char c : copy.endpoint) {
+            seed = (seed ^ static_cast<unsigned char>(c)) * 0x100000001B3ull;
+        }
+        copy.rng = seed ^ (static_cast<std::uint64_t>(copy.id) << 32);
+        copy.untilNext = nextGap(copy.rng, copy.arg);
+    }
     m_faults.push_back(copy);
     return copy.id;
 }
@@ -384,8 +411,8 @@ Bus::Effects Bus::applyFaults(const std::string& endpoint, FaultDir dir) {
         for (auto it = m_faults.begin(); it != m_faults.end();) {
             Fault& fault = *it;
             const bool dirMatch = (fault.dir == FaultDir::BOTH) || (fault.dir == dir);
-            if (fault.endpoint != endpoint || !dirMatch) {
-                ++it;
+            if (fault.endpoint != endpoint || !dirMatch || isErrorFault(fault.kind)) {
+                ++it;  // error faults act on the data, in applyErrors
                 continue;
             }
             switch (fault.kind) {
@@ -410,6 +437,9 @@ Bus::Effects Bus::applyFaults(const std::string& endpoint, FaultDir dir) {
                 case FaultKind::STUCK:
                     effects.stuck = true;
                     effects.stuckValue = fault.arg;
+                    break;
+                case FaultKind::BIT_ERRORS:
+                case FaultKind::BURST_ERRORS:
                     break;
             }
             fault.hits++;
@@ -443,6 +473,74 @@ Bus::Effects Bus::applyFaults(const std::string& endpoint, FaultDir dir) {
         }
     }
     return effects;
+}
+
+void Bus::applyErrors(const std::string& endpoint, FaultDir dir, Bytes& data) {
+    if (data.empty()) {
+        return;
+    }
+    struct Hit {
+        Fault fault;
+        bool first;
+        bool expired;
+    };
+    std::vector<Hit> hits;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (auto it = m_faults.begin(); it != m_faults.end();) {
+            Fault& fault = *it;
+            const bool dirMatch = (fault.dir == FaultDir::BOTH) || (fault.dir == dir);
+            if (fault.endpoint != endpoint || !dirMatch || !isErrorFault(fault.kind)) {
+                ++it;
+                continue;
+            }
+            const bool bits = fault.kind == FaultKind::BIT_ERRORS;
+            // In bits or bytes: the errors fall where the stream has got to, across sends
+            const std::uint64_t length = bits ? data.size() * 8u : data.size();
+            std::uint64_t at = 0;
+            bool expired = false;
+            while (!expired && fault.untilNext <= length - at) {
+                at += fault.untilNext;
+                const std::uint64_t place = at - 1;
+                if (bits) {
+                    data[place / 8] = static_cast<std::uint8_t>(data[place / 8] ^ (0x80u >> (place % 8)));
+                } else {
+                    const std::uint64_t span = 1 + splitmix(fault.rng) % 16;
+                    for (std::uint64_t i = place; i < place + span && i < data.size(); i++) {
+                        data[i] = static_cast<std::uint8_t>(splitmix(fault.rng));
+                    }
+                }
+                fault.untilNext = nextGap(fault.rng, fault.arg);
+                fault.hits++;
+                if (fault.count > 0) {
+                    fault.count--;
+                    expired = (fault.count == 0);
+                }
+                hits.push_back(Hit{fault, fault.hits == 1, expired});
+            }
+            if (!expired) {
+                fault.untilNext -= length - at;
+            }
+            if (expired) {
+                it = m_faults.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    if (!hits.empty()) {
+        m_faultHits += hits.size();
+        {
+            std::lock_guard<std::mutex> lock(m_trafficMutex);
+            m_traffic[endpoint].faultHits += hits.size();
+        }
+        BusObserver* observer = m_observer.load();
+        if (observer != nullptr) {
+            for (const Hit& hit : hits) {
+                observer->onFaultHit(hit.fault, hit.first, hit.expired);
+            }
+        }
+    }
 }
 
 void Bus::emit(Record& record) {
@@ -501,6 +599,9 @@ int Bus::byteStreamSend(const std::string& endpoint, const Bytes& data) {
     if (effects.corrupt) {
         corrupt(record.data, effects.mask);
     }
+    if (!effects.drop && !effects.stuck) {
+        this->applyErrors(endpoint, FaultDir::TO_DEVICE, record.data);
+    }
     this->emit(record);
     if (effects.drop || effects.stuck) {
         return 0;
@@ -554,6 +655,7 @@ void Bus::byteStreamInject(const std::string& endpoint, const Bytes& data, const
     if (effects.corrupt) {
         corrupt(copy, effects.mask);
     }
+    this->applyErrors(endpoint, FaultDir::TO_FLIGHT, copy);
     this->deliverToFlight(endpoint, copy, src);
     if (effects.duplicate) {
         this->deliverToFlight(endpoint, copy, src);
@@ -595,6 +697,9 @@ int Bus::packetSend(const std::string& endpoint, const Bytes& packet) {
     }
     if (effects.corrupt) {
         corrupt(record.data, effects.mask);  // addresses too: a corrupted packet may go astray
+    }
+    if (!effects.drop && !effects.stuck) {
+        this->applyErrors(endpoint, FaultDir::TO_DEVICE, record.data);  // addresses too
     }
     std::size_t start = 0;
     std::uint32_t logical = 0;
@@ -660,6 +765,7 @@ void Bus::packetInject(const std::string& endpoint, const Bytes& packet, const c
     if (effects.corrupt) {
         corrupt(copy, effects.mask);
     }
+    this->applyErrors(endpoint, FaultDir::TO_FLIGHT, copy);
     this->deliverPacketToFlight(endpoint, copy, src);
     if (effects.duplicate) {
         this->deliverPacketToFlight(endpoint, copy, src);

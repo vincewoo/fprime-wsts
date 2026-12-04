@@ -67,3 +67,42 @@ def test_the_survey_says_whether_stepped_time_will_work(capsys):
     printed = capsys.readouterr().out
     assert "- stepped time: One module of this deployment does something that waits on the host" in printed
     assert "  - `Payload.hubDriver` (Drv.TcpClient): a socket driver" in printed
+
+
+def test_a_ground_link_that_is_not_a_socket_gets_a_ground_relay(tmp_path):
+    """A radio behind a UART: the driver is replaced, and the starter manifest carries its
+    endpoint to the GDS with ground_relay instead of keeping it"""
+    import yaml
+
+    from fprime_wsts.manifest import parse_manifest
+    from fprime_wsts.survey import ground_links, minimal_manifest, starter_manifest
+
+    uart = {"instance": "Ref.radioUart", "component": "Drv.LinuxUartDriver", "action": "catalog",
+            "surrogate": "Wsts.SimByteStream", "endpoint": "radioUart", "model_kind": "bytestream",
+            "bytestream_role": "ground", "ground_relay": "radioUart"}
+    own = {"instance": "Ref.radio", "component": "Radio.RadioDriver", "bytestream_role": "ground",
+           "ground_relay": "radio", "action": "substitute with Wsts.SimByteStream; ground link carried to the GDS "
+                                               "by ground_relay"}
+    socket = {"instance": "Ref.comDriver", "component": "Drv.TcpClient", "bytestream_role": "ground",
+              "action": "keep (ground link)"}
+    assert ground_links([uart]) == ([], uart)
+    assert ground_links([socket, uart]) == (["Ref.comDriver"], uart)
+
+    project = tmp_path / "flight"
+    assert minimal_manifest(project, "Ref", {"hardware": [uart]}, tmp_path) == {
+        "project": "flight", "deployment": "Ref", "ground_relay": {"endpoint": "radioUart"}}
+    assert minimal_manifest(project, "Ref", {"hardware": [own]}, tmp_path)["substitute"] == [
+        {"instance": "Ref.radio", "with": "Wsts.SimByteStream"}]
+    assert "ground_relay" not in minimal_manifest(project, "Ref", {"hardware": [socket, uart]}, tmp_path), \
+        "a socket ground link is kept, and the GDS talks to one"
+
+    for hardware, substitute in (([uart], None), ([own], "Ref.radio")):
+        text = starter_manifest(project, {"name": "Ref", "deployment": "Ref", "hardware": hardware}, tmp_path,
+                                system=False)
+        data = yaml.safe_load(text)
+        assert data["ground_relay"] == {"endpoint": hardware[0]["ground_relay"]}
+        assert "keep" not in data
+        assert "no ground link of its own" not in text
+        assert "endpoint: radioUart, kind: bytestream" not in text, "the relay is the device on that endpoint"
+        assert [entry["instance"] for entry in data.get("substitute", [])] == ([substitute] if substitute else [])
+        assert parse_manifest(data).ground_relay == hardware[0]["ground_relay"]

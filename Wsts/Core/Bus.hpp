@@ -39,7 +39,13 @@ enum class FaultKind : std::uint8_t {
     DUPLICATE = 3,  //!< Deliver byte stream data, or a register interrupt, twice
     ERROR = 4,      //!< Return status arg to flight software without reaching the device
     STUCK = 5,      //!< Reads return arg (GPIO level, fill byte, register value); writes are ignored
+    BIT_ERRORS = 6,   //!< Byte streams and packets: flip single bits, one every arg bits on average
+                      //!< (a bit error rate of 1/arg). `count` counts errors, not transactions
+    BURST_ERRORS = 7, //!< Byte streams and packets: a burst every arg bytes on average, which
+                      //!< replaces 1 to 16 consecutive bytes with random ones. `count` counts bursts
 };
+//! Number of fault kinds
+constexpr std::uint8_t FAULT_KINDS = 8;
 
 enum class FaultDir : std::uint8_t {
     BOTH = 0,
@@ -56,6 +62,11 @@ struct Fault {
     std::uint32_t count = 0;       //!< Remaining applications; 0 = unbounded
     std::uint64_t expireTick = 0;  //!< Tick at which the fault is removed; 0 = never
     std::uint32_t hits = 0;
+    // Error faults (BIT_ERRORS, BURST_ERRORS): where the next error falls and the generator that
+    // places them, seeded from the endpoint and the fault's id, so that a run that arms the
+    // same faults in the same order makes the same errors
+    std::uint64_t rng = 0;
+    std::uint64_t untilNext = 0;  //!< bits (BIT_ERRORS) or bytes (BURST_ERRORS) before the next
 };
 
 const char* faultKindName(FaultKind kind);
@@ -453,6 +464,8 @@ class Bus {
     Bus() = default;
     Endpoint& endpointLocked(const std::string& name);
     Effects applyFaults(const std::string& endpoint, FaultDir dir);
+    //! The error faults (BIT_ERRORS, BURST_ERRORS) on `data` travelling in `dir`
+    void applyErrors(const std::string& endpoint, FaultDir dir, Bytes& data);
     void emit(Record& record);
     void deliverToFlight(const std::string& endpoint, Bytes data, const char* src);
     void deliverPacketToFlight(const std::string& endpoint, Bytes packet, const char* src);

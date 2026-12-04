@@ -1139,8 +1139,10 @@ def _tools(session: Session) -> List[Callable]:
 
     def fault_set(endpoint: str, kind: str, arg: int = 0, count: int = 0, ticks: int = 0,
                   direction: str = "both", run: Optional[str] = None, element: Optional[str] = None) -> dict:
-        """Arm a fault on a bus endpoint. kind: drop, corrupt, delay, duplicate, error, stuck; arg is its
-        parameter (an error status, a delay in ticks ...); count: transactions it hits (0: no limit);
+        """Arm a fault on a bus endpoint. kind: drop, corrupt, delay, duplicate, error, stuck,
+        bit_errors, burst_errors; arg is its parameter (an error status, a delay in ticks, the mean bits
+        between bit errors or bytes between bursts ...); count: transactions it hits, or errors for
+        bit_errors and burst_errors (0: no limit);
         ticks: how long it lasts (0: until cleared); direction: both, to_device, to_flight. On a system,
         endpoint may be a link name (direction a_to_b, b_to_a or both) or "<element>.<endpoint>"."""
         return s.fault_set(endpoint, kind, arg, count, ticks, direction, run, element)

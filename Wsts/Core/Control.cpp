@@ -131,6 +131,7 @@ void Control::reset() {
     }
     m_dueRecords.clear();
     m_scenarioFinishing = false;
+    m_stopping.store(false);
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_models.clear();
@@ -566,9 +567,17 @@ void Control::finishTick() {
     m_gate.notify_all();
 }
 
+void Control::beginStop() {
+    {
+        std::lock_guard<std::mutex> lock(m_gateMutex);
+        m_stopping.store(true);
+    }
+    m_gate.notify_all();
+}
+
 Control::ActionGate::ActionGate() : m_held(false) {
     Control& control = Control::get();
-    if (!control.m_stepped.load()) {
+    if (!control.m_stepped.load() || control.m_stopping.load()) {
         return;
     }
     std::unique_lock<std::mutex> lock(control.m_gateMutex);
@@ -576,9 +585,11 @@ Control::ActionGate::ActionGate() : m_held(false) {
     // Bounded: a tick that cannot finish is reported by its own limit; an action is not
     // held up for ever behind it
     (void)control.m_gate.wait_for(lock, std::chrono::milliseconds(control.m_stepLimitMs.load() + 1000),
-                                  [&control]() { return !control.m_tickOpen && !control.m_actionOpen; });
+                                  [&control]() {
+                                      return (!control.m_tickOpen && !control.m_actionOpen) || control.m_stopping.load();
+                                  });
     control.m_actionsWaiting--;
-    if (!control.m_tickOpen && !control.m_actionOpen) {
+    if (!control.m_tickOpen && !control.m_actionOpen && !control.m_stopping.load()) {
         control.m_actionOpen = true;
         m_held = true;
     }
@@ -609,7 +620,7 @@ Control::ActionGate::~ActionGate() {
     // are told now, so that it is said before the next tick and not at some moment after
     control.notifyListeners(true);
     const auto limit = Clock::now() + std::chrono::milliseconds(control.m_stepLimitMs.load());
-    while (Activity::get().pendingElsewhere() > 0 && Clock::now() < limit) {
+    while (Activity::get().pendingElsewhere() > 0 && Clock::now() < limit && !control.m_stopping.load()) {
         (void)Activity::get().waitQuiescent(std::chrono::milliseconds(1));
     }
     {
@@ -1172,6 +1183,12 @@ bool Control::faultSet(const JsonObj& action, std::string& error) {
         return false;
     }
     fault.arg = static_cast<std::uint32_t>(action.num("arg", 0));
+    if ((fault.kind == FaultKind::BIT_ERRORS || fault.kind == FaultKind::BURST_ERRORS) && fault.arg == 0) {
+        error = std::string(faultKindName(fault.kind)) + ": arg is the mean distance between errors (" +
+                (fault.kind == FaultKind::BIT_ERRORS ? "bits: 1000000 is a bit error rate of 1e-6" : "bytes") +
+                "), and must be at least 1";
+        return false;
+    }
     fault.count = static_cast<std::uint32_t>(action.num("count", 0));
     const std::int64_t ticks = action.num("ticks", 0);
     fault.expireTick = (ticks > 0) ? (m_tick.load() + static_cast<std::uint64_t>(ticks)) : 0;
@@ -1198,8 +1215,14 @@ bool Control::injectBytes(const JsonObj& action, std::string& error) {
         error = "nothing to inject";
         return false;
     }
-    Bus::get().byteStreamInject(endpoint, data, "inject");
-    this->post(SimEvent::INJECTED, endpoint, "bytes", static_cast<std::uint32_t>(data.size()));
+    // `via: ground`: what the ground system uplinked, through a ground relay (GroundRelay.hpp).
+    // It is part of the simulated ground link, not a tester's injection: its records say where
+    // it came from, and no INJECTED event is posted for every command the ground sends.
+    const bool ground = action.str("via") == "ground";
+    Bus::get().byteStreamInject(endpoint, data, ground ? "ground" : "inject");
+    if (!ground) {
+        this->post(SimEvent::INJECTED, endpoint, "bytes", static_cast<std::uint32_t>(data.size()));
+    }
     return true;
 }
 
@@ -1305,9 +1328,10 @@ bool Control::scenarioLoad(const std::string& path, ReplayMode mode, std::string
             this->post(SimEvent::SCENARIO_ERROR, "", error);
             return false;
         }
-        // Recorded transactions only matter when replaying device responses. Injections are
-        // already present as actions, so their transaction records are skipped.
-        if (isRec && (mode != ReplayMode::RESPONSES || action.str("src") == "inject")) {
+        // Recorded transactions only matter when replaying device responses. Injections, and
+        // what a ground relay uplinked, are already present as actions, so their transaction
+        // records are skipped.
+        if (isRec && (mode != ReplayMode::RESPONSES || action.str("src") == "inject" || action.str("src") == "ground")) {
             continue;
         }
         steps.push_back(Step{static_cast<std::uint64_t>(std::max<std::int64_t>(0, action.num("tick", 0))), action});

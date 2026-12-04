@@ -335,3 +335,14 @@ def test_tick_times_are_nested_and_described():
 
     assert with_traffic(Bridge(), {"stepped": True})["tick_times"] == times
     assert "tick_times" not in with_traffic(Bridge(), {"stepped": False}), "real time is not timed"
+
+
+def test_a_ground_relays_status_is_nested_and_absent_without_one():
+    from fprime_wsts.bridge import ground_relay_status
+
+    flat = {"tick": 3, "ground.up": True, "ground.endpoint": "radio", "ground.connections": 1,
+            "ground.uplink_bytes": 12, "ground.downlink_bytes": 340, "ground.dropped_bytes": 0}
+    assert ground_relay_status(flat) == {"tick": 3, "ground": {
+        "up": True, "endpoint": "radio", "connections": 1, "uplink_bytes": 12, "downlink_bytes": 340,
+        "dropped_bytes": 0}}
+    assert ground_relay_status({"tick": 3}) == {"tick": 3}
