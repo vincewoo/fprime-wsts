@@ -66,6 +66,10 @@ run:
 In a [system](systems.md) the GDS is the ground element's, so it is that element's
 manifest that says so.
 
+A deployment with a [ground relay](manifest.md#a-ground-link-that-is-not-a-socket) is
+reached the other way round: the GDS listens on `--gds-port` and the relay connects to it
+(`run` prints `GDS listening for the ground relay on endpoint '…'`).
+
 ## The JSON summary
 
 ```json

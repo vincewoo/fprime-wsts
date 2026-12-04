@@ -1198,8 +1198,14 @@ bool Control::injectBytes(const JsonObj& action, std::string& error) {
         error = "nothing to inject";
         return false;
     }
-    Bus::get().byteStreamInject(endpoint, data, "inject");
-    this->post(SimEvent::INJECTED, endpoint, "bytes", static_cast<std::uint32_t>(data.size()));
+    // `via: ground`: what the ground system uplinked, through a ground relay (GroundRelay.hpp).
+    // It is part of the simulated ground link, not a tester's injection: its records say where
+    // it came from, and no INJECTED event is posted for every command the ground sends.
+    const bool ground = action.str("via") == "ground";
+    Bus::get().byteStreamInject(endpoint, data, ground ? "ground" : "inject");
+    if (!ground) {
+        this->post(SimEvent::INJECTED, endpoint, "bytes", static_cast<std::uint32_t>(data.size()));
+    }
     return true;
 }
 
@@ -1305,9 +1311,10 @@ bool Control::scenarioLoad(const std::string& path, ReplayMode mode, std::string
             this->post(SimEvent::SCENARIO_ERROR, "", error);
             return false;
         }
-        // Recorded transactions only matter when replaying device responses. Injections are
-        // already present as actions, so their transaction records are skipped.
-        if (isRec && (mode != ReplayMode::RESPONSES || action.str("src") == "inject")) {
+        // Recorded transactions only matter when replaying device responses. Injections, and
+        // what a ground relay uplinked, are already present as actions, so their transaction
+        // records are skipped.
+        if (isRec && (mode != ReplayMode::RESPONSES || action.str("src") == "inject" || action.str("src") == "ground")) {
             continue;
         }
         steps.push_back(Step{static_cast<std::uint64_t>(std::max<std::int64_t>(0, action.num("tick", 0))), action});

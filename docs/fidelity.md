@@ -11,7 +11,11 @@ the concrete list for that deployment.
 - The topology: instance names, base IDs, connections, rate-group membership and order.
 - The hand-written topology set-up code, compiled unchanged.
 - Command, event and telemetry identifiers of every flight component that is not replaced.
-- The ground interface: the deployment's own communication stack talks to the GDS.
+- The ground interface: the deployment's own communication stack talks to the GDS. A
+  ground link that is not a socket has its driver replaced, and a
+  [ground relay](reference.md#ground-relay) carries the driver's bytes to the GDS over TCP:
+  the link's rate, latency, errors and station passes are not reproduced (faults on the
+  endpoint and `backlog: 0` give some of them).
 
 ## What is different
 

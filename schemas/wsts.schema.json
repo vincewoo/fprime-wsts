@@ -38,6 +38,23 @@
       },
       "description": "GPIO endpoints that exist without a surrogate: a model or setup code drives them through the bus, and a gpio link of a system may end at one (e.g. a pulse a register model raises)"
     },
+    "ground_relay": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["endpoint"],
+      "properties": {
+        "endpoint": {
+          "type": "string",
+          "description": "The byte stream endpoint of the surrogate that replaces the ground link's driver"
+        },
+        "backlog": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Bytes of downlink held while no ground system is connected, sent first when one connects (default 4 MiB). 0 drops them, as with no station in view"
+        }
+      },
+      "description": "Carry a ground link that is not a socket (a radio behind a UART) to the GDS: a Wsts::GroundRelay on the endpoint connects to the ground system over TCP, as Drv.TcpClient would (`fprime-wsts run --gds` gives it the GDS's port)"
+    },
     "substitute": {
       "type": "array",
       "items": {

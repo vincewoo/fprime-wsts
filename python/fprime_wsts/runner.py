@@ -291,6 +291,9 @@ def _link_established(port: int) -> bool:
     return False
 
 
+#: Seconds a run waits after the deployment's link to the GDS is established, before it is handed over
+GDS_SETTLE = 0.5
+
 RUN_FILE = "wsts-run.json"  # in the log directory while a run is up: where its bridge and GDS are
 
 
@@ -515,6 +518,14 @@ class Simulation:
             env[name] = value
         env.update(self.extra_env)
         env["WSTS_BRIDGE"] = self.bridge
+        if self.gds and "ground_relay" in self.report:
+            # The ground link is not a socket: a ground relay carries its endpoint to the GDS, which listens
+            # on gds_port as it does for Drv.TcpClient (Wsts/Core/GroundRelay.hpp)
+            env["WSTS_GROUND_ADDRESS"] = f"127.0.0.1:{self.gds_port}"
+        if self.restore is not None and "ground_relay" in self.report:
+            # The journal holds what the ground sent up to the snapshot: the relay does not read what this run's
+            # ground system sends until the replay is there (docs/snapshots.md)
+            env["WSTS_GROUND_HOLD_TICK"] = str(self.restore.tick)
         if self.stepped is not None:
             env["WSTS_STEPPED"] = "1" if self.stepped else "0"
         # Python device models of the manifest (`run.models`): the deployment starts paused,
@@ -589,6 +600,11 @@ class Simulation:
                     raise self._start_error(f"the deployment did not connect to the GDS on port {self.gds_port}",
                                             code, self.log_dir)
                 time.sleep(0.2)
+            # The link is seen in the kernel's table as soon as the connection is made, which is a
+            # little before fprime-gds has set up the rest of its pipeline behind it (its comm
+            # process opens sockets from its uplink and downlink threads). A command sent into that
+            # gap can be lost inside the GDS: give it a moment.
+            time.sleep(GDS_SETTLE)
             if self.gds_gui:
                 # Best effort: the URL only means something once the HTML app answers, and
                 # that app is a child of the GDS, so a failure shows in the GDS log
@@ -1525,7 +1541,10 @@ def _run_cli(args) -> int:
                   f"{simulation.restore.meta.get('records', 0)} bus records the same as when it was taken; paused there"
                   + ("" if args.duration else " (resume it through the bridge or the GDS)"))
         if gds:
+            relay = simulation.report.get("ground_relay")
             print(f"GDS connecting to the deployment on port {simulation.gds_port}" if simulation.gds_is_client
+                  else f"GDS listening for the ground relay on endpoint '{relay['endpoint']}', port "
+                       f"{simulation.gds_port}" if relay
                   else f"GDS listening for the deployment on port {simulation.gds_port}")
         if args.gds_gui:
             print(f"GDS browser GUI at {simulation.gds_gui_url}")

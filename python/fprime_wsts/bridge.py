@@ -77,6 +77,15 @@ def link_traffic(response: dict) -> dict:
     return response
 
 
+def ground_relay_status(response: dict) -> dict:
+    """Gather the flat `ground.<key>` of a status, there when the deployment has a ground relay, into
+    response["ground"] = {"up", "endpoint", "connections", "uplink_bytes", "downlink_bytes", "dropped_bytes"}"""
+    keys = [key for key in response if key.startswith("ground.")]
+    if keys:
+        response["ground"] = {key[len("ground."):]: response.pop(key) for key in keys}
+    return response
+
+
 #: Counters of an endpoint in bus_stats, and of an address on it
 TRAFFIC_COUNTERS = ("transactions", "to_device", "to_flight", "bytes_to_device", "bytes_to_flight", "errors",
                     "unanswered", "fault_hits", "last_tick")
@@ -355,10 +364,12 @@ class WstsBridge:
 
     def status(self) -> dict:
         """Tick, run state, fault and scenario state, bus counters and endpoint names. What
-        each link sent and received is under "link_traffic": {link: {"sent", "received"}}."""
+        each link sent and received is under "link_traffic": {link: {"sent", "received"}}. A
+        deployment with a ground relay has "ground": {"up", "endpoint", "connections",
+        "uplink_bytes", "downlink_bytes", "dropped_bytes"}."""
         response = self.request("status")
         response["endpoints"] = [e for e in response.get("endpoints", "").split(",") if e]
-        return link_traffic(response)
+        return ground_relay_status(link_traffic(response))
 
     def bus_stats(self) -> Dict[str, dict]:
         """The traffic of every bus endpoint since start-up: {endpoint: {"transactions",

@@ -7,7 +7,7 @@ Start with [README.md](README.md); the design is in [docs/design.md](docs/design
 
 | Path | Contents |
 |---|---|
-| `Wsts/Core/` | Plain C++: bus (byte stream, I2C, SPI, GPIO, registers, packets), faults, control core, cycle clocks, scenario player, recorder, bridge, reference models, links between elements, `RegisterSurrogate` (the bus side of a register interface surrogate), `Dma` (address translation a project registers), `Signal` (values of simulated time for model parameters: `sine(...) as u16be`). No F´ dependencies |
+| `Wsts/Core/` | Plain C++: bus (byte stream, I2C, SPI, GPIO, registers, packets), faults, control core, cycle clocks, scenario player, recorder, bridge, reference models, links between elements, `RegisterSurrogate` (the bus side of a register interface surrogate), `Dma` (address translation a project registers), `Signal` (values of simulated time for model parameters: `sine(...) as u16be`), `GroundRelay` (a ground link that is not a socket, carried to the GDS over TCP). No F´ dependencies |
 | `Wsts/Os/` | The `Os::Queue`, `Os::Task` and `Os::RawTime` of a simulated deployment (`Wsts_Os_Queue`, `Wsts_Os_Task`, `Wsts_Os_RawTime`, chosen by the overlay's `register_fprime_deployment()`): the framework's generic priority queue and POSIX task and raw time, with what stepped time needs around them (the count of outstanding messages, the turn, simulated time). `docs/stepped-time.md` |
 | `Wsts/VxWorks/` | The VxWorks API shim (`shims: [vxworks]`, `docs/vxworks-shim.md`): `include/` has `vxWorks.h`, `taskLib.h`, `semLib.h`, `msgQLib.h`, `wdLib.h`, … for project code; `Kernel.cpp` tasks (as `Os::Task`s), waiting and the system clock (a `CycleClock` at `sysClkRate`); `Objects.cpp` the semaphores, queues, watchdogs and the small libraries |
 | `Wsts/Drv/`, `Wsts/Svc/` | F´ components: surrogates (`SimRegister` is the one for register interface components, `SimSpaceWire` the one for SpaceWire drivers on `Drv.PassiveBufferDriver`), the bus device adapters `BusByteStreamDevice`/`BusI2cDevice`/`BusSpiDevice`/`BusGpioDevice` (each puts an F´ simulator on the endpoint of its bus kind), `SimCycle` (cycle source with its own rate), `SimTime` (the time source: host clock, or simulated time in stepped time), `SimControl` (commands/events/telemetry), `SimSetup` (anchor) |
@@ -223,6 +223,13 @@ version, unset `JAVA_HOME` so the bundled JRE is used.
   send through its `PacketSink`, as byte stream models do. `simulators.endpoint_kind` calls a
   surrogate with `bufferIn` and `bufferOut` a packet endpoint. `Wsts::rmapCrc` and
   `Components/SunSensor`'s CRC must agree with ECSS-E-ST-50-52C (table `00 91 E3 72`).
+- Ground relay (`ground_relay`, `Wsts/Core/GroundRelay`): the device on the endpoint of a ground
+  link's surrogate, connecting to the GDS (`WSTS_GROUND_ADDRESS`, set by `run --gds`). Uplink is
+  an `inject_bytes` action with `via: ground` under an `ActionGate` (recorded `src: ground`,
+  journaled); downlink is held up to `backlog` while no GDS is connected, so the GDS reads the
+  stream from its first byte. Flight software never sees whether a GDS is there. A restore sets
+  `WSTS_GROUND_HOLD_TICK`: no uplink up to the snapshot's tick. It is stopped in the anchor's
+  `stopTasks` phase: an action applied while tasks wind down waits for work none finishes.
 - `I2C_ANY_ADDRESS` (`address: any`): the device for the addresses of an endpoint that have none.
 - `Bus` counts traffic per endpoint and per I2C address or register offset in `emit()`
   (`traffic()`, the bridge's `bus_stats`, `status --bus`, `final_status.bus_traffic`). A record

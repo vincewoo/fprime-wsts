@@ -180,7 +180,9 @@ defined place:
 - **The ground link** stays a real socket and stays asynchronous: a command from the GDS
   lands in whichever tick is current when it arrives. Its handling is counted like any
   other work, so the tick still finishes properly. A test that needs a command at an
-  exact tick sends it while paused and then steps.
+  exact tick sends it while paused and then steps. A [ground relay](reference.md#ground-relay)
+  (a ground link that is not a socket) is placed instead: it applies what the GDS sends as an
+  action, between two ticks.
 
 ### 5. Systems: lockstep
 

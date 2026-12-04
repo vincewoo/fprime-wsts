@@ -301,6 +301,11 @@ class Manifest:
     # GPIO endpoints that exist without a surrogate: a model or setup code drives them through the bus, and a
     # gpio link of a system may end at one
     gpio_endpoints: List[str] = field(default_factory=list)
+    # The byte stream endpoint whose bytes are the deployment's ground link, carried to the GDS over TCP by a
+    # Wsts::GroundRelay (`ground_relay.endpoint`): for a ground link that is not a socket (a radio behind a UART)
+    ground_relay: Optional[str] = None
+    # Bytes of downlink the relay holds while no ground system is connected (`ground_relay.backlog`); None: its default
+    ground_relay_backlog: Optional[int] = None
     models: List[ModelSpec] = field(default_factory=list)
     control_enabled: bool = True
     control_base_id: Optional[int] = None
@@ -398,10 +403,13 @@ KNOWN_KEYS = {
     "project", "deployment", "topology", "topology_dir", "output", "substitute", "keep", "models", "control", "bridge", "tick_hz",
     "catalogs", "sources", "main", "cmake", "libraries", "fpp_exclude", "defines", "simulators", "devices",
     "clocks", "run", "host", "setup", "time", "shims", "files", "ids", "gpio_endpoints", "telemetry", "dynamics",
+    "ground_relay",
 }
 #: Operating system APIs the toolkit implements for project code that calls them (`shims`)
 SHIMS = {"vxworks": "Wsts/VxWorks"}
 TIME_KEYS = {"mode", "epoch", "journal"}
+#: Keys of `ground_relay`: the byte stream endpoint a Wsts::GroundRelay carries to the ground system
+GROUND_RELAY_KEYS = {"endpoint", "backlog"}
 #: Groups of telemetry the generator writes for a deployment (model_tlm.py, sim_tlm.py)
 TELEMETRY_KEYS = {"models", "bus", "timing", "links"}
 #: How a manifest may write the two ways simulated time advances, and how the report does
@@ -592,6 +600,22 @@ def parse_manifest(data: dict, path: Optional[Path] = None) -> Manifest:
     if len(set(gpio_endpoints)) != len(gpio_endpoints):
         raise WstsError(f"{where}: gpio_endpoints names an endpoint twice")
     manifest.gpio_endpoints = list(gpio_endpoints)
+    relay = data.get("ground_relay")
+    if relay is not None:
+        unknown = set(relay) - GROUND_RELAY_KEYS if isinstance(relay, dict) else {"(not a mapping)"}
+        if unknown:
+            raise WstsError(f"{where}: ground_relay: unknown key(s): {unknown_keys(unknown, GROUND_RELAY_KEYS)}")
+        endpoint = relay.get("endpoint")
+        if not isinstance(endpoint, str) or not endpoint.strip():
+            raise WstsError(f"{where}: ground_relay.endpoint must name the byte stream endpoint of the ground link "
+                            "(the endpoint of the surrogate that replaces its driver)")
+        manifest.ground_relay = endpoint.strip()
+        if relay.get("backlog") is not None:
+            backlog = relay["backlog"]
+            if isinstance(backlog, bool) or not isinstance(backlog, int) or not 0 <= backlog <= 2 ** 32:
+                raise WstsError(f"{where}: ground_relay.backlog must be a number of bytes (0 drops downlink while no "
+                                "ground system is connected)")
+            manifest.ground_relay_backlog = backlog
     manifest.bridge = str(data.get("bridge", "none"))
     time = data.get("time") or {}
     unknown = set(time) - TIME_KEYS if isinstance(time, dict) else {"(not a mapping)"}

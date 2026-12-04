@@ -194,3 +194,20 @@ def test_run_gds_args():
     assert parse_manifest({"deployment": "D"}).run_gds_args == []
     with pytest.raises(WstsError, match="gds_args must be a list"):
         parse_manifest({"deployment": "D", "run": {"gds_args": "--framing-selection fprime"}})
+
+
+def test_ground_relay():
+    assert parse_manifest({"deployment": "D"}).ground_relay is None
+    assert parse_manifest({"deployment": "D", "ground_relay": {"endpoint": " radio "}}).ground_relay == "radio"
+    relay = parse_manifest({"deployment": "D", "ground_relay": {"endpoint": "radio", "backlog": 0}})
+    assert relay.ground_relay_backlog == 0
+    assert parse_manifest({"deployment": "D", "ground_relay": {"endpoint": "radio"}}).ground_relay_backlog is None
+    for bad in (-1, "4M", True):
+        with pytest.raises(WstsError, match="ground_relay.backlog must be a number of bytes"):
+            parse_manifest({"deployment": "D", "ground_relay": {"endpoint": "radio", "backlog": bad}})
+    with pytest.raises(WstsError, match="ground_relay.endpoint must name the byte stream endpoint"):
+        parse_manifest({"deployment": "D", "ground_relay": {}})
+    with pytest.raises(WstsError, match=r"ground_relay: unknown key\(s\): endpoints \(did you mean 'endpoint'\?\)"):
+        parse_manifest({"deployment": "D", "ground_relay": {"endpoints": "radio"}})
+    with pytest.raises(WstsError, match=r"ground_relay: unknown key\(s\): \(not a mapping\)"):
+        parse_manifest({"deployment": "D", "ground_relay": "radio"})

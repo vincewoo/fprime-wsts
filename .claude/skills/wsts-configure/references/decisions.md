@@ -78,11 +78,16 @@ example, where CI runs `generate --check`.
 
 **Default:** `keep: [<instance>]`. The GDS then connects to the simulated deployment as it
 does in flight, usually `Drv.TcpClient` to `fprime-gds` on port 50000, which
-`fprime-wsts run --gds` provides. Ask only when the ground link is not a socket (a radio
-UART, for example). The catalog substitutes such a driver, and the toolkit has nothing
-that carries a simulated UART to a GDS. Say so, and agree on a way to command the
-deployment: through the bridge (`WstsBridge`, scenario files), or by keeping a socket
-driver that a ground or debug build of the deployment already has.
+`fprime-wsts run --gds` provides.
+
+When the ground link is not a socket (a radio behind a UART, for example), substitute the
+lowest component that touches hardware with a byte stream surrogate (or the register
+interface component under the driver, with a register model, when the driver itself is
+to be exercised) and add `ground_relay: {endpoint: <its endpoint>}`. The relay carries the
+endpoint's bytes to the GDS over TCP; the radio manager, framer and deframer stay flight
+code. Ask how the ground frames (`run.gds_args`). `survey` and `init` write this for a
+ground-role driver that is not a socket. The relay needs a surrogate bound to the endpoint:
+a model of a DMA engine or a radio that owns the endpoint itself cannot be relayed yet.
 
 A deployment with no ground link of its own (Payload in the example, reached through the
 hub) needs no `keep`: in a system, the GDS connects to the `ground` element.

@@ -102,7 +102,9 @@ What a journal does not hold, and so what makes a restore differ:
   link, which the toolkit does not see. A run that was given one restores only up to the
   first record the command changed. The commands of `Wsts.SimControl` are actions, and are
   in the journal. Drive a run you mean to snapshot through the bridge, or send flight
-  commands after the snapshot.
+  commands after the snapshot. A deployment whose ground link goes through a
+  [ground relay](../reference.md#ground-relay) is different: what its GDS sends is journaled,
+  and restores.
 - **A bridge client that served a device** (`serve_i2c`, `serve_packet`, …). It is not
   there when the run is restored. Python models of the manifest (`run.models`) are: they
   start with the restored run, before its journal replays.
