@@ -178,7 +178,7 @@ bool LinkByteStream::writeMessage(std::uint64_t timeNs, const Bytes& data) {
 
 void LinkByteStream::onBytes(const Bytes& tx, ByteSink& reply) {
     (void)reply;
-    const std::uint64_t now = Control::get().elapsedNs();
+    const std::uint64_t now = Control::get().sendTimeNs();
     std::lock_guard<std::mutex> lock(m_sendMutex);
     if (this->writeMessage(now, tx)) {
         m_sent++;

@@ -8,6 +8,7 @@ start runs of their own, without a GDS, and compare their recordings."""
 
 import json
 import shutil
+import threading
 import time
 from pathlib import Path
 
@@ -86,19 +87,47 @@ def hot_start(kind, path):
     return spec
 
 
-def coupled_run(request, directory: Path, spec, seconds=30.0):
-    """A run of the system in lockstep with a plant, recorded from start-up"""
+class LateGrant:
+    """An element's bridge whose grants are sent `delay` seconds after the conductor asks, as
+    on a loaded host: whatever the order the elements get to a link, they record the same"""
+
+    def __init__(self, bridge, delay):
+        self.bridge, self.delay = bridge, delay
+
+    def __getattr__(self, name):
+        return getattr(self.bridge, name)
+
+    def submit(self, op, **fields):
+        if op != "advance":
+            return self.bridge.submit(op, **fields)
+        sent = {}
+        thread = threading.Thread(target=lambda: (time.sleep(self.delay),
+                                                  sent.setdefault("request", self.bridge.submit(op, **fields))))
+        thread.start()
+
+        class Pending:
+            def result(self, timeout=None):
+                thread.join()
+                return sent["request"].result(timeout)
+        return Pending()
+
+
+def coupled_run(request, directory: Path, spec, seconds=30.0, exchange_in_grant=True, late=None):
+    """A run of the system in lockstep with a plant, recorded from start-up. `late`: the
+    element whose grants are held back 5 ms"""
     sim = SystemSimulation(Path(request.config.getoption("--wsts-system")), auto_ports=True, stepped=True,
                            log_dir=directory / "logs",
                            records={name: str(directory / f"{name}.jsonl") for name in ("cdh", "payload")})
     sim.start()
     try:
-        with Conductor(sim.description, dynamics=[spec]) as conductor:
+        with Conductor(sim.description, dynamics=[spec], exchange_in_grant=exchange_in_grant) as conductor:
+            if late:
+                conductor.bridges[late] = LateGrant(conductor.bridges[late], 0.005)
             conductor.wait_ready(20.0, alive=lambda: not sim.exited())
             began = time.monotonic()
             conductor.run(until_ns=int(seconds * 1e9))
             wall = time.monotonic() - began
-            state = conductor.dynamics("thermal")
+            state = conductor.dynamics(spec["name"])
     finally:
         sim.stop()
     return state, wall
@@ -150,6 +179,51 @@ def test_two_coupled_runs_and_the_fmu_record_the_same_bytes(runs):
         assert reference, element
         assert (second / f"{element}.jsonl").read_bytes() == reference, f"{element}: two runs of the Python plant"
         assert (fmu / f"{element}.jsonl").read_bytes() == reference, f"{element}: the FMU computes the same bits"
+
+
+TOGGLE = """
+class Toggle:
+    def __init__(self):
+        self.n = 0
+    def step(self, t, dt, inputs):
+        self.n += 1
+        return {"level": float(self.n % 2)}
+def create(params):
+    return Toggle()
+"""
+
+
+@pytest.fixture(scope="module")
+def toggled(request, tmp_path_factory):
+    """A plant that toggles Payload's over-temperature switch at every exchange: each edge is
+    a gpio_force, which Payload reports on the hub to Cdh while the action is applied, and half
+    of them are at instants Cdh is due at too. Three runs: the exchange in the grants, as
+    requests of their own, and in the grants with Cdh's grants sent 5 ms late"""
+    base = tmp_path_factory.mktemp("toggled")
+    (base / "toggle.py").write_text(TOGGLE)
+    [spec] = parse_specs([{"name": "toggle", "python": str(base / "toggle.py"),
+                           "inputs": {"heater": {"element": "payload", "gpio": "heaterPin"}},
+                           "outputs": {"level": [{"element": "payload", "gpio": "switchPin", "above": 0.5}]}}],
+                         "test", elements=["cdh", "payload"])
+    found = {}
+    for name, kwargs in (("in-grant", {}), ("requests", {"exchange_in_grant": False}), ("cdh-late", {"late": "cdh"})):
+        coupled_run(request, base / name, spec, seconds=5.0, **kwargs)
+        found[name] = base / name
+    return found
+
+
+def test_the_exchange_in_the_grants_records_what_requests_of_its_own_do(toggled):
+    """What flight software sends while a plant's action is applied is stamped with the next
+    instant's time: Cdh takes it at the same tick whether the exchange rides in the grants or
+    not, and whether Cdh's grant is sent before Payload has applied the action or after
+    (docs/darts.md, phase 0)"""
+    first = toggled["in-grant"]
+    edges = [r for r in records(first / "payload.jsonl") if r.get("op") == "gpio_force"]
+    assert len(edges) == 100, "an edge at every exchange of 5 s at 20 Hz"
+    for name in ("requests", "cdh-late"):
+        for element in ("payload", "cdh"):
+            assert (toggled[name] / f"{element}.jsonl").read_bytes() == (first / f"{element}.jsonl").read_bytes(), \
+                f"{element}: {name}"
 
 
 def test_a_restored_run_goes_on_coupled_as_if_it_had_not_stopped(request, runs, tmp_path):

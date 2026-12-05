@@ -12,6 +12,13 @@ receiving element until its first tick later than that. Before granting a tick, 
 conductor tells the receiving end how many messages the other end had sent by the end of
 the last instant: the tick waits for them, so a slow host cannot make one arrive a tick
 late. What elements send to each other in the same instant goes to the next one.
+What flight software sends while an action is applied between two instants is stamped with
+the time of the next one, as the action is recorded in it: it goes to the instant after.
+
+Plants (docs/dynamics.md) are stepped between instants. Their exchange rides in the grants:
+the actions a plant writes are applied by an element just before its tick, and what the next
+exchange reads is answered just after it, one round trip per element and instant
+(`exchange_in_grant`).
 
 Actions are applied between instants. A system scenario places them on the system's
 time base, in simulated seconds:
@@ -126,10 +133,13 @@ class Conductor:
     """Steps the elements of a system together (lockstep). `system` is what `WstsSystem`
     takes: the generated system directory, its wsts-system.json, or that file's content."""
 
-    def __init__(self, system, connect_timeout: float = 10.0, request_timeout: float = 5.0, dynamics=True):
+    def __init__(self, system, connect_timeout: float = 10.0, request_timeout: float = 5.0, dynamics=True,
+                 exchange_in_grant: bool = True):
         """`dynamics`: the plants to step between instants (docs/dynamics.md). True takes those
         of the system's description, False none, and a list gives specs (dynamics.parse_specs)
-        whose paths are relative to the generated directory."""
+        whose paths are relative to the generated directory. `exchange_in_grant`: carry the
+        plants' writes and reads in the grants of the elements that take them (their status
+        says `exchange_in_grant`); False sends them as requests of their own, as before."""
         from .bridge import WstsSystem
 
         # Connections of its own: a grant blocks its connection until the tick is finished
@@ -148,6 +158,10 @@ class Conductor:
             self.ends.append((name, link["b"]["element"], link["a"]["element"]))
         self.state: Dict[str, dict] = {}
         self.instants = 0  # instants taken by this conductor
+        self.exchange_in_grant = exchange_in_grant
+        # What the plants' queries last answered, by element and query (_query_key): given by
+        # the element's last grant, and good until anything else reads or acts on it (refresh)
+        self.answers: Dict[str, Dict[str, object]] = {}
         self.couplings = []
         specs = self.system.description.get("dynamics", []) if dynamics is True else (dynamics or [])
         if specs:
@@ -209,9 +223,12 @@ class Conductor:
     # ---- State ----
 
     def refresh(self, names: Optional[List[str]] = None) -> Dict[str, dict]:
-        """Read the status of the elements (all of them by default)"""
+        """Read the status of the elements (all of them by default). What their last grants
+        answered for the plants is forgotten: the elements are read again because something
+        else may have acted on them (a call from outside, a pause, a scenario's actions)."""
         for name in names or list(self.bridges):
             self.state[name] = self.bridges[name].status()
+            self.answers.pop(name, None)
         return self.state
 
     def check(self) -> None:
@@ -278,30 +295,89 @@ class Conductor:
         """Take the next instant: grant a tick to each element due at it, at once, and wait
         until all have finished. Returns its time."""
         at, due = self.next_instant()
-        self._couple(at)
-        return self._grant(at, due)
+        return self._grant(at, due, self._couple(at, due))
 
-    def _couple(self, at: int) -> None:
-        """Between two instants: step each plant due at `at` (docs/dynamics.md). What it writes
-        may set flight software going (an edge on a pin runs its handler) and send on a link,
-        so the elements written to are read again before their next grant."""
+    def _in_grant(self, name: str) -> bool:
+        """Whether a plant's exchange with this element rides in its grant"""
+        return self.exchange_in_grant and bool(self.state.get(name, {}).get("exchange_in_grant"))
+
+    def _couple(self, at: int, due: List[str]) -> Dict[str, dict]:
+        """Between two instants: step each plant due at `at` (docs/dynamics.md). Returns, for
+        the elements due, what their grants carry: `actions` to apply before the tick and the
+        `queries` the next exchange reads, answered after it.
+
+        A plant reads what the last grant of each element answered. It reads with requests of
+        its own instead when there is no such answer: its first exchange, after anything else
+        read or acted on the element, or when a plant before it in this instant wrote to it.
+        What it writes to an element not due at `at`, or to one that does not take actions in
+        a grant, goes as a `batch` at once. Such an element is then read again: an edge on a
+        pin runs flight software's handler, which may send on a link, and the next grant's
+        `expect.<link>` must count it."""
+        carried: Dict[str, dict] = {name: {"actions": [], "queries": []} for name in due}
         if not self.couplings:
-            return
-        from .dynamics import DynamicsError
+            return carried
+        from .dynamics import DynamicsError, PlantMismatch, write_batches
 
-        from .dynamics import PlantMismatch
-
-        touched = set()
-        for coupling in self.couplings:
-            if coupling.due(self.time_ns, at):
-                try:
-                    touched |= coupling.exchange(self.time_ns, at)
-                except PlantMismatch:
-                    raise  # a restore that differs: said as it is
-                except DynamicsError as error:
-                    raise LockstepError(f"at {at / 1e9:g} s of simulated time: {error}") from None
+        written = set()  # elements a plant wrote to in this instant
+        touched = set()  # elements written to by a batch of their own
+        try:
+            for coupling in self.couplings:
+                if not coupling.due(self.time_ns, at):
+                    continue
+                if not coupling.started:
+                    coupling.start(self.time_ns)
+                inputs = self._answered(coupling, written)
+                if inputs is None:
+                    # Read after what the plants before it wrote, as their writes are applied
+                    early = {name: actions for name, actions in
+                             ((name, carried[name]["actions"]) for name in self._read_from(coupling) & written
+                              if name in carried) if actions}
+                    if early:
+                        write_batches(self.bridges, early, coupling.name)
+                        touched |= set(early)
+                        for name in early:
+                            carried[name]["actions"] = []
+                    inputs = coupling.read_inputs()
+                for name, actions in coupling.step(at, inputs).items():
+                    written.add(name)
+                    if name in carried and self._in_grant(name):
+                        carried[name]["actions"] += actions
+                    else:
+                        write_batches(self.bridges, {name: actions}, coupling.name)
+                        touched.add(name)
+        except PlantMismatch:
+            raise  # a restore that differs: said as it is
+        except DynamicsError as error:
+            raise LockstepError(f"at {at / 1e9:g} s of simulated time: {error}") from None
         if touched:
             self.refresh(sorted(touched))
+        # What the next exchange of each plant reads, asked of the elements granted now
+        upcoming = min((int(status["tick"]) + (2 if name in due else 1)) * int(status["tick_period_ns"])
+                       for name, status in self.state.items())
+        for coupling in self.couplings:
+            if not coupling.started or not coupling.due(at, upcoming):
+                continue
+            for name in coupling.inputs:
+                element, query = coupling.query(name)
+                if element in carried and self._in_grant(element) and query not in carried[element]["queries"]:
+                    carried[element]["queries"].append(query)
+        return carried
+
+    @staticmethod
+    def _read_from(coupling) -> set:
+        return {coupling.query(name)[0] for name in coupling.inputs}
+
+    def _answered(self, coupling, written: set) -> Optional[Dict[str, object]]:
+        """A plant's inputs from what the last grants answered, or None if one is missing"""
+        values = {}
+        for name in coupling.inputs:
+            element, query = coupling.query(name)
+            answers = self.answers.get(element)
+            key = _query_key(query)
+            if element in written or answers is None or key not in answers:
+                return None
+            values[name] = coupling.input_from(name, answers[key])
+        return values
 
     def advance_to(self, ticks: Dict[str, int], keep_going: Callable[[], bool] = lambda: True) -> None:
         """Take instants until every element has reached its tick in `ticks`, granting each only
@@ -321,20 +397,35 @@ class Conductor:
             upcoming = {name: (int(self.state[name]["tick"]) + 1) * int(self.state[name]["tick_period_ns"])
                         for name in behind}
             at = min(upcoming.values())
+            due = [name for name in behind if upcoming[name] == at]
+            carried = None
             if any(coupling.shadowing for coupling in self.couplings):
-                self._couple(at)  # plants re-driven along the snapshot's traces (shadow_plants)
-            self._grant(at, [name for name in behind if upcoming[name] == at])
+                carried = self._couple(at, due)  # plants re-driven along the snapshot's traces (shadow_plants)
+            self._grant(at, due, carried)
 
-    def _grant(self, at: int, due: List[str]) -> int:
-        pending = {name: self.bridges[name].submit("advance", ticks=1, timeout_ms=int(INSTANT_LIMIT * 1000),
-                                                   **self.expectations(name))
-                   for name in due}
+    def _grant(self, at: int, due: List[str], carried: Optional[Dict[str, dict]] = None) -> int:
+        carried = carried or {}
+        pending = {}
+        for name in due:
+            fields = dict(ticks=1, timeout_ms=int(INSTANT_LIMIT * 1000), **self.expectations(name))
+            actions = carried.get(name, {}).get("actions")
+            queries = carried.get(name, {}).get("queries")
+            if actions:
+                fields["actions"] = "\n".join(json.dumps(action, separators=(",", ":")) for action in actions)
+            if queries:
+                fields["queries"] = "\n".join(json.dumps(query, separators=(",", ":")) for query in queries)
+            pending[name] = (self.bridges[name].submit("advance", **fields), queries or [])
         stuck: Dict[str, str] = {}
-        for name, request in pending.items():
+        for name, (request, queries) in pending.items():
             try:
                 answer = link_traffic(request.result(INSTANT_LIMIT + 5))
             except BridgeError as error:
                 raise LockstepError(f"element {name} at {at / 1e9:g} s of simulated time: {error}") from None
+            # Its status: the grant's answer, with the exchange taken out of it
+            self.answers[name] = {_query_key(query): answer.pop(f"query.{i}") for i, query in enumerate(queries)
+                                  if f"query.{i}" in answer}
+            answer.pop("applied", None)
+            answer.setdefault("exchange_in_grant", self.state.get(name, {}).get("exchange_in_grant", False))
             self.state[name] = answer
             if answer.get("stuck"):
                 stuck[name] = answer["stuck"]
@@ -392,3 +483,7 @@ class Conductor:
             self.instant()
             taken += 1
         return self.time_ns
+
+
+def _query_key(query: dict) -> str:
+    return json.dumps(query, sort_keys=True, separators=(",", ":"))

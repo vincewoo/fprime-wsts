@@ -285,6 +285,11 @@ std::uint64_t Control::elapsedNs() const {
     return m_tick.load() * this->tickPeriodNs();
 }
 
+std::uint64_t Control::sendTimeNs() const {
+    const std::uint64_t now = this->elapsedNs();
+    return (m_lockstep.load() && m_actionHeld.load()) ? now + this->tickPeriodNs() : now;
+}
+
 void Control::setLockstep(bool lockstep) {
     if (lockstep) {
         this->setStepped(true);
@@ -610,6 +615,7 @@ Control::ActionGate::ActionGate() : m_held(false) {
     control.m_actionsWaiting--;
     if (!control.m_tickOpen && !control.m_actionOpen && !control.m_stopping.load()) {
         control.m_actionOpen = true;
+        control.m_actionHeld.store(true);
         m_held = true;
     }
     lock.unlock();
@@ -644,6 +650,7 @@ Control::ActionGate::~ActionGate() {
     }
     {
         std::lock_guard<std::mutex> lock(control.m_gateMutex);
+        control.m_actionHeld.store(false);
         control.m_actionOpen = false;
     }
     control.m_gate.notify_all();

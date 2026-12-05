@@ -164,11 +164,15 @@ version, unset `JAVA_HOME` so the bundled JRE is used.
   that gives flight software an input must come through the bridge or a scenario, so that
   it is recorded, or a restore differs; ground commands do not, and are not journaled.
 - Plants (`dynamics.py`, `docs/dynamics.md`): a dynamics simulator named under `dynamics` is
-  stepped by the lockstep `Conductor` before each instant (`_couple`): inputs read with
-  queries (`gpio_get`, `model_get`, `reg_get`, not recorded), the plant stepped to the
-  instant's time, the outputs that changed written as one `batch` per element, each action
-  marked `"via": <plant>`, then the elements written to read again (an edge runs a handler that
-  may send on a link). Anything new that gives a plant's values to flight software must be a
+  stepped by the lockstep `Conductor` before each instant (`_couple`): inputs given by queries
+  (`gpio_get`, `model_get`, `reg_get`, not recorded), the plant stepped to the instant's time,
+  the outputs that changed written, each action marked `"via": <plant>`. Writes and reads ride in
+  the element's grant (`advance` with `actions` and `queries`: R1, `docs/dynamics.md`), and go as
+  requests of their own only where a grant cannot carry them (then an element written to is
+  read again: an edge runs a handler that may send on a link). In lockstep, what a link sends
+  while an action holds the gate is stamped with the next tick's time (`Control::sendTimeNs`), or
+  a receiver granted at the same instant takes it or not as the host's timing falls: anything new
+  that sends between elements must stamp with it too. Anything new that gives a plant's values to flight software must be a
   bridge action, or a run is not journaled. A plant must be deterministic; the example's Python
   plant and its FMU (`plants/thermal_fmu`, `-ffp-contract=off`) compute the same bits, and
   `tests/e2e/test_dynamics.py` holds that their runs record the same bytes. A plant runs only

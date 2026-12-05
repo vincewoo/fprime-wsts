@@ -238,7 +238,7 @@ What it did not test:
 |---|---|
 | Plants | `dynamics` in `wsts-system.yaml` and in a deployment's `wsts.yaml` ([reference](reference.md#dynamics)), checked when parsed and against the generated reports (the models and endpoints named must exist), and written to `wsts-system.json` or `wsts-report.json` with each plant's path relative to the generated directory. The schemas have it |
 | Kinds | `python`: a file's `create(params)` returns the plant (`step(t, dt, inputs) -> outputs`, optionally `start(t0)` and `stop()`). `fmu`: FMI 2.0 and 3.0 co-simulation through `ctypes` (`fprime_wsts.fmi`), with parameters of every scalar type set by name, the FMU's log in what an error says, a request to end the simulation or an early return refused as errors, and its state saved and loaded when it can serialise it. `build_fmu()` compiles a small FMU from C |
-| The coupling | `fprime_wsts.dynamics.Coupling`, held by the `Conductor` (`lockstep.py`). Before granting an instant it reads each due plant's inputs (`gpio_get`, `model_get`, `reg_get`, requests sent together), steps the plant from its time to the instant's, converts the outputs (`scale`, `add`, thresholds with hysteresis, `round`, `format`), and writes those that changed as one `batch` per element, each action with `"via"`. Then it reads the status of the elements written to again: an edge on a pin runs flight software's handler, which may send on a link, and the next grant's `expect.<link>` must count it |
+| The coupling | `fprime_wsts.dynamics.Coupling`, held by the `Conductor` (`lockstep.py`). Before granting an instant it gives each due plant its inputs (`gpio_get`, `model_get`, `reg_get` queries), steps the plant from its time to the instant's, converts the outputs (`scale`, `add`, thresholds with hysteresis, `round`, `format`), and writes those that changed, each action with `"via"`. Since [R1](darts.md#phase-0-what-the-r1-spike-showed) the writes and the reads ride in the grant of the element (`advance` with `actions` and `queries`), one round trip per element and instant; see [below](#the-exchange-in-the-grant) |
 | The core | `Model::get` (the stock models answer it), `RegisterDevice::peek`, and three bridge requests: `model_get`, `reg_get` (queries, not recorded) and `batch` (several actions between the same two ticks in one round trip, each recorded as if it had come alone) |
 | Runs | `fprime-wsts run <system> --stepped` steps the system's plants. A single deployment with plants, run with `--stepped`, is started in lockstep and conducted as a system of one. `WstsSystem.step()` and the pytest fixtures step them through the system's conductor, and a stepped run the MCP server starts (`run_start` with `stepped`) is conducted by `fprime-wsts run`; `WstsSystem.dynamics()` reads their last inputs and outputs; `WstsSystem(..., dynamics=False)` leaves them out. Each writes `wsts-logs/dynamics-<name>.jsonl` |
 | The example | `plants/thermal.py` on Payload's heater pin, serial sensor, FPGA temperature register and over-temperature switch, in `wsts-system.yaml`. It sits at its surroundings' temperature until the heater is turned on, so the rest of the example behaves as before. The same plant as an FMI 2.0 FMU in `plants/thermal_fmu`, which computes the same bits |
@@ -260,6 +260,34 @@ Where it parts from the design above:
   when it is re-driven (phase 3).
 - **An FMU's library runs in the conductor's process**, as decided. The `socket` kind, which
   would isolate it, is phase 4.
+
+### The exchange in the grant
+
+Built after [phase 0 of the DARTS draft](darts.md#phase-0-what-the-r1-spike-showed) measured
+it ("R1"). The conductor carries a plant's exchange in the grants of the elements it reads and
+writes:
+
+- **Writes** go with the grant of the element they are for (`advance` with `actions`), applied
+  before its tick as a `batch` is, and recorded the same.
+- **Reads** for a plant's next exchange are answered by the grant before it (`queries`), after
+  the tick. The values are the same as reading after the instant, as before.
+- **Requests of their own** remain where a grant cannot carry them: the first exchange, the
+  first after anything else read or acted on an element (each `run` or `step` of the system
+  starts so, as do a pause and a scenario's actions), a read of what a plant before it wrote
+  in the same instant (that write is applied first), a write to an element not due at the
+  instant (then the element is read again), and an element built by an older toolkit (its
+  `status` lacks `exchange_in_grant`). `Conductor(..., exchange_in_grant=False)` asks
+  everything separately.
+- **What a write makes flight software send** on a link at once (an edge on a pin runs a
+  handler) is stamped with the next tick's time, as the action is recorded in it
+  (`Control::sendTimeNs`). Without the stamp, an element granted at the same instant would
+  take it or not depending on which process got there first. With it, the exchange in the
+  grants and the separate requests record the same bytes, whatever the order the grants are
+  served in (`tests/e2e/test_dynamics.py`). Such a message reaches the other element one of
+  its ticks later than before this change.
+
+The cost of a plant's exchange went from about 0.8 ms to about 0.3 ms per instant on the
+machine of the spike.
 
 ## Phase 3: what is built
 
