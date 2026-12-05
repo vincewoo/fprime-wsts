@@ -98,6 +98,7 @@ std::string LinkByteStream::deliverDue(std::uint64_t beforeNs, std::chrono::stea
     }
     for (const Bytes& data : due) {
         Bus::get().byteStreamInject(m_endpoint, data, "link");
+        Control::get().settleDelivery();
     }
     return late;
 }

@@ -144,8 +144,9 @@ version, unset `JAVA_HOME` so the bundled JRE is used.
   to the elements due at it, in parallel, with `expect.<link>`: what the other end had sent.
   Link messages carry the sender's `Control::elapsedNs()` (tick times period, not the
   epoch); in lockstep `LinkByteStream` holds them and `Control::onTick` delivers those sent
-  before the tick's time (`Inbound::deliverDue`). Anything new that carries bytes between
-  elements must do the same, or two runs differ. `tests/e2e/test_lockstep.py` holds it.
+  before the tick's time (`Inbound::deliverDue`), each followed by `Control::settleDelivery()`
+  (flight software finishes it before the next: a burst at once overflows a small queue).
+  Anything new that carries bytes between elements must do the same, or two runs differ. `tests/e2e/test_lockstep.py` holds it.
 - Exact replay (`docs/snapshots.md`, phase 1): an action is recorded at the tick it takes
   effect in (from outside: `m_tick + 1`; from a scenario inside a tick: `m_tick`), and in
   stepped time a scenario applies its actions between ticks (`Control::scenarioBetween`,

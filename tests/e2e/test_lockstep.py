@@ -63,6 +63,20 @@ def test_a_command_crosses_the_hub_and_its_events_come_back_in_lockstep(gds, loc
     assert event.get_display_text().endswith("taken at gain 5")
 
 
+def test_a_burst_over_the_hub_is_taken_message_by_message(gds, lockstep):
+    """What another element sent between two ticks is delivered at the tick, one message after
+    the other, and flight software finishes each before the next comes, as it would on the
+    hardware. Delivered at once, a burst of Payload's events overflowed Cdh's event manager
+    (ten deep), which dropped a health ping with them: Health aborted Cdh five cycles later."""
+    for _ in range(12):
+        for _ in range(12):
+            lockstep["payload"].gpio_force("switchPin", False)  # an Injected event each, through the hub
+        lockstep.step(seconds=0.1)
+    lockstep.step(seconds=6.0)  # past the health's fatal count of a lost ping
+    assert not events_seen(gds, "HLTH_PING")
+    assert lockstep["cdh"].status()["lockstep"]
+
+
 def run_system(request, tmp_path, *options, seconds=60):
     system = request.config.getoption("--wsts-system")
     command = [sys.executable, "-m", "fprime_wsts", "run", system, "--stepped", "--auto-ports",

@@ -220,6 +220,16 @@ class Control : public BusObserver {
     //! Held around an action that comes from outside the simulation (a bridge client). In
     //! stepped time it waits for the tick being taken to finish, keeps the next one from
     //! starting, and lets go when what the action caused is finished. Nothing in real time.
+    //! Stepped time: let flight software finish what one delivered link message caused
+    //! before the next is delivered (Inbound::deliverDue). In lockstep what another element
+    //! sent between two ticks is delivered at once, by a thread that holds the turn; without
+    //! this, no task could run between the messages, and a burst would fill a task's queue
+    //! (Cdh's event manager, ten deep, dropping a health ping) where on the hardware the task
+    //! would have taken each message as it came. Gives up the turn meanwhile, if the caller
+    //! holds it, and takes it back; waits the step limit at most. Nothing in real time,
+    //! where the tasks run alongside.
+    void settleDelivery();
+
     //! The deployment is stopping: its tasks are being told to exit. What comes from outside
     //! after this (a ground relay's uplink, a bridge action) is applied without waiting for
     //! work no task may be left to finish. Called by the generated set-up before the tasks are
