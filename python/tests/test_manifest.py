@@ -30,6 +30,25 @@ def test_full_manifest():
     assert manifest.main.generate and manifest.extra_depends == ["Proj_Lib"]
 
 
+def test_a_packet_model_stands_at_a_logical_address():
+    def model(address, cls="Wsts::RmapTarget", params=None):
+        return parse_manifest({"deployment": "D", "models": [
+            {"name": "node", "class": cls, "endpoint": "spw", "kind": "packet", "address": address,
+             "params": params or {}}]}).models[0]
+
+    assert model("0xFE").address == 0xFE and model("0xFE").kind == "packet"
+    assert model("any").address == 0xFFFFFFFF
+    with pytest.raises(WstsError, match="0 to 31 are path addresses"):
+        model(5)
+    with pytest.raises(WstsError, match="32 to 255"):
+        model(0x100)
+    # The memory of the RMAP target: bytes, or a signal with its byte order
+    assert model(0x40, params={"mem.0x10": "0x12 0x34"}).params["mem.0x10"] == "0x12 0x34"
+    assert model(0x40, params={"mem.0x10": "sine(offset=1, amplitude=1, period=5) as u16be"})
+    with pytest.raises(WstsError, match="needs its byte order"):
+        model(0x40, params={"mem.0x10": "1000 as u16"})
+
+
 @pytest.mark.parametrize("control", ["none", False, {"enabled": False}])
 def test_control_can_be_disabled(control):
     assert not parse_manifest({"deployment": "D", "control": control}).control_enabled
@@ -40,6 +59,8 @@ def test_control_can_be_disabled(control):
     ({"deployment": "D", "modles": []}, "unknown key"),
     ({"deployment": "D", "substitute": [{"instance": "x"}]}, "needs 'with'"),
     ({"deployment": "D", "models": [{"name": "m", "class": "C", "endpoint": "e", "kind": "can"}]}, "kind must be"),
+    ({"deployment": "D", "models": [{"name": "m", "class": "C", "endpoint": "e", "kind": "spi", "address": "any"}]},
+     "for I2C and packet models only"),
     ({"deployment": "D", "models": [{"name": "m"}]}, "missing 'class'"),
     ({"deployment": "D", "main": {"generate": True}}, "main.start"),
     ({"deployment": "D", "tick_hz": "fast"}, "not a number"),
@@ -173,3 +194,43 @@ def test_run_gds_args():
     assert parse_manifest({"deployment": "D"}).run_gds_args == []
     with pytest.raises(WstsError, match="gds_args must be a list"):
         parse_manifest({"deployment": "D", "run": {"gds_args": "--framing-selection fprime"}})
+
+
+def test_ground_relay():
+    assert parse_manifest({"deployment": "D"}).ground_relay is None
+    assert parse_manifest({"deployment": "D", "ground_relay": {"endpoint": " radio "}}).ground_relay == "radio"
+    relay = parse_manifest({"deployment": "D", "ground_relay": {"endpoint": "radio", "backlog": 0}})
+    assert relay.ground_relay_backlog == 0
+    assert parse_manifest({"deployment": "D", "ground_relay": {"endpoint": "radio"}}).ground_relay_backlog is None
+    for bad in (-1, "4M", True):
+        with pytest.raises(WstsError, match="ground_relay.backlog must be a number of bytes"):
+            parse_manifest({"deployment": "D", "ground_relay": {"endpoint": "radio", "backlog": bad}})
+    with pytest.raises(WstsError, match="ground_relay.endpoint must name the byte stream endpoint"):
+        parse_manifest({"deployment": "D", "ground_relay": {}})
+    with pytest.raises(WstsError, match=r"ground_relay: unknown key\(s\): endpoints \(did you mean 'endpoint'\?\)"):
+        parse_manifest({"deployment": "D", "ground_relay": {"endpoints": "radio"}})
+    assert parse_manifest({"deployment": "D", "ground_relay": {"endpoint": "radio"}}).ground_relay_model is None
+    relay = parse_manifest({"deployment": "D", "ground_relay": {"endpoint": "radioGround", "model": " radio "}})
+    assert (relay.ground_relay, relay.ground_relay_model) == ("radioGround", "radio")
+    assert parse_manifest({"deployment": "D", "ground_relay": {"endpoint": "radio"}}).ground_relay_link == {}
+    link = parse_manifest({"deployment": "D", "ground_relay": {
+        "endpoint": "radio", "uplink_bps": 2400, "downlink_bps": 9600, "downlink_buffer": 4096,
+        "passes": [[0, 600], [5400.5, 6000]]}}).ground_relay_link
+    assert link == {"uplink_bps": "2400", "downlink_bps": "9600", "downlink_buffer": "4096",
+                    "passes": "0-600,5400.5-6000"}
+    periodic = parse_manifest({"deployment": "D", "ground_relay": {
+        "endpoint": "radio", "passes": {"period": 5400, "duration": 600, "offset": 300}}}).ground_relay_link
+    assert periodic == {"pass_period": "5400", "pass_duration": "600", "pass_offset": "300"}
+    for passes, message in (([[600, 0]], "ends before it starts"), ([[0]], r"each window is \[start, end\]"),
+                            ([], "must be a list"), ({"period": 10}, "needs period and duration"),
+                            ({"period": 10, "duration": 20}, "duration no longer"),
+                            ({"period": 10, "duration": 2, "every": 1}, r"unknown key\(s\): every"),
+                            ([[-1, 2]], "not negative")):
+        with pytest.raises(WstsError, match=message):
+            parse_manifest({"deployment": "D", "ground_relay": {"endpoint": "radio", "passes": passes}})
+    with pytest.raises(WstsError, match="ground_relay.uplink_bps must be a whole number of bits a second"):
+        parse_manifest({"deployment": "D", "ground_relay": {"endpoint": "radio", "uplink_bps": 1.5}})
+    with pytest.raises(WstsError, match="ground_relay.model must name a model"):
+        parse_manifest({"deployment": "D", "ground_relay": {"endpoint": "radioGround", "model": ""}})
+    with pytest.raises(WstsError, match=r"ground_relay: unknown key\(s\): \(not a mapping\)"):
+        parse_manifest({"deployment": "D", "ground_relay": "radio"})

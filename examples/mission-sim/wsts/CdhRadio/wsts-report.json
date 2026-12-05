@@ -1,0 +1,908 @@
+{
+  "simulators": {
+    "instances": [
+      {
+        "instance": "SensorSim.sensorSim",
+        "component": "SensorSim.SerialSensorSim",
+        "kind": "queued",
+        "base_id": 402653184,
+        "last_id": 402653186,
+        "from": "SensorSim.Simulator",
+        "defined_in": "SensorSim.fpp",
+        "pinged": null,
+        "dictionary_items": {
+          "commands": [
+            "SensorSim.sensorSim.SET_BIAS",
+            "SensorSim.sensorSim.TEMPERATURE",
+            "SensorSim.sensorSim.TEMPERATURE"
+          ],
+          "events": [
+            "SensorSim.sensorSim.QueryReceived",
+            "SensorSim.sensorSim.ReportDropped"
+          ],
+          "channels": [
+            "SensorSim.sensorSim.QueriesReceived",
+            "SensorSim.sensorSim.ReportsSent"
+          ],
+          "params": [
+            "SensorSim.sensorSim.TEMPERATURE"
+          ]
+        }
+      },
+      {
+        "instance": "SensorSim.txBuffers",
+        "component": "Svc.BufferManager",
+        "kind": "passive",
+        "base_id": 402657280,
+        "last_id": 402657284,
+        "from": "SensorSim.Simulator",
+        "defined_in": "SensorSim.fpp",
+        "pinged": null,
+        "dictionary_items": {
+          "commands": [],
+          "events": [
+            "SensorSim.txBuffers.NoBuffsAvailable",
+            "SensorSim.txBuffers.NullEmptyBuffer"
+          ],
+          "channels": [
+            "SensorSim.txBuffers.CurrBuffs",
+            "SensorSim.txBuffers.EmptyBuffs",
+            "SensorSim.txBuffers.HiBuffs",
+            "SensorSim.txBuffers.NoBuffs",
+            "SensorSim.txBuffers.TotalBuffs"
+          ],
+          "params": []
+        }
+      },
+      {
+        "instance": "SensorSim.sensorPort",
+        "component": "Wsts.BusByteStreamDevice",
+        "kind": "passive",
+        "base_id": 402661376,
+        "last_id": null,
+        "from": "SensorSim.Simulator",
+        "defined_in": "SensorSim.fpp",
+        "pinged": null,
+        "dictionary_items": {
+          "commands": [],
+          "events": [],
+          "channels": [],
+          "params": []
+        }
+      },
+      {
+        "instance": "SensorSim.prmDb",
+        "component": "Svc.PrmDb",
+        "kind": "active",
+        "base_id": 402665472,
+        "last_id": 402665484,
+        "from": "SensorSim.Simulator",
+        "defined_in": "SensorSim.fpp",
+        "pinged": false,
+        "dictionary_items": {
+          "commands": [
+            "SensorSim.prmDb.PRM_COMMIT_STAGED",
+            "SensorSim.prmDb.PRM_LOAD_FILE",
+            "SensorSim.prmDb.PRM_SAVE_FILE"
+          ],
+          "events": [
+            "SensorSim.prmDb.PrmDbCommitComplete",
+            "SensorSim.prmDb.PrmDbCopyAllComplete",
+            "SensorSim.prmDb.PrmDbFileLoadFailed",
+            "SensorSim.prmDb.PrmDbFileLoadInvalidAction",
+            "SensorSim.prmDb.PrmDbFull",
+            "SensorSim.prmDb.PrmFileBadCrc",
+            "SensorSim.prmDb.PrmFileLoadComplete",
+            "SensorSim.prmDb.PrmFileReadError",
+            "SensorSim.prmDb.PrmFileSaveComplete",
+            "SensorSim.prmDb.PrmFileWriteError",
+            "SensorSim.prmDb.PrmIdAdded",
+            "SensorSim.prmDb.PrmIdNotFound",
+            "SensorSim.prmDb.PrmIdUpdated"
+          ],
+          "channels": [],
+          "params": []
+        }
+      },
+      {
+        "instance": "SensorSim.simClock",
+        "component": "Wsts.SimCycle",
+        "kind": "passive",
+        "base_id": 402669568,
+        "last_id": null,
+        "from": "SensorSim.Simulator",
+        "defined_in": "SensorSim.fpp",
+        "pinged": null,
+        "dictionary_items": {
+          "commands": [],
+          "events": [],
+          "channels": [],
+          "params": []
+        }
+      },
+      {
+        "instance": "SensorSim.fastGroup",
+        "component": "Svc.PassiveRateGroup",
+        "kind": "passive",
+        "base_id": 402673664,
+        "last_id": 402673668,
+        "from": "SensorSim.Simulator",
+        "defined_in": "SensorSim.fpp",
+        "pinged": null,
+        "dictionary_items": {
+          "commands": [
+            "SensorSim.fastGroup.CLEAR_STATISTICS"
+          ],
+          "events": [],
+          "channels": [
+            "SensorSim.fastGroup.CycleCount",
+            "SensorSim.fastGroup.CycleTime",
+            "SensorSim.fastGroup.MaxCycleTime",
+            "SensorSim.fastGroup.PortCycleTime",
+            "SensorSim.fastGroup.PortCycleTimeHWM"
+          ],
+          "params": []
+        }
+      },
+      {
+        "instance": "SensorSim.gyroSim",
+        "component": "SensorSim.GyroSim",
+        "kind": "passive",
+        "base_id": 402677760,
+        "last_id": 402677762,
+        "from": "SensorSim.Simulator",
+        "defined_in": "SensorSim.fpp",
+        "pinged": null,
+        "dictionary_items": {
+          "commands": [],
+          "events": [
+            "SensorSim.gyroSim.ProfileLoaded"
+          ],
+          "channels": [
+            "SensorSim.gyroSim.ModelTime",
+            "SensorSim.gyroSim.Profile",
+            "SensorSim.gyroSim.Steps"
+          ],
+          "params": []
+        }
+      }
+    ],
+    "devices": [
+      {
+        "instance": "SensorSim.sensorPort",
+        "component": "Wsts.BusByteStreamDevice",
+        "endpoint": "uart",
+        "kind": "bytestream"
+      }
+    ],
+    "connections": [
+      {
+        "connection": "rateGroup1Hz.RateGroupMemberOut[6] -> SensorSim.Simulator.schedIn",
+        "port_type": "Svc.Sched",
+        "port_number_chosen": true
+      },
+      {
+        "connection": "rateGroup1Hz.RateGroupMemberOut[7] -> SensorSim.txBuffers.schedIn",
+        "port_type": "Svc.Sched",
+        "port_number_chosen": true
+      }
+    ],
+    "scheduling": [
+      {
+        "instance": "SensorSim.sensorSim",
+        "port": "schedIn",
+        "driven_by": "Cdh.rateGroup1Hz.RateGroupMemberOut[6]"
+      },
+      {
+        "instance": "SensorSim.txBuffers",
+        "port": "schedIn",
+        "driven_by": "Cdh.rateGroup1Hz.RateGroupMemberOut[7]"
+      }
+    ],
+    "clocks": [
+      {
+        "instance": "SensorSim.simClock",
+        "hz": 125.0,
+        "drives": [
+          "SensorSim.fastGroup.CycleIn"
+        ]
+      }
+    ],
+    "health": {
+      "flight_targets_listed": [
+        "Cdh.rateGroup10Hz",
+        "Cdh.rateGroup1Hz",
+        "CdhCore.cmdDisp",
+        "CdhCore.events",
+        "CdhCore.tlmSend"
+      ],
+      "not_pinged": [
+        "SensorSim.prmDb"
+      ]
+    },
+    "dictionary_items_added": {
+      "commands": [
+        "SensorSim.sensorSim.SET_BIAS",
+        "SensorSim.sensorSim.TEMPERATURE",
+        "SensorSim.sensorSim.TEMPERATURE",
+        "SensorSim.prmDb.PRM_COMMIT_STAGED",
+        "SensorSim.prmDb.PRM_LOAD_FILE",
+        "SensorSim.prmDb.PRM_SAVE_FILE",
+        "SensorSim.fastGroup.CLEAR_STATISTICS"
+      ],
+      "events": [
+        "SensorSim.sensorSim.QueryReceived",
+        "SensorSim.sensorSim.ReportDropped",
+        "SensorSim.txBuffers.NoBuffsAvailable",
+        "SensorSim.txBuffers.NullEmptyBuffer",
+        "SensorSim.prmDb.PrmDbCommitComplete",
+        "SensorSim.prmDb.PrmDbCopyAllComplete",
+        "SensorSim.prmDb.PrmDbFileLoadFailed",
+        "SensorSim.prmDb.PrmDbFileLoadInvalidAction",
+        "SensorSim.prmDb.PrmDbFull",
+        "SensorSim.prmDb.PrmFileBadCrc",
+        "SensorSim.prmDb.PrmFileLoadComplete",
+        "SensorSim.prmDb.PrmFileReadError",
+        "SensorSim.prmDb.PrmFileSaveComplete",
+        "SensorSim.prmDb.PrmFileWriteError",
+        "SensorSim.prmDb.PrmIdAdded",
+        "SensorSim.prmDb.PrmIdNotFound",
+        "SensorSim.prmDb.PrmIdUpdated",
+        "SensorSim.gyroSim.ProfileLoaded"
+      ],
+      "channels": [
+        "SensorSim.sensorSim.QueriesReceived",
+        "SensorSim.sensorSim.ReportsSent",
+        "SensorSim.txBuffers.CurrBuffs",
+        "SensorSim.txBuffers.EmptyBuffs",
+        "SensorSim.txBuffers.HiBuffs",
+        "SensorSim.txBuffers.NoBuffs",
+        "SensorSim.txBuffers.TotalBuffs",
+        "SensorSim.fastGroup.CycleCount",
+        "SensorSim.fastGroup.CycleTime",
+        "SensorSim.fastGroup.MaxCycleTime",
+        "SensorSim.fastGroup.PortCycleTime",
+        "SensorSim.fastGroup.PortCycleTimeHWM",
+        "SensorSim.gyroSim.ModelTime",
+        "SensorSim.gyroSim.Profile",
+        "SensorSim.gyroSim.Steps"
+      ],
+      "params": [
+        "SensorSim.sensorSim.TEMPERATURE"
+      ]
+    }
+  },
+  "generator": "fprime-wsts",
+  "topology": "Cdh.Cdh",
+  "flight_toolchain": "vxworks",
+  "sim_toolchain": "native (Linux)",
+  "time": {
+    "mode": "real-time",
+    "tick_source": "Cdh.vxTimer",
+    "time_source": {
+      "instance": "Cdh.chronoTime",
+      "flight_component": "Svc.ChronoTime",
+      "given_by": "SensorSim.SimTime"
+    },
+    "waits_on_host": [
+      {
+        "role": "framework",
+        "components": [
+          "Drv.TcpServer"
+        ],
+        "instances": [
+          "Cdh.hubDriver"
+        ],
+        "kinds": [
+          "waits_on_io"
+        ],
+        "effect": "not_repeatable",
+        "known": "a socket driver: its receive task waits in recv() between messages and sleeps on the wall clock (Os::Task::delay) while no client is connected"
+      }
+    ]
+  },
+  "substitutions": [
+    {
+      "instance": "Cdh.chronoTime",
+      "flight_component": "Svc.ChronoTime",
+      "surrogate": "SensorSim.SimTime",
+      "seam": "S1 topology",
+      "chosen_by": "manifest",
+      "endpoint": null,
+      "endpoint_kind": null,
+      "options": "",
+      "base_id": 268500992,
+      "dictionary_items_removed": {
+        "commands": [],
+        "events": [],
+        "channels": [],
+        "params": []
+      }
+    },
+    {
+      "instance": "Cdh.comDriver",
+      "flight_component": "Drv.TcpClient",
+      "surrogate": "Wsts.SimByteStream",
+      "seam": "S1 topology",
+      "chosen_by": "manifest",
+      "endpoint": "radio",
+      "endpoint_kind": "bytestream",
+      "options": "",
+      "base_id": 268566528,
+      "dictionary_items_removed": {
+        "commands": [],
+        "events": [],
+        "channels": [],
+        "params": []
+      }
+    },
+    {
+      "instance": "Cdh.vxTimer",
+      "flight_component": "VxWorksSvc.VxWatchDogTimer",
+      "surrogate": "Wsts.SimTick",
+      "seam": "S1 topology",
+      "chosen_by": "catalog",
+      "endpoint": "vxTimer",
+      "endpoint_kind": "other",
+      "options": "mode=thread tick_hz=60",
+      "base_id": 268574720,
+      "dictionary_items_removed": {
+        "commands": [],
+        "events": [],
+        "channels": [],
+        "params": []
+      }
+    },
+    {
+      "instance": "SensorLink.uart",
+      "flight_component": "VxWorksDrv.VxWorksUartDriver",
+      "surrogate": "Wsts.SimByteStream",
+      "seam": "S1 topology",
+      "chosen_by": "catalog",
+      "endpoint": "uart",
+      "endpoint_kind": "bytestream",
+      "options": "",
+      "base_id": 100667392,
+      "dictionary_items_removed": {
+        "commands": [],
+        "events": [
+          "BufferTooSmall",
+          "ConfigError",
+          "NoBuffers",
+          "OpenError",
+          "PortOpened",
+          "ReadError",
+          "WriteError"
+        ],
+        "channels": [
+          "BytesRecv",
+          "BytesSent"
+        ],
+        "params": []
+      }
+    }
+  ],
+  "kept_hardware_instances": [],
+  "ground_relay": {
+    "endpoint": "radioGround",
+    "model": "radio"
+  },
+  "models": [
+    {
+      "name": "radio",
+      "class": "Sim::Transceiver",
+      "endpoint": "radio",
+      "kind": "bytestream",
+      "address": 0
+    }
+  ],
+  "control": {
+    "enabled": true,
+    "setup_base_id": 402681856,
+    "control_base_id": 402685952
+  },
+  "sim_telemetry": {
+    "instance": "wstsTlm",
+    "base_id": 402688000,
+    "endpoints": [
+      "radio",
+      "uart"
+    ],
+    "links": [],
+    "timing": true,
+    "channels": 20
+  },
+  "bridge": "tcp:50102",
+  "dictionary": {
+    "identical_to_flight": false,
+    "flight_ids_unchanged": true,
+    "removed": {
+      "commands": [],
+      "events": [
+        "SensorLink.uart.BufferTooSmall",
+        "SensorLink.uart.ConfigError",
+        "SensorLink.uart.NoBuffers",
+        "SensorLink.uart.OpenError",
+        "SensorLink.uart.PortOpened",
+        "SensorLink.uart.ReadError",
+        "SensorLink.uart.WriteError"
+      ],
+      "channels": [
+        "SensorLink.uart.BytesRecv",
+        "SensorLink.uart.BytesSent"
+      ],
+      "params": []
+    },
+    "added": {
+      "commands": [
+        "Cdh.wstsControl.FAULT_CLEAR",
+        "Cdh.wstsControl.FAULT_SET",
+        "Cdh.wstsControl.GPIO_FORCE",
+        "Cdh.wstsControl.I2C_REG_SET",
+        "Cdh.wstsControl.INJECT_BYTES",
+        "Cdh.wstsControl.INJECT_PACKET",
+        "Cdh.wstsControl.INJECT_TEXT",
+        "Cdh.wstsControl.IRQ_RAISE",
+        "Cdh.wstsControl.MODEL_SET",
+        "Cdh.wstsControl.RECORD_START",
+        "Cdh.wstsControl.RECORD_STOP",
+        "Cdh.wstsControl.REG_SET",
+        "Cdh.wstsControl.SCENARIO_LOAD",
+        "Cdh.wstsControl.SCENARIO_START",
+        "Cdh.wstsControl.SCENARIO_STOP",
+        "Cdh.wstsControl.SIM_PAUSE",
+        "Cdh.wstsControl.SIM_RESUME",
+        "Cdh.wstsControl.SIM_SET_RATE",
+        "Cdh.wstsControl.SIM_SET_STEPPED",
+        "Cdh.wstsControl.SIM_STEP"
+      ],
+      "events": [
+        "Cdh.wstsControl.ActionFailed",
+        "Cdh.wstsControl.FaultArmed",
+        "Cdh.wstsControl.FaultExpired",
+        "Cdh.wstsControl.FaultTriggered",
+        "Cdh.wstsControl.FaultsCleared",
+        "Cdh.wstsControl.Injected",
+        "Cdh.wstsControl.RecordStarted",
+        "Cdh.wstsControl.RecordStopped",
+        "Cdh.wstsControl.ScenarioCompleted",
+        "Cdh.wstsControl.ScenarioError",
+        "Cdh.wstsControl.ScenarioLoaded",
+        "Cdh.wstsControl.ScenarioStarted",
+        "Cdh.wstsControl.ScenarioStopped",
+        "Cdh.wstsControl.SimLog",
+        "Cdh.wstsControl.SimPaused",
+        "Cdh.wstsControl.SimRateSet",
+        "Cdh.wstsControl.SimResumed",
+        "Cdh.wstsControl.UnansweredTraffic"
+      ],
+      "channels": [
+        "Cdh.wstsControl.ActiveFaults",
+        "Cdh.wstsControl.BusBytes",
+        "Cdh.wstsControl.BusErrors",
+        "Cdh.wstsControl.BusTransactions",
+        "Cdh.wstsControl.FaultHits",
+        "Cdh.wstsControl.Recording",
+        "Cdh.wstsControl.ScenarioRunState",
+        "Cdh.wstsControl.ScenarioStep",
+        "Cdh.wstsControl.ScenarioSteps",
+        "Cdh.wstsControl.SimRunState",
+        "Cdh.wstsControl.SimTicks",
+        "Cdh.wstsControl.SimTimeScale",
+        "Cdh.wstsTlm.radio_FromFlight",
+        "Cdh.wstsTlm.radio_ToFlight",
+        "Cdh.wstsTlm.radio_BytesOut",
+        "Cdh.wstsTlm.radio_BytesIn",
+        "Cdh.wstsTlm.radio_Errors",
+        "Cdh.wstsTlm.radio_Unanswered",
+        "Cdh.wstsTlm.uart_FromFlight",
+        "Cdh.wstsTlm.uart_ToFlight",
+        "Cdh.wstsTlm.uart_BytesOut",
+        "Cdh.wstsTlm.uart_BytesIn",
+        "Cdh.wstsTlm.uart_Errors",
+        "Cdh.wstsTlm.uart_Unanswered",
+        "Cdh.wstsTlm.radio_RateOut",
+        "Cdh.wstsTlm.radio_RateIn",
+        "Cdh.wstsTlm.uart_RateOut",
+        "Cdh.wstsTlm.uart_RateIn",
+        "Cdh.wstsTlm.SimSeconds",
+        "Cdh.wstsTlm.BusyTicks",
+        "Cdh.wstsTlm.LateTicks",
+        "Cdh.wstsTlm.Speed"
+      ]
+    },
+    "added_by_simulators": {
+      "commands": [
+        "SensorSim.sensorSim.SET_BIAS",
+        "SensorSim.sensorSim.TEMPERATURE",
+        "SensorSim.sensorSim.TEMPERATURE",
+        "SensorSim.prmDb.PRM_COMMIT_STAGED",
+        "SensorSim.prmDb.PRM_LOAD_FILE",
+        "SensorSim.prmDb.PRM_SAVE_FILE",
+        "SensorSim.fastGroup.CLEAR_STATISTICS"
+      ],
+      "events": [
+        "SensorSim.sensorSim.QueryReceived",
+        "SensorSim.sensorSim.ReportDropped",
+        "SensorSim.txBuffers.NoBuffsAvailable",
+        "SensorSim.txBuffers.NullEmptyBuffer",
+        "SensorSim.prmDb.PrmDbCommitComplete",
+        "SensorSim.prmDb.PrmDbCopyAllComplete",
+        "SensorSim.prmDb.PrmDbFileLoadFailed",
+        "SensorSim.prmDb.PrmDbFileLoadInvalidAction",
+        "SensorSim.prmDb.PrmDbFull",
+        "SensorSim.prmDb.PrmFileBadCrc",
+        "SensorSim.prmDb.PrmFileLoadComplete",
+        "SensorSim.prmDb.PrmFileReadError",
+        "SensorSim.prmDb.PrmFileSaveComplete",
+        "SensorSim.prmDb.PrmFileWriteError",
+        "SensorSim.prmDb.PrmIdAdded",
+        "SensorSim.prmDb.PrmIdNotFound",
+        "SensorSim.prmDb.PrmIdUpdated",
+        "SensorSim.gyroSim.ProfileLoaded"
+      ],
+      "channels": [
+        "SensorSim.sensorSim.QueriesReceived",
+        "SensorSim.sensorSim.ReportsSent",
+        "SensorSim.txBuffers.CurrBuffs",
+        "SensorSim.txBuffers.EmptyBuffs",
+        "SensorSim.txBuffers.HiBuffs",
+        "SensorSim.txBuffers.NoBuffs",
+        "SensorSim.txBuffers.TotalBuffs",
+        "SensorSim.fastGroup.CycleCount",
+        "SensorSim.fastGroup.CycleTime",
+        "SensorSim.fastGroup.MaxCycleTime",
+        "SensorSim.fastGroup.PortCycleTime",
+        "SensorSim.fastGroup.PortCycleTimeHWM",
+        "SensorSim.gyroSim.ModelTime",
+        "SensorSim.gyroSim.Profile",
+        "SensorSim.gyroSim.Steps"
+      ],
+      "params": [
+        "SensorSim.sensorSim.TEMPERATURE"
+      ]
+    }
+  },
+  "libraries": {
+    "kept": [
+      "../../../../lib/fprime-vxworks",
+      "../../../mission/lib/sensor-lib"
+    ],
+    "dropped": [],
+    "kept_for_configuration": [
+      {
+        "library": "../../../../lib/fprime-vxworks",
+        "supplies": "VxWorksCfg.hpp",
+        "file": "../../../../lib/fprime-vxworks/VxWorks/library/config/VxWorksCfg.hpp",
+        "overridden_by": "config/project"
+      }
+    ]
+  },
+  "project_modules": [
+    "Cdh/Heartbeat",
+    "config/project"
+  ],
+  "reused_sources": {
+    "topology": [
+      "../../../mission/Cdh/Top/CdhTopology.cpp"
+    ],
+    "main": [
+      "../../../mission/Cdh/Entry.cpp",
+      "WstsMain.cpp (generated)"
+    ]
+  },
+  "fidelity_notes": [
+    "The ground link ends at the model 'radio' (Sim::Transceiver): a ground relay carries what it sends on endpoint 'radioGround' to the GDS over TCP, and what the GDS sends back to it. Flight software up to the model's endpoint 'radio' runs as in flight; what the model does (a DMA engine, the radio) is only as faithful as the model. The link's data rates and station passes are those of ground_relay (none by default), and its errors those of faults on the endpoint.",
+    "Cdh.chronoTime is replaced by SensorSim.SimTime, which has no bus endpoint: it talks to the flight components over their ports directly. Fault injection, recording, replay and the bridge do not reach that link.",
+    "Simulator components (see 'Simulator components') are part of the simulated deployment only: their commands, events, telemetry and parameters are in its dictionary and not in the flight one, and they use command dispatcher, telemetry and rate group capacity that flight does not.",
+    "Operating system: flight OSAL implementations are replaced by the Linux/POSIX ones. Task priorities are advisory and scheduling is not real-time, so timing and preemption order differ from the target.",
+    "Word size and byte order are those of the host; code that depends on the target's differs here.",
+    "Surrogates replace drivers at their port interface: driver internals (register access, interrupt handling, device files) are not exercised.",
+    "Time follows the host wall clock, scaled by the simulation rate, and runs are repeatable to tick granularity, not cycle-exact; in stepped time (time.mode, --stepped) a tick is taken when flight software has finished the last one and time is simulated. See 'Time' for what may keep stepped time from working here."
+  ],
+  "warnings": [],
+  "nested_modules": [
+    {
+      "module": "config/project/dep_config",
+      "added_by": "config/project",
+      "in": "config/project/CMakeLists.txt"
+    }
+  ],
+  "driver_headers": {
+    "directory": "wsts-include",
+    "components": [
+      {
+        "component": "Svc.ChronoTime",
+        "surrogate": "SensorSim.SimTime",
+        "headers": [
+          "Svc/ChronoTime/ChronoTime.hpp",
+          "Svc/ChronoTime/ChronoTimeComponentAc.hpp"
+        ]
+      },
+      {
+        "component": "Drv.TcpClient",
+        "surrogate": "Wsts.SimByteStream",
+        "headers": [
+          "Drv/TcpClient/TcpClient.hpp",
+          "Drv/TcpClient/TcpClientComponentImpl.hpp",
+          "Drv/TcpClient/TcpClientComponentAc.hpp"
+        ]
+      },
+      {
+        "component": "VxWorksSvc.VxWatchDogTimer",
+        "surrogate": "Wsts.SimTick",
+        "headers": [
+          "VxWorks/Svc/VxWatchDogTimer/VxWatchDogTimer.hpp",
+          "VxWorks/Svc/VxWatchDogTimer/VxWatchDogTimerComponentAc.hpp"
+        ]
+      },
+      {
+        "component": "VxWorksDrv.VxWorksUartDriver",
+        "surrogate": "Wsts.SimByteStream",
+        "headers": [
+          "VxWorks/Drv/VxWorksUartDriver/VxWorksUartDriver.hpp",
+          "VxWorks/Drv/VxWorksUartDriver/VxWorksUartDriverComponentAc.hpp"
+        ]
+      }
+    ]
+  },
+  "flight_cmake": {
+    "file": "../../../mission/CMakeLists.txt",
+    "carried_over": [
+      {
+        "line": 13,
+        "statement": "set(SENSOR_LIB_BOARD cdh-rev-b)",
+        "as": "cache entry SENSOR_LIB_BOARD=cdh-rev-b"
+      },
+      {
+        "line": 16,
+        "statement": "add_compile_definitions(MISSION_VEHICLE_ID=2)",
+        "as": "compile definition MISSION_VEHICLE_ID=2"
+      }
+    ],
+    "not_carried_over": []
+  },
+  "testing_variants": [
+    {
+      "module": "lib/sensor-lib/SensorLib/Units",
+      "selected": false,
+      "instances": [],
+      "with_build_testing": [
+        "register_fprime_module( SOURCES \"stubs/convert_stub.cpp\" )"
+      ],
+      "without": [
+        "register_fprime_module( SOURCES \"convert.cpp\" )",
+        "target_include_directories(${FPRIME_CURRENT_MODULE} PUBLIC \"include\")"
+      ],
+      "registers_unit_tests": false,
+      "variant_with_build_testing_lacks": {
+        "include_directories": [
+          "target_include_directories(${FPRIME_CURRENT_MODULE} PUBLIC \"include\")"
+        ],
+        "functions": [
+          "reading16"
+        ]
+      }
+    }
+  ],
+  "cxx_flags": {
+    "all modules": [
+      "-include cstring"
+    ]
+  },
+  "host_requirements": {
+    "flight_project": "../../../mission",
+    "flight_toolchain": "vxworks",
+    "flight_compiler": {
+      "toolchain_file": "../../../../lib/fprime-vxworks/cmake/toolchain/vxworks.cmake"
+    },
+    "modules": [
+      {
+        "module": "Cdh/Heartbeat",
+        "instances": [
+          "Cdh.heartbeat (Cdh.Heartbeat)"
+        ]
+      },
+      {
+        "module": "config/project",
+        "instances": []
+      },
+      {
+        "module": "config/project/dep_config",
+        "instances": []
+      },
+      {
+        "module": "../../lib/fprime-vxworks/VxWorks/library/config",
+        "instances": []
+      },
+      {
+        "module": "lib/sensor-lib/SensorLib",
+        "instances": []
+      },
+      {
+        "module": "lib/sensor-lib/SensorLib/RegisterInterface",
+        "instances": []
+      },
+      {
+        "module": "lib/sensor-lib/SensorLib/SerialSensor",
+        "instances": [
+          "SensorLink.sensor (SensorLib.SerialSensor)"
+        ]
+      },
+      {
+        "module": "lib/sensor-lib/SensorLib/SensorLink",
+        "instances": []
+      },
+      {
+        "module": "lib/sensor-lib/SensorLib/SensorLink/SensorLinkConfig",
+        "instances": []
+      },
+      {
+        "module": "lib/sensor-lib/SensorLib/Units",
+        "instances": [],
+        "has_stub_variant": true
+      },
+      {
+        "module": "../mission-sim/lib/sim-common/SimCommon/Types",
+        "instances": []
+      },
+      {
+        "module": "../mission-sim/Models",
+        "instances": []
+      },
+      {
+        "module": "../mission-sim/SensorSim/SerialSensorSim",
+        "instances": []
+      },
+      {
+        "module": "../mission-sim/SensorSim/GyroSim",
+        "instances": []
+      },
+      {
+        "module": "../mission-sim/SensorSim/SimTime",
+        "instances": []
+      },
+      {
+        "module": "../mission-sim/SensorSim/Top",
+        "instances": []
+      },
+      {
+        "module": "../mission-sim/config",
+        "instances": []
+      }
+    ],
+    "system_headers": {
+      "fcntl.h": [
+        {
+          "module": "lib/sensor-lib/SensorLib/RegisterInterface",
+          "file": "../../../mission/lib/sensor-lib/SensorLib/RegisterInterface/RegisterInterface.cpp",
+          "line": 3
+        }
+      ],
+      "sys/mman.h": [
+        {
+          "module": "lib/sensor-lib/SensorLib/RegisterInterface",
+          "file": "../../../mission/lib/sensor-lib/SensorLib/RegisterInterface/RegisterInterface.cpp",
+          "line": 4
+        }
+      ],
+      "unistd.h": [
+        {
+          "module": "lib/sensor-lib/SensorLib/RegisterInterface",
+          "file": "../../../mission/lib/sensor-lib/SensorLib/RegisterInterface/RegisterInterface.cpp",
+          "line": 5
+        }
+      ]
+    },
+    "libraries": {},
+    "packages": {},
+    "sdk_paths": [],
+    "search": {
+      "include_directories": [],
+      "link_directories": [],
+      "cxx_flags": [
+        "-include cstring"
+      ]
+    },
+    "cache": {
+      "MISSION_SIM_MODULES": [
+        "Models",
+        "SensorSim/SerialSensorSim",
+        "SensorSim/GyroSim",
+        "SensorSim/SimTime",
+        "SensorSim/Top"
+      ]
+    },
+    "sanitizers": [],
+    "ignore": []
+  },
+  "shims": [
+    "vxworks"
+  ],
+  "files": {
+    "sandbox": "./wsts-files"
+  },
+  "dropped_cmake_options": [
+    "VX_TARGET_TYPE=DKM",
+    "FPRIME_PLATFORM=VxWorks"
+  ],
+  "simulation_project": "../..",
+  "replaced_modules": [
+    {
+      "module": "SensorLib_SensorLink",
+      "original": "../../../mission/lib/sensor-lib/SensorLib/SensorLink",
+      "copy": "SensorLib/SensorLink",
+      "files": [
+        "SensorLink.fpp"
+      ]
+    }
+  ],
+  "capacity": {
+    "command_ports": {
+      "used": 11,
+      "size": 30,
+      "constant": "CmdDispatcherComponentCommandPorts"
+    },
+    "command_table": {
+      "used": 46,
+      "size": 80,
+      "source": "../../config/CommandDispatcherImplCfg.hpp"
+    },
+    "parameter_table": {
+      "used": 1,
+      "size": 25,
+      "source": "../../../../lib/fprime/default/config/PrmDbImplCfg.hpp"
+    }
+  },
+  "config_overrides": [
+    {
+      "file": "CdhCoreConfig.fpp",
+      "uses": "../../../mission/config/project/CdhCoreConfig.fpp",
+      "replaces": [
+        "../../../../lib/fprime/Svc/Subtopologies/CdhCore/CdhCoreConfig/CdhCoreConfig.fpp"
+      ]
+    },
+    {
+      "file": "SensorLinkConfig.fpp",
+      "uses": "../../../mission/config/project/SensorLinkConfig.fpp",
+      "replaces": [
+        "../../../mission/lib/sensor-lib/SensorLib/SensorLink/SensorLinkConfig/SensorLinkConfig.fpp"
+      ]
+    }
+  ],
+  "simulation_config_overrides": [
+    {
+      "file": "AcConstants.fpp",
+      "uses": "../../config/AcConstants.fpp",
+      "replaces": [
+        "../../../mission/config/project/AcConstants.fpp",
+        "../../../../lib/fprime/default/config/AcConstants.fpp"
+      ]
+    },
+    {
+      "file": "CommandDispatcherImplCfg.hpp",
+      "uses": "../../config/CommandDispatcherImplCfg.hpp",
+      "replaces": [
+        "../../../mission/config/project/CommandDispatcherImplCfg.hpp",
+        "../../../../lib/fprime/default/config/CommandDispatcherImplCfg.hpp"
+      ]
+    }
+  ],
+  "simulation_libraries": [
+    "../../lib/sim-common"
+  ],
+  "cmake_includes": {
+    "before_libraries": [],
+    "after_modules": [
+      "../../sim.cmake"
+    ]
+  },
+  "run": {
+    "env": {
+      "SENSOR_SIM_PROFILE": "../../profiles/calm.txt"
+    },
+    "env_paths": [
+      "SENSOR_SIM_PROFILE"
+    ]
+  }
+}

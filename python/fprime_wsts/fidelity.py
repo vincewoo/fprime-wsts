@@ -49,6 +49,7 @@ NO_MODEL = {
     "bytestream": "its sends accepted and nothing ever arriving",
     "gpio": "the level it wrote; inputs stay low unless forced (gpio_force)",
     "register": "all ones on every read (counted in BusErrors)",
+    "packet": "its packets sent and no reply ever arriving (counted as unanswered)",
 }
 
 SEVERITY = ("high", "medium", "low")

@@ -9,7 +9,9 @@
 | `fprime-wsts generate <wsts.yaml> [--project DIR] [--output DIR] [--check] [--json]` | Create or refresh a simulated deployment. `--project` defaults to the manifest's `project`, else the nearest `settings.ini` above the manifest. `--check` writes nothing and exits 1 if the output is out of date |
 | `fprime-wsts generate <wsts-system.yaml> [--output DIR] [--check] [--json]` | The same for every element of a [system](systems.md), plus `wsts-system.json` |
 | `fprime-wsts build [DIR or manifest] [-j N] [--element NAME]... [--fresh] [-D NAME=VALUE]... [--keep-going] [--project DIR] [--json]` | Configure and build a generated deployment, or every element of a generated system; given a manifest, `generate` first. The configure step (`fprime-util generate`, with the report's `configure_options` and the `-D` options) runs when there is no build directory, when one was left unfinished, with `--fresh`, and when what a build directory caches has changed since this command configured it (the overlay's cache entries, its `settings.ini`, the options; recorded in `wsts-build.json` in the build directory). A build directory configured by hand is used as it is. Output goes to `DIR/wsts-logs/build.log` (`wsts-logs/<element>/build.log` for a system). Exit status 1 when a build fails; it stops at the first element that fails unless `--keep-going` |
-| `fprime-wsts run [DIR] [--gds] [--gds-gui] [--gds-port P] [--gds-gui-port P] [--gds-gui-addr A] [--scenario F] [--scenario-mode stimulus\|responses] [--record F] [--duration S] [--bridge ADDR] [--auto-ports] [--stepped \| --realtime] [--files-dir DIR] [--env NAME=VALUE]... [--json]` | Run a built simulated deployment, optionally with the GDS. `--stepped` runs in [stepped time](stepped-time.md) (experimental): ticks are taken as fast as flight software finishes them, and `--duration` counts simulated seconds. A system runs in [lockstep](stepped-time.md#phase-4-what-is-built): its elements are stepped together on one time base, and a plain `--scenario F` is a [system scenario](#system-scenarios). `--realtime` overrides a manifest that says `time: {mode: stepped}`. `--auto-ports` takes free ports for the bridge, the GDS link and the GDS GUI in place of the fixed ones, and gives the GDS sockets of its own, so several runs fit on one machine. `--gds` is headless; `--gds-gui` starts the browser GUI (implies `--gds`) and prints its URL. Logs go to `DIR/wsts-logs`. `--env` sets an environment variable of the deployment, over the manifest's `run.env` |
+| `fprime-wsts run [DIR] [--gds] [--gds-gui] [--gds-port P] [--gds-gui-port P] [--gds-gui-addr A] [--scenario F] [--scenario-mode stimulus\|responses] [--record F] [--duration S] [--bridge ADDR] [--auto-ports] [--stepped \| --realtime] [--files-dir DIR] [--env NAME=VALUE]... [--journal] [--from SNAPSHOT] [--json]` | Run a built simulated deployment, optionally with the GDS. `--stepped` runs in [stepped time](stepped-time.md) (experimental): ticks are taken as fast as flight software finishes them, and `--duration` counts simulated seconds. A system runs in [lockstep](stepped-time.md#phase-4-what-is-built): its elements are stepped together on one time base, and a plain `--scenario F` is a [system scenario](#system-scenarios). `--realtime` overrides a manifest that says `time: {mode: stepped}`. `--auto-ports` takes free ports for the bridge, the GDS link and the GDS GUI in place of the fixed ones, and gives the GDS sockets of its own, so several runs fit on one machine. `--gds` is headless; `--gds-gui` starts the browser GUI (implies `--gds`) and prints its URL. Logs go to `DIR/wsts-logs`. `--env` sets an environment variable of the deployment, over the manifest's `run.env`. `--journal` keeps a journal of the run's inputs in its log directory, so that it can be snapshotted; it needs stepped time (lockstep, for a system). `--from SNAPSHOT` starts from a [snapshot](user-guide/snapshots.md): the same build replays the snapshot's journal, is checked record by record, and holds paused at the snapshot's tick (`--duration` then counts from there); the directory defaults to the snapshot's, and `--scenario`, `--record` and `--realtime` do not go with it |
+| `fprime-wsts snapshot DIR PATH [--resume \| --stay-paused] [--timeout S] [--json]` | [Snapshot](user-guide/snapshots.md) the run of a generated directory (or of its log directory) that keeps a journal: paused between two ticks, quiescent, its journal so far saved in the new directory PATH. A system is snapshotted as a whole, at one instant. The run goes on if it was running, unless `--stay-paused` |
+| `fprime-wsts snapshots [DIR] [--json]` | The snapshots under a directory (oldest first), or what one holds: what it is of, the tick (each element's), simulated seconds, when it was taken |
 | `fprime-wsts run [SYSTEM DIR] [--gds] [--gds-gui] [--auto-ports] [--duration S] [--scenario ELEMENT=F]... [--scenario-mode M] [--record [ELEMENT=]F]... [--record-merged F] [--scenario-merged F] [--env [ELEMENT.]NAME=VALUE]... [--json]` | Run every element of a generated system, with their links, and optionally one GDS on the ground element with the merged dictionary. `--scenario payload=F` plays a scenario on one element; `--record payload=F` records one element, and a plain `--record F` every element, each to `<stem>.<element>.<suffix>`. `--record-merged F` records every element to one file, one line per recording line, each with `"element": <name>`: the lines are per element in the system's element order, each element's in the order it recorded them, not re-sorted (ticks are relative to each element's own recording start). Each element records to a temp file under the log directory while the run is up; they are merged when it stops, and removed once the merge succeeds (a failed merge names the element and leaves them). `--scenario-merged F` is its inverse: the file is split by `element` and each element plays its own part from start-up, in `--scenario-mode` (`stimulus` or `responses`). `--record-merged` cannot be given with `--record`, nor `--scenario-merged` with `--scenario`; both are errors on a single deployment, which has `--record`/`--scenario` for its one file. `--env NAME=VALUE` goes to every element, `--env payload.NAME=VALUE` to one |
 | `fprime-wsts status [DIR] [--element NAME] [--bus] [--json]` | The state of the simulation running from a generated directory, read through its bridge: tick, run state, rate, links, bus counters, faults, scenario, endpoints. For a system, every element or the one named. `--bus` adds the traffic of each endpoint (the `bus_stats` query, below): a line each, and the addresses nothing answered; in `--json`, under `bus_traffic`. Exit status 2 when nothing answers |
 | `fprime-wsts mcp [--cwd DIR]` | Serve the Model Context Protocol on stdio, for an agent: tools that build and start simulations (on free ports), act on them through their bridges, send flight commands and read events and telemetry through their GDS, and read their logs. The client starts it and it ends with the client, stopping the runs it started. Needs the `mcp` package (`pip install -e './python[mcp]'`, Python 3.10 or later). [Configuring with an Agent](user-guide/agents.md#the-mcp-server) lists the tools |
@@ -17,7 +19,7 @@
 | `fprime-wsts check-host <DIR or manifest> [--project DIR] [--json]` | List what the host must provide for the simulated build (system headers, libraries, packages, SDK files, sanitizer runtime) and whether it does, with the host and flight compilers. Compiles nothing of the project. Exit status 1 when something is missing; a check that cannot be made is a warning. Given a generated directory it also writes `wsts-host.md` and `wsts-host.json` there |
 | `fprime-wsts report [DIR] [--json]` | Print a generated deployment's fidelity report, and the host check of this machine if `generate` or `check-host` left one |
 | `fprime-wsts scaffold <Component> --output DIR [--project DIR] [--name NAME]` | Start a mirror surrogate for a flight component |
-| `fprime-wsts new-model <Name> --kind i2c\|spi\|bytestream\|gpio\|register [--endpoint E] [--address A\|any] [--python] [--project DIR] [--manifest FILE] [--namespace NS] [--json]` | Start a [device model](user-guide/device-models.md#start-one-with-new-model) that builds and answers from the first run, with TODOs where the device's behaviour goes. C++: `Models/<Name>.hpp` and `.cpp` in the simulation project (default: the current directory), added to `Models/CMakeLists.txt` (made, or added to when `new-model` made it), and `library.cmake` when there is none. `--python`: `pymodels/<name>.py`, which defines `serve(sim)`. The model is named in the manifest (`--manifest`, else the project's one deployment manifest) under `models` with `cmake.depends: [Models]`, or under `run.models`, edited as text so its comments stay; what cannot be placed is printed to add by hand. Its name there is the class name with a lowercase first letter. An I2C model is at `address: any` unless `--address` says. Never overwrites a file |
+| `fprime-wsts new-model <Name> --kind i2c\|spi\|bytestream\|gpio\|register\|packet [--endpoint E] [--address A\|any] [--python] [--project DIR] [--manifest FILE] [--namespace NS] [--json]` | Start a [device model](user-guide/device-models.md#start-one-with-new-model) that builds and answers from the first run, with TODOs where the device's behaviour goes. C++: `Models/<Name>.hpp` and `.cpp` in the simulation project (default: the current directory), added to `Models/CMakeLists.txt` (made, or added to when `new-model` made it), and `library.cmake` when there is none. `--python`: `pymodels/<name>.py`, which defines `serve(sim)`. The model is named in the manifest (`--manifest`, else the project's one deployment manifest) under `models` with `cmake.depends: [Models]`, or under `run.models`, edited as text so its comments stay; what cannot be placed is printed to add by hand. Its name there is the class name with a lowercase first letter. An I2C or packet model is at `address: any` unless `--address` says (for a packet model a SpaceWire logical address, 0x20 to 0xff). Never overwrites a file |
 
 Errors the user can fix are printed as `fprime-wsts: error: …` with exit code 2.
 
@@ -42,8 +44,10 @@ directory holds the addresses it uses (`bridge` or `elements: {<name>: <bridge>}
 `WstsSystem(<directory>)` and `fprime_wsts.bridge.bridge_address(<directory>)` read it, so
 they find a run started with `--auto-ports`. It is removed when the run stops. A run in
 stepped time adds `stepped`, `sim_seconds` (simulated time reached), `speed` (simulated
-over wall time) and, when a tick did not finish, `stuck` (the queues that held work; the
-exit status is then 1). When the
+over wall time), `tick_times` (how long the ticks took in host time: below, `tick_times`
+under the bridge's queries; in a system, in each element's `final_status`) and, when a tick
+did not finish, `stuck` (the queues that held work; the exit status is then 1). The text
+summary names the slowest ticks, and how many took longer than the tick period. When the
 deployment exits on its own and its log ends with an F´ assert, the summary has
 `assert: {file, line, instances}` (and `id` when the log printed a file ID, `0x…:line`,
 which is resolved with `hashes.txt` of the build cache). `instances` are the instances of
@@ -100,14 +104,24 @@ substitute:                      # explicit choices; override the catalog
   - component: Proj.FpgaDriver   # ... or every instance of a component
     with: Proj.SimFpga
 
+ground_relay:                    # a ground link that is not a socket (a radio behind a UART): carried to the GDS over TCP
+  endpoint: radio                # the byte stream endpoint of the ground link's surrogate (see "Ground relay")
+  # model: radio                 # or: a model of `models` is the flight side of an endpoint of the relay's own
+  backlog: 4194304               # bytes of downlink held while no GDS is connected (default 4 MiB; 0 drops them)
+  uplink_bps: 2400               # the link, in simulated time (see "Ground relay"): bits a second each way, 0 = no limit
+  downlink_bps: 64000
+  downlink_buffer: 65536         # bytes of downlink a paced link queues before it drops a send (default 64 KiB)
+  passes: [[0, 600], [5400, 6000]]   # seconds when the station is in view; or {period: 5400, duration: 600, offset: 0}
+
 telemetry: {bus: true, timing: true, links: true, models: true}   # what the generator adds (see "Simulation telemetry")
 models:                          # in-process C++ device models
   - name: imu                    # used by model_set / MODEL_SET
     class: Wsts::RegisterMapI2c
     header: Wsts/Core/Models.hpp  # default
     endpoint: i2cBus
-    kind: i2c                    # bytestream | i2c | spi | gpio | register | none
-    address: 0x68                # i2c only; `any`: every address no other device on the endpoint has
+    kind: i2c                    # bytestream | i2c | spi | gpio | register | packet | none
+    address: 0x68                # i2c: the device address; packet: the SpaceWire logical address
+                                 # (32-255); `any`: every address no other device on the endpoint has
     params: {"0x75": "0x68"}     # each becomes model.set(key, value) at start-up
     telemetry: true              # default: a channel per register of a stock register model (below)
   - name: fpga                   # a block of memory-mapped registers (see "Register blocks")
@@ -148,6 +162,7 @@ time:
                                  # (experimental; `fprime-wsts run --stepped` / `--realtime` choose per run)
   epoch: 2030-01-01T00:00:00Z    # where simulated time starts in stepped time: a date and time (UTC unless it
                                  # says otherwise) or seconds since 1970. Default 2000-01-01T00:00:00Z
+  journal: false                 # true: runs keep a journal (run --journal), to be snapshotted; needs mode: stepped
 
 catalogs: [wsts-catalog.yaml]    # project surrogate catalogs, searched before the built-in one
 sources:
@@ -194,8 +209,8 @@ host:
   ignore: [vendor/gen.h, -lcodec]    # names the host check does not report (header, -l<library>, package, SDK entry)
 shims: [vxworks]                     # operating system APIs the toolkit implements for project code (see "Shims")
 files:
-  sandbox: ./wsts-files              # where the files of flight software land on the host (see "Files");
-                                     # default: the files directory of the run
+  sandbox: ./wsts-files              # where the files of flight software land on the host (see "Files"),
+                                     # relative to the generated directory; default: the files directory of the run
 ```
 
 ### Instance names
@@ -590,14 +605,174 @@ Relative names resolve against the working directory of flight software, which s
 the root of the sandbox: what `Os::FileSystem::getWorkingDirectory` reports, and what
 `changeWorkingDirectory` changes.
 
-`files.sandbox` is where the sandbox is. `./` and `../` are relative to the manifest's
-directory; anything else absolute is used as it is. The default is the files directory of
+`files.sandbox` is where the sandbox is. A relative path is relative to the **generated
+directory** of the deployment (the one that holds `wsts-report.json`; for an element of a
+system, the element's own directory, such as `wsts/Mission/cdh/`), not to the manifest:
+`./wsts-files` in the example's `cdh.yaml` is `wsts/Mission/cdh/wsts-files/`. An absolute
+path is used as it is, and `~` is the user's home. The default is the files directory of
 the run (`WSTS_DIR`, the log directory unless `run --files-dir` says otherwise), so that
 the files of flight software land where they always did. A sandbox of its own —
-`./wsts-files`, say — survives the clearing of the log directory between runs. A sandbox
-inside the generated directory also survives generating it again, and `generate --check`
-does not count what flight software saved there as a change. Report: `files`, and a line
-under "Simulation build and run inputs".
+`./wsts-files`, say — survives the clearing of the log directory between runs.
+
+A sandbox inside the generated directory survives regeneration too: `generate` keeps the
+directory at its top (`wsts-files`) and `generate --check` does not compare what is in it.
+It cannot be the generated directory itself, nor under a name that `generate` writes there
+(the deployment's directory, `WstsAdapted`, `wsts-include`, …) or that `run` clears
+(`wsts-logs`). Report: `files`, as written in the manifest, and a line under "Simulation
+build and run inputs".
+
+### Dynamics
+
+`dynamics` lists **plants**: dynamics simulators stepped on the simulation's own time
+([dynamics.md](dynamics.md), user guide: [Dynamics Simulators](user-guide/dynamics.md)). In
+stepped time the run is conducted in lockstep (a single deployment as a system of one), and
+before every instant the conductor reads each plant's inputs from the simulation, steps the
+plant to the instant's time, and writes the outputs that changed, as bridge actions.
+
+```yaml
+dynamics:
+  - name: thermal                  # its trace: wsts-logs/dynamics-thermal.jsonl
+    python: plants/thermal.py      # or fmu: plants/Thermal.fmu; relative to the manifest
+    params: {C: 5.0, P: 10.0}      # create(params), or the FMU's parameters by name
+    step: 0.05                     # seconds per exchange; default: before every instant
+    inputs:                        # read after an instant
+      heater: {gpio: heaterPin}
+    outputs:                       # written before the next instant, when they change
+      T:
+        - {model: tempSensor, key: text, format: "$TEMP,{:.1f}\n"}
+        - {model: fpga, key: reg.0x0C, scale: 10, round: true}
+        - {gpio: switchPin, above: 45, hysteresis: 5}
+```
+
+| Mapping | As an input | As an output |
+|---|---|---|
+| `gpio: <endpoint>` | The level flight software last wrote (`gpio_get`): 1.0 or 0.0 | `gpio_force`: a level, so a threshold or a truth value; an edge reaches flight software as an interrupt |
+| `model: <name>`, `key` | `model_get`: a number where the text is one, else the text | `model_set` of the value as text |
+| `register: <endpoint>`, `offset` | `reg_get`: the register, without a flight read | `reg_set`, a whole number |
+| `i2c: <endpoint>`, `addr`, `reg` | | `i2c_reg_set`, a byte |
+| `bytes: <endpoint>`, `format` | | `inject_bytes` of the formatted text, when it changes |
+
+Transforms, in this order: `scale` and `add` (value × scale + add); for an output then a
+threshold, `above` or `below` (true while the value is past it), with `hysteresis` (how far
+back it must go to change again); `round` (to the nearest whole number; implied for
+registers); `format` (a Python format string of the value). A plant's output that is text
+already is written as it is. One output may go to several places (a list). In a system
+manifest each mapping names its `element` (it may be left out when there is one).
+
+A **Python plant** is a file that defines `create(params)`, which returns an object with
+`step(t, dt, inputs) -> outputs` (`t`: simulated seconds since start-up at the start of the
+step; `dt`: its length; inputs and outputs: dicts by name) and optionally `start(t0)` and
+`stop()`. An **FMU** is an FMI 2.0 or 3.0 co-simulation FMU for this machine, loaded with
+`ctypes`; its inputs and outputs are the variables of those names (`causality` input and
+output), and `params` are set before initialisation. A plant with `step` exchanges at its
+start plus whole steps, holding its inputs over each; one without, before every instant.
+
+A **socket** plant runs in a process of its own (`fprime_wsts.plant_socket`): `socket:` is its
+address (`tcp:<host>:<port>`, `tcp:<port>`, `unix:<path>`), or a mapping with `address` and
+`command`, the server's command line, which is started with the plant in the manifest's
+directory (`python` is the conductor's Python; `{address}` and `{port}` are replaced; port 0 is
+a free one) and logs to `wsts-logs/dynamics-<name>.log`. The protocol is line-delimited JSON:
+
+| Request | Answer |
+|---|---|
+| `{"op": "start", "plant", "t0", "params", "inputs": [names], "outputs": [names]}` | `{"ok": true}` |
+| `{"op": "step", "t", "dt", "inputs": {name: value}}` | `{"ok": true, "outputs": {name: value}}` |
+| `{"op": "stop"}` | `{"ok": true}`; the server may then close |
+
+A failure is `{"ok": false, "error": "..."}`, which stops the conductor with the error. Numbers
+are JSON numbers; a double written in its shortest form reads back as the same double.
+`python -m fprime_wsts.plant_socket <plant.py> --address <address>` serves a Python plant.
+
+A **fortytwo** plant is NASA's 42 (`fprime_wsts.fortytwo`): `fortytwo:` is a case directory of
+42, or a mapping with `case` and `executable` (default: `$FORTYTWO`, else `42` on the `PATH`;
+a path that starts with `./` or `../` is relative to the manifest). The case must run in FAST
+time without graphics and have one `TXRX` socket, a server that blocks, and the others `OFF`
+(`python -m fprime_wsts.fortytwo <case> <new case> --prefix SC[0].qn --step 0.05` makes one so).
+42 runs in its own directory on a copy of the case in the log directory, with a free port.
+Inputs and outputs are 42's variables as it writes them, with an index for a component of a
+vector (`SC[0].svb[1]`, `SC[0].Whl[0].H`); an input vector's other components are those 42
+last sent. An exchange is a whole number of 42's steps (`DTSIM`), and 42's `TIME` must move by
+`DTSIM` at every step. 42 takes no `params`.
+
+Every action a plant writes carries `"via": "<name>"`, which the recording and the journal
+keep. Report: `dynamics`, with each plant's path relative to the generated directory, and a
+line under "Simulation build and run inputs". `generate` checks that the models and
+endpoints a plant names exist.
+
+### Ground relay
+
+A deployment whose ground link is a socket keeps its driver (`keep`), and the GDS connects
+to it as in flight. One whose ground link is not a socket (a radio behind a UART, a
+SpaceWire or DMA-fed serial link) has its driver replaced by a byte stream surrogate, and
+`ground_relay` carries that surrogate's endpoint to the GDS: `Wsts::GroundRelay` is the
+device on the endpoint and connects to the GDS as `Drv.TcpClient` would, at
+`WSTS_GROUND_ADDRESS` (`fprime-wsts run --gds` sets it to the GDS's port, and the GDS
+listens). Everything above the endpoint, the driver's own framing and buffering, a radio
+manager, the framer and deframer, is flight code.
+
+- **Bytes, not frames.** The relay neither adds nor removes anything; the GDS must expect
+  what the flight framer writes (`run.gds_args`).
+- **Downlink** is written as flight software sends it. While no GDS is connected it is held,
+  up to `backlog` bytes, whole sends, oldest dropped first, and written first when one
+  connects, so the GDS reads the stream from its first byte (a GDS that joins a CCSDS stream
+  mid-packet can lose every packet after it). `backlog: 0` drops it instead, as with no
+  station in view. Flight software sees none of this: the surrogate is always ready.
+- **Uplink** is applied as an `inject_bytes` action with `"via": "ground"`, under the same
+  gate as a bridge client's: recorded (`src: ground`), journaled, and between two ticks in
+  stepped time. It posts no `INJECTED` event. Faults on the endpoint act on both directions.
+- **Restores.** `run --from` sets `WSTS_GROUND_HOLD_TICK` to the snapshot's tick: the relay
+  connects, but reads nothing from the GDS until the run is past that tick, so the replay
+  and its check get only what the journal holds. A command sent while the restored run is
+  paused there is applied once it is resumed or stepped.
+- **A model between.** When what flight software talks to is not the ground's byte stream (a
+  DMA engine on a register endpoint, a radio with a command protocol of its own), the relay
+  is given an endpoint of its own and a model is its flight side: `ground_relay: {endpoint:
+  radioGround, model: radio}`. The generated set-up gives that model the parameter
+  `ground_endpoint`, after it is attached on its own endpoint, and the model opens a
+  `Wsts::GroundPort` there (`Wsts/Core/GroundRelay.hpp`): `send()` towards the ground,
+  and a handler for what the ground sends, called on the thread that applies the uplink
+  action. What the model sends on the endpoint is recorded with `src: flight`, being the
+  flight side of it. In `responses` replay the model still hears the ground's actions,
+  while what it gave flight software is replayed from the recording as well; replay such a
+  run in `stimulus` mode, as a restore does. `mission-sim/Models/Transceiver` is the smallest
+  such model.
+- **The link.** The relay can stand for the radio link as well as for the station's
+  socket, in simulated time (`Control::elapsedNs()`), so a stepped run gives the same
+  result twice:
+  - `uplink_bps`, `downlink_bps`: bits a second. What the GDS sends, or flight software
+    sends, waits in a queue and is passed on as the rate allows, in pieces: a command frame
+    reaches the flight deframer over several ticks, as from a radio. 0 (the default) passes
+    it on at once. Downlink beyond `downlink_buffer` bytes queued is dropped whole sends at
+    a time (`ground.dropped_bytes`); the uplink queue is not bounded.
+  - `passes`: when the station is in view. A list of `[start, end]` windows in seconds, or a
+    mapping `{period, duration, offset}` for a pass every `period` seconds from `offset`.
+    Outside a pass the uplink is discarded (`ground.uplink_dropped_bytes`) and so is the
+    downlink (`ground.dropped_bytes`); at loss of signal what is queued is discarded, and
+    `sim.log` has a line at each acquisition and loss. With no `passes` the link is always up.
+  - Bit errors and bursts are faults on the endpoint (`bit_errors`, `burst_errors`, see
+    "Faults"), in either direction.
+
+  Every one of them can be changed while a run is up, as the relay's parameters:
+  `model_set ground_relay <key> <value>` with `uplink_bps`, `downlink_bps`,
+  `downlink_buffer`, `passes` (`"0-600,5400-6000"`, empty for always up), `pass_period`,
+  `pass_duration` and `pass_offset`. That is an action: recorded, journaled and restored.
+  `model_get` reads them back, and `in_pass` too. Flight software sees none of this, as
+  with a radio whose link is down: it keeps sending.
+- **Stopping.** The generated set-up calls `Control::beginStop()` and stops the relay in the
+  `stopTasks` phase: from there on an action from outside neither waits for a tick nor for
+  the work it caused, which no task may be left to finish.
+- **Status:** `ground.up`, `ground.endpoint`, `ground.connections`, `ground.uplink_bytes`,
+  `ground.downlink_bytes`, `ground.held_bytes`, `ground.dropped_bytes`, `ground.in_pass`,
+  `ground.queued_uplink`, `ground.queued_downlink` (bytes waiting for the rate),
+  `ground.uplink_dropped_bytes` (`WstsBridge.status()["ground"]`).
+
+Errors: no surrogate bound to the endpoint, one that is not a byte stream surrogate (unless
+`bytestream_endpoint`), a byte stream model or a link end on the endpoint, a model named
+`ground_relay`, and a socket ground link the manifest also keeps. With `model`: no such
+model, an endpoint a surrogate is bound to, and one another model uses. Of the link: a rate
+or buffer that is not a whole number, a window that ends before it starts, a periodic pass
+without `period` and `duration` or longer than its period, and negative times. Report:
+`ground_relay: {endpoint, instance}` (or `{endpoint, model}`), and a fidelity note.
 
 ### Surrogates of another kind, or with other port names
 
@@ -641,6 +816,7 @@ For a flight system of several computers. See [systems.md](systems.md).
 system: Mission                  # required: a name for the system
 ground: cdh                      # element the GDS connects to; default: the first
 output: wsts/Mission             # default: wsts/<system>, relative to this file
+merge: [--permissive, --prefer-primary, --namespace-all]   # options of fprime-merge-dictionary for `run --gds`
 elements:                        # required: element name -> deployment manifest
   cdh:
     manifest: cdh.yaml           # relative to this file
@@ -668,6 +844,10 @@ A `gpio` link carries a pin level, one direction only (`a` drives `b`; the rever
 link with the ends swapped): a `Wsts::LinkGpio` model, its ends replaced by `Wsts.SimGpio`
 unless a surrogate says `gpio_endpoint: true`, and an end may instead be a pin listed under
 `gpio_endpoints` of its element's manifest ([Links](systems.md#links)).
+
+`dynamics` takes the same plants as a deployment's manifest ([Dynamics](#dynamics)), each mapping
+with the `element` it reads or writes: a plant can read one computer's actuator and give another's
+sensor what it sees. They go to `wsts-system.json`, and the system's conductor steps them.
 
 A `datagram` link carries the same traffic over connectionless Unix datagram sockets: a
 `Wsts::LinkDatagram` model instead of `Wsts::LinkByteStream`, one `sendto()` per message
@@ -701,6 +881,7 @@ Built-in surrogates (`catalog/wsts-catalog.yaml`):
 | `Wsts.SimSpi` | `Drv.Spi` | `Drv.LinuxSpiDriver` | |
 | `Wsts.SimGpio` | `Drv.Gpio` (one pin per instance) | `Drv.LinuxGpioDriver` | |
 | `Wsts.SimRegister` | 32-bit and 64-bit register reads and writes, an interrupt output ([Register blocks](#register-blocks)) | nothing by itself: the manifest names a project's register interface component | `irq=serial\|direct\|off` |
+| `Wsts.SimSpaceWire` | `Drv.PassiveBufferDriver` (one packet a buffer) + `allocate`, `deallocate`, `run` ([SpaceWire](user-guide/spacewire.md)) | nothing by itself: F´ has no SpaceWire driver, so the manifest names the project's | |
 | `Wsts.SimTick` | `Drv.Tick` | `Svc.LinuxTimer`, `VxWorksSvc.VxWatchDogTimer` | `mode=block\|thread`, `tick_hz=<n>` |
 | `Wsts.SimTime` | `Svc.Time` (the time port; no bus endpoint) | `Svc.PosixTime`, `Svc.ChronoTime`, `Svc.OsTime` | |
 
@@ -717,11 +898,12 @@ Used identically by the bridge, scenario files and (through its commands) `Wsts.
 |---|---|---|
 | `pause`, `resume` | | Stop / restart the simulation tick |
 | `step` | `ticks`=1 | Run until the tick count is `ticks` higher, then pause (`SimPaused`). Exact from a paused simulation and from a scenario; `pause` or `resume` ends a step under way. `status` has `stepping`, the ticks still to go |
-| `set_stepped` | `stepped`=true, `lockstep` | Stepped time: a tick is taken when flight software has finished the last one, not when the wall clock says so; what a bridge client sends is applied between two ticks. `false` returns to real time. `status` has `stepped`, `sim_seconds`, `tick_period_ns` and, after a tick that did not finish, `stuck`. `lockstep: true` (an element of a system stepped as a whole): a tick is taken only when the system's conductor grants one (`advance`), and what links bring is held until the first tick after the simulated time it was sent at; `step` is then refused. `lockstep: false` delivers what the links hold |
+| `set_stepped` | `stepped`=true, `lockstep` | Stepped time: a tick is taken when flight software has finished the last one, not when the wall clock says so; what a bridge client sends is applied between two ticks. `false` returns to real time. `status` has `stepped`, `sim_seconds`, `tick_period_ns` and, after a tick that did not finish, `stuck`. `lockstep: true` (an element of a system stepped as a whole): a tick is taken only when the system's conductor grants one (`advance`), and what links bring is held until the first tick after the simulated time it was sent at (what flight software sends while an action is applied, between two ticks, counts as sent at the next tick, which the action is recorded in); `step` is then refused. `lockstep: false` delivers what the links hold |
 | `set_rate` | `rate` (0.01–1000) | Simulated time per wall-clock time. In stepped time a limit, and 0 (the default there) is none |
 | `fault_set` | `endpoint`, `kind`, `dir`=`both`, `arg`=0, `count`=0, `ticks`=0 | Arm a fault; `count`/`ticks` of 0 mean unbounded |
 | `fault_clear` | `endpoint`=`*` | Remove faults |
-| `inject_bytes` | `endpoint`, `data` (hex) or `text` | Bytes to flight software as if from the device |
+| `inject_bytes` | `endpoint`, `data` (hex) or `text`, `via` | Bytes to flight software as if from the device. `via: ground` marks what a [ground relay](#ground-relay) received from the GDS: recorded with `src: ground`, and no `INJECTED` event |
+| `inject_packet` | `endpoint`, `data` (hex) | One packet to flight software on a packet (SpaceWire) endpoint, as if a node had sent it |
 | `gpio_force` | `endpoint`, `level` | Drive a GPIO input |
 | `i2c_reg_set` | `endpoint`, `addr`, `reg`, `value` | Set a register of a register-addressed I2C model |
 | `reg_set` | `endpoint`, `offset`, `value` | Set a register of the register block on an endpoint, without a flight write (no write mask, no hook). 64-bit values may be given as `"0x…"` strings |
@@ -739,14 +921,23 @@ to the log directory, or `--files-dir`).
 
 `dir` is `both`, `to_device` (flight software → device) or `to_flight`.
 
-| `kind` | Byte stream | I2C / SPI | GPIO | Register | `arg` |
-|---|---|---|---|---|---|
-| `drop` | Data discarded | Transaction fails (write or read error) | Write ignored; input change ignored | A write is lost; a read fails (all ones) | |
-| `corrupt` | Every byte XOR `arg` | Written or read bytes XOR `arg` | | The value written or read XOR `arg` | 8-bit mask; for a register all 32 bits |
-| `delay` | Held for `arg` ms | Held for `arg` ms | Held for `arg` ms | Held for `arg` ms | milliseconds |
-| `duplicate` | Delivered twice | | | | |
-| `error` | Send returns an error status | Transaction returns status `arg` | Call returns status `arg` | The model is not reached; a read is all ones | driver status value (0 means 1) |
-| `stuck` | Data discarded | Read bytes all `arg` | Reads return `arg`; writes ignored | Reads return `arg`; writes ignored | value |
+| `kind` | Byte stream | I2C / SPI | GPIO | Register | Packet (SpaceWire) | `arg` |
+|---|---|---|---|---|---|---|
+| `drop` | Data discarded | Transaction fails (write or read error) | Write ignored; input change ignored | A write is lost; a read fails (all ones) | The packet is lost | |
+| `corrupt` | Every byte XOR `arg` | Written or read bytes XOR `arg` | | The value written or read XOR `arg` | Every byte XOR `arg`, its address bytes too: it may go astray, and its CRCs fail | 8-bit mask; for a register all 32 bits |
+| `delay` | Held for `arg` ms | Held for `arg` ms | Held for `arg` ms | Held for `arg` ms | Held for `arg` ms | milliseconds |
+| `duplicate` | Delivered twice | | | | Delivered twice | |
+| `error` | Send returns an error status | Transaction returns status `arg` | Call returns status `arg` | The model is not reached; a read is all ones | The send fails (the buffer driver interface has no status: the surrogate returns the buffer, and the packet is not sent) | driver status value (0 means 1) |
+| `stuck` | Data discarded | Read bytes all `arg` | Reads return `arg`; writes ignored | Reads return `arg`; writes ignored | The packet is lost | value |
+| `bit_errors` | One bit flipped every `arg` bits on average | | | | One bit flipped every `arg` bits on average | mean bits between errors (a bit error rate of 1/`arg`); not 0 |
+| `burst_errors` | A burst every `arg` bytes on average: 1 to 16 consecutive bytes replaced by random ones | | | | As for a byte stream | mean bytes between bursts; not 0 |
+
+`bit_errors` and `burst_errors` act on byte streams and packets: the errors fall where the
+count of bits or bytes since the last one says, across sends, as on a serial line, and a
+send can have several or none. `count` counts errors (bursts), not sends. Where they fall
+comes from a generator seeded with the endpoint's name and the fault's number, never the
+host: two stepped runs get the same errors. They apply after `corrupt`, and not to what
+`drop` or `stuck` discarded.
 
 For I2C, status values are those of `Drv.I2cStatus` (1 address, 2 write, 3 read, 5 other).
 
@@ -769,11 +960,22 @@ The interrupts of a register endpoint are a fault target of their own, named
 
 One JSON object per line. Blank lines and lines starting with `#` are ignored.
 
-- Action lines have `tick` (relative to scenario start) and the action fields above.
+- Action lines have `tick` (relative to scenario start) and the action fields above. A
+  step at tick T applies at the start of tick T in real time. In stepped time it applies
+  between ticks T-1 and T, after T-1's work is finished and before T is taken, as an
+  action from a bridge client does: a `pause` there leaves T untaken, and a `step` after
+  it takes the same ticks it took when it was recorded. The recorder writes an action
+  with the tick it takes effect in: one applied by a scenario inside a tick, at that tick;
+  one from outside, at the next tick to begin. So a stepped run that a client drove
+  between steps replays from its recording to the same bytes (`tests/e2e/test_stepped.py`).
+  Recordings made before this rule replay their actions from outside one tick earlier.
 - Recording lines have `rec` (`bs_tx`, `bs_rx`, `i2c`, `spi`, `gpio_out`, `gpio_in`,
-  `reg_rd`, `reg_wr`, `reg_irq`),
-  `tick`, `endpoint`, `src` (`flight`, `model`, `link`, `inject`, `replay`) and the data. They are
-  ignored in `stimulus` mode and replayed in `responses` mode. Recorded I2C and SPI
+  `reg_rd`, `reg_wr`, `reg_irq`, `pkt_tx`, `pkt_rx`),
+  `tick`, `endpoint`, `src` (`flight`, `model`, `link`, `inject`, `ground`, `replay`) and the data. They are
+  ignored in `stimulus` mode and replayed in `responses` mode. A packet flight software sent
+  (`pkt_tx`) has its whole `data`, its `status`, and the logical address it was routed to
+  (`addr`; none for a packet without one); a packet to flight software (`pkt_rx`) has its
+  `data`, and in `responses` mode is delivered again at its tick, the nodes bypassed. Recorded I2C and SPI
   responses are served in the order flight software asks for them, separately for each
   endpoint and, on I2C, each device address: devices that share a bus keep their own
   responses even when the replay interleaves their transactions differently.
@@ -807,13 +1009,18 @@ Newline-delimited JSON. A client sends `{"id": n, "op": …}` and receives
 
 | `op` | Purpose |
 |---|---|
-| `status` | Tick, run state, fault and scenario state, bus counters, endpoint names, and `links` / `links_up` (link ends of a system element, and how many have a connected peer: a datagram link counts in `links` and never in `links_up`). Also what flight software has been given and not finished: `counting` (the deployment's queue counts it), `activity` (messages waiting for a task or being handled, and work of the simulation's own threads, now), `work` (the total since start-up) and `busy_ticks` (ticks taken while work of an earlier one was outstanding). For stepped time: `lockstep`, `settled` (start-up has settled), and for each link `link.<name>.sent` and `link.<name>.received`, the messages its end sent (or holds for a peer not yet connected, in lockstep) and received (`WstsBridge.status()` gathers them into `link_traffic`) |
-| `advance` (`ticks`=1, `expect.<link>`, `timeout_ms`=30000) | Lockstep only: the conductor of a system grants ticks and waits until they are taken and finished. `expect.<link>`: the messages that link will have received before the tick (what the other end had sent); the tick waits for them, and if they do not come within `WSTS_STEP_LIMIT_MS` it does not finish (`stuck` names the link). Answers the status, with `done` |
+| `status` | Tick, run state, fault and scenario state, bus counters, endpoint names, and `links` / `links_up` (link ends of a system element, and how many have a connected peer: a datagram link counts in `links` and never in `links_up`). Also what flight software has been given and not finished: `counting` (the deployment's queue counts it), `activity` (messages waiting for a task or being handled, and work of the simulation's own threads, now), `work` (the total since start-up) and `busy_ticks` (ticks taken while work of an earlier one was outstanding). `exchange_in_grant`: `advance` takes a plant's actions and queries (an element built by an older toolkit lacks it, and the conductor asks it separately). For stepped time: `lockstep`, `settled` (start-up has settled), and for each link `link.<name>.sent` and `link.<name>.received`, the messages its end sent (or holds for a peer not yet connected, in lockstep) and received (`WstsBridge.status()` gathers them into `link_traffic`) |
+| `advance` (`ticks`=1, `expect.<link>`, `timeout_ms`=30000, `actions`, `queries`) | Lockstep only: the conductor of a system grants ticks and waits until they are taken and finished. `expect.<link>`: the messages that link will have received before the tick (what the other end had sent); the tick waits for them, and if they do not come within `WSTS_STEP_LIMIT_MS` it does not finish (`stuck` names the link). Answers the status, with `done` and `applied`. It carries the exchange of the [plants](#dynamics) with the element: `actions`, applied before the grant as a `batch` is (if one fails, nothing is granted and `applied` says how many were), and `queries`, one per line (`gpio_get`, `model_get`, `reg_get` with their fields), answered after the ticks as `query.<i>`, from 0, as the query itself would answer (`level` or `value`). Both are checked before anything is applied or granted; a query that fails after the ticks fails the request, with the ticks taken |
+| `model_get` (`model`, `key`) | A model's value as text, `value` (`Model::get`: `text`, `hex`, `period` of `Wsts::ScriptedByteStream`; a register of `Wsts::RegisterMapI2c`, by number; `reg.<offset>` of `Wsts::RegisterFile`; `mem.<address>` of `Wsts::RmapTarget`, a byte). Reading changes nothing and is not recorded |
+| `reg_get` (`endpoint`, `offset`) | A register of the block on a register endpoint, as `"0x…"`, without a flight read: no read hook, a read-clears register not cleared, nothing on the bus. Fails at an offset the block has not defined |
+| `batch` (`actions`) | Several actions, one JSON object per line of `actions`, applied in order between the same two ticks (one `ActionGate`), each executed and recorded as if it had come by itself. Stops at the first that fails; `applied` says how many were. `step`, `batch`, recording and scenario actions are refused. What a plant's coupling writes |
 | `wait_quiescent` (`timeout_ms`=1000) | Wait until `activity` is zero: flight software has finished everything it was given. Answers `quiescent`, `activity` and, when it is not, `holding`: the queues with work outstanding, as `<queue>: <messages>, …`. Meaningful while paused |
 | `subscribe` | Start receiving `{"ev": "rec", …}`, `{"ev": "action", …}` and `{"ev": "sim_event", …}` |
 | `gpio_get` (`endpoint`) | Level flight software last wrote |
 | `bus_stats` | The traffic of each endpoint since start-up (endpoints nothing has used yet with zeros), flat: `bus.<endpoint>.<counter>` with `transactions`, `to_device` (what flight software did: sends, reads, writes, transfers, pin writes), `to_flight` (what reached it unasked: received bytes, input levels, interrupts), `bytes_to_device`, `bytes_to_flight`, `errors`, `unanswered`, `fault_hits` (an endpoint's interrupts included) and `last_tick`; and `bus.<endpoint>.at.<address>.<counter>` (`transactions`, `errors`, `unanswered`) for each I2C address and register offset, the address in hex (`0x68`). `unanswered` counts what nothing answered: no device on the endpoint, none at the I2C address, nothing at the register offset (`NO_DEVICE`, from the bus or a `RegisterFile` that has not defined the offset). Byte streams and GPIO pins have no answer to miss (a client may serve them by subscribing) and are never `unanswered`. `WstsBridge.bus_stats()` nests them: `{endpoint: {counter: n, …, "addresses": {"0x68": {…}}}}` |
+| `tick_times` | Stepped time: how long the ticks took in host time, each from its start until its work was finished (the cycles of the simulation's own clocks in it included, the pace of `set_rate` and what was done between two ticks not), flat: `ticks` (ticks timed), `mean_us`, `max_us`, `over_period` (ticks that took longer than the tick period: on the target they could have overrun, which stepped time hides) and `slowest.<i>.tick`, `slowest.<i>.us` for the five slowest, slowest first. Ticks taken in real time, and one that did not finish (`stuck`), are not timed. A hint, never a failure: the host is not the target, and nothing of it reaches flight software, so two runs still record the same bytes. `WstsBridge.tick_times()` nests it: `{"ticks", "mean_ms", "max_ms", "over_period", "slowest": [{"tick", "ms"}, …]}` |
 | `attach` (`endpoint`, `kind`: `i2c`\|`spi`, `addr`) | Become the device model (at `addr`; for SPI, the endpoint's one device). When the client disconnects, its devices leave the bus and other devices on the endpoint stay. The sim then sends `{"ev": "i2c_req", "rid", "endpoint", "addr", "write", "rlen"}` and waits up to 2 s for `{"op": "reply", "rid", "status", "data"}` |
+| `attach` (`endpoint`, `kind`: `packet`, `addr`: 32–255 or `"any"`) | Become the node at a logical address of a packet (SpaceWire) endpoint, in place of a model there, which answers again when the client disconnects. The sim sends `{"ev": "pkt_req", "rid", "endpoint", "addr", "data", "rlen": 0}` with each packet routed there, from its logical address on, and waits for `{"op": "reply", "rid", "status": 0, "data"}`: the reply packet, or empty for none. Packets at other times go through `inject_packet` |
 | `attach` (`endpoint`, `kind`: `register`) | Become the register block. The sim sends `{"ev": "reg_req", "rid", "endpoint", "access": "read", "offset": "0x…", "width", "rlen"}` or `{…, "access": "write", "offset", "width", "value": "0x…", "rlen": 0}` and waits up to 2 s for `{"op": "reply", "rid", "status", "data"}`, where `data` is the value read as little-endian hex (`width` bytes; empty for a write). Raise the block's interrupts with `irq_raise`. When the client disconnects, the block that was on the endpoint before answers again |
 
 Byte stream and GPIO models need no `attach`: subscribe, watch `bs_tx` / `gpio_out`
@@ -830,12 +1037,14 @@ work up.
 
 `fprime_wsts.bridge.WstsBridge` wraps all of this (`step`, `wait_quiescent`, `bus_stats`, `serve_i2c`, `serve_spi`,
 `serve_bytestream`, `serve_gpio`,
-`serve_register`, `raise_irq`, `reg_set`, `register_accesses`, and `submit` to wait on several
-simulations at once). `fprime_wsts.bridge.WstsSystem` holds one `WstsBridge` per element of a
+`serve_register`, `raise_irq`, `reg_set`, `register_accesses`, `model_get`, `reg_get`, `batch`,
+and `submit` to wait on several simulations at once). `fprime_wsts.bridge.WstsSystem` holds one `WstsBridge` per element of a
 system and addresses faults by link name. In lockstep it steps the system as a whole:
 `set_stepped()`, `step(seconds=…)` or `step(instants=…)`, `time()`, `run_scenario(path)`,
 through `fprime_wsts.lockstep.Conductor`, which has bridge connections of its own (`advance`
-blocks its connection until the ticks are finished).
+blocks its connection until the ticks are finished). The conductor steps the system's plants
+([Dynamics](#dynamics)) before each instant, their writes and reads carried in the grants; `dynamics()` is what they were last given and
+gave, and `WstsSystem(..., dynamics=False)` leaves them out.
 
 ### System scenarios
 
@@ -853,7 +1062,7 @@ is an action with `time`, in simulated seconds from the start of the scenario, a
 
 An action is applied between two instants, once the system's time has reached its own: the
 injection above after the instant at 1.0 s, before Payload's tick 21 and Cdh's tick 11. Each
-element records it at its own tick. Lines at one time keep their order; blank lines and
+element records it at the tick it takes effect in, its own: Payload's 21. Lines at one time keep their order; blank lines and
 lines starting with `#` are skipped.
 
 ## Environment variables read by a simulated deployment
@@ -869,6 +1078,8 @@ lines starting with `#` are skipped.
 | `WSTS_LOCKSTEP` | `1`: an element of a system stepped as a whole (implies stepped time): its ticks are granted by the conductor. Set by `fprime-wsts run <system> --stepped` |
 | `WSTS_EPOCH` | Where simulated time starts, seconds since 1970, over the manifest's `time.epoch` |
 | `WSTS_STEP_LIMIT_MS` | Stepped time: wall-clock milliseconds a tick may take to finish before it is reported and the simulation pauses (default 10000) |
+| `WSTS_GROUND_ADDRESS` | `host:port` the [ground relay](#ground-relay) connects to. Set by `fprime-wsts run --gds`; without it the relay drops downlink |
+| `WSTS_GROUND_HOLD_TICK` | The ground relay reads nothing from the GDS up to this tick. Set by `fprime-wsts run --from` to the snapshot's tick |
 | `WSTS_START_PAUSED` | `1`: start paused. `fprime-wsts run` sets it for a deployment with `run.models`, and resumes once they are attached |
 | any in `run.env` or `--env` | Set by `fprime-wsts run` and the pytest plugin for the simulator components' phase code |
 | `WSTS_LINK_DIR` | Directory of the link sockets of a system. A stream link is `<link>.sock`; a datagram link binds `<link>.a.sock` at its `a` end and `<link>.b.sock` at its `b` end. Set by `fprime-wsts run`; without it links stay down |
@@ -966,6 +1177,15 @@ address, once each; `unanswered` on the bridge's event stream, with the address 
 32 bits in `b`). Telemetry, once a second: `SimTicks`,
 `SimRunState`, `SimTimeScale`, `ActiveFaults`, `FaultHits`, `ScenarioRunState`,
 `ScenarioStep`, `ScenarioSteps`, `Recording`, `BusTransactions`, `BusBytes`, `BusErrors`.
+
+In stepped time, what only says how the run is driven stays out of flight software:
+the events `SimPaused`, `SimResumed`, `SimRateSet` and those of scenarios and recordings,
+and the channels `SimRunState`, `SimTimeScale`, `ScenarioRunState`, `ScenarioStep`,
+`ScenarioSteps` and `Recording`. Pausing, stepping and a pace change nothing for flight
+software there, and a replay is driven differently from the run it replays; posted as F´
+events they would change its event counters and its downlink, and the replay would differ.
+They are still in the simulation's log and on the bridge's event stream (`sim_event`), and
+in `status`. In real time all of them are posted as before.
 
 Command string arguments are limited by the project's `FW_CMD_STRING_MAX_SIZE` (40
 characters by default). Name scenario files relative to `WSTS_DIR`, and send long payloads

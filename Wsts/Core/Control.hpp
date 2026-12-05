@@ -18,6 +18,10 @@
 //   reg_set         endpoint offset value
 //   irq_raise       endpoint [number]
 //   model_set       model key value
+//
+// The bridge also answers model_get (model key), reg_get (endpoint offset) and gpio_get,
+// which read without acting, and batch (actions: one action per line), which applies
+// several actions in order between the same two ticks.
 //   record_start    path | record_stop
 //   scenario_load   path [mode: stimulus|responses] | scenario_start | scenario_stop
 //   log             text
@@ -57,6 +61,14 @@ class Model {
     }
     //! Called once per simulation tick
     virtual void onTick(std::uint64_t tick) { (void)tick; }
+    //! The current value of a named quantity, as text (the bridge's model_get: what a dynamics
+    //! coupling reads, docs/dynamics.md). Return false if the key is not known. Reading
+    //! changes nothing.
+    virtual bool get(const std::string& key, std::string& value) {
+        (void)key;
+        (void)value;
+        return false;
+    }
 };
 
 //! What arrives from another element of a system (the far end of a link). In lockstep it is
@@ -131,6 +143,27 @@ struct SimStatus {
     JsonObj toJson() const;
 };
 
+//! Stepped time: how long ticks took in host time, from onTick() until finishTick() found
+//! their work finished (docs/stepped-time.md, decision 4). A hint at what would overrun on
+//! the target, where stepped time hides it: never a failure, and never seen by flight
+//! software, so two runs stay the same.
+struct TickTimes {
+    static constexpr std::size_t SLOWEST = 5;  //!< ticks kept in `slowest`
+    struct Slow {
+        std::uint64_t tick = 0;
+        std::uint64_t ns = 0;
+    };
+    std::uint64_t ticks = 0;       //!< ticks timed: those taken in stepped time that finished
+    std::uint64_t totalNs = 0;
+    std::uint64_t maxNs = 0;
+    std::uint64_t overPeriod = 0;  //!< ticks that took longer than the tick period
+    std::vector<Slow> slowest;     //!< the slowest ticks, slowest first; the earlier tick of two equal ones
+    void add(std::uint64_t tick, std::uint64_t ns, std::uint64_t periodNs);
+    //! Flat, as every bridge message is: `ticks`, `mean_us`, `max_us`, `over_period`, and
+    //! `slowest.<i>.tick`, `slowest.<i>.us` (fprime_wsts.bridge.tick_times nests them)
+    void addTo(JsonObj& obj) const;
+};
+
 class Control : public BusObserver {
   public:
     using TickListener = std::function<void(std::uint64_t tick, bool paused)>;
@@ -171,6 +204,12 @@ class Control : public BusObserver {
     std::uint64_t simTimeNs() const;
     //! Simulated time since start-up: the ticks taken so far times the tick period
     std::uint64_t elapsedNs() const;
+    //! The time a link stamps what it sends with: elapsedNs(), except in lockstep while an
+    //! action holds the gate (ActionGate), between two ticks. The action is recorded in the
+    //! next tick, and so is what flight software sends while handling it: a receiver due at
+    //! that tick does not take it, and its tick after does, whichever process gets there
+    //! first (docs/darts.md, phase 0)
+    std::uint64_t sendTimeNs() const;
     //! Where simulated time starts, in seconds since 1970 (default: 2000-01-01T00:00:00Z)
     void setEpoch(std::uint64_t seconds) { m_epochSeconds.store(seconds); }
     std::uint64_t epoch() const { return m_epochSeconds.load(); }
@@ -181,12 +220,33 @@ class Control : public BusObserver {
     void setStepLimit(std::uint32_t milliseconds) { m_stepLimitMs.store(milliseconds); }
     //! Where the work of a tick that did not finish is; empty when none has been stuck
     std::string stuck();
+    //! How long the ticks taken in stepped time took in host time
+    TickTimes tickTimes();
 
     //! Held around an action that comes from outside the simulation (a bridge client). In
     //! stepped time it waits for the tick being taken to finish, keeps the next one from
     //! starting, and lets go when what the action caused is finished. Nothing in real time.
+    //! Stepped time: let flight software finish what one delivered link message caused
+    //! before the next is delivered (Inbound::deliverDue). In lockstep what another element
+    //! sent between two ticks is delivered at once, by a thread that holds the turn; without
+    //! this, no task could run between the messages, and a burst would fill a task's queue
+    //! (Cdh's event manager, ten deep, dropping a health ping) where on the hardware the task
+    //! would have taken each message as it came. Gives up the turn meanwhile, if the caller
+    //! holds it, and takes it back; waits the step limit at most. Nothing in real time,
+    //! where the tasks run alongside.
+    void settleDelivery();
+
+    //! The deployment is stopping: its tasks are being told to exit. What comes from outside
+    //! after this (a ground relay's uplink, a bridge action) is applied without waiting for
+    //! work no task may be left to finish. Called by the generated set-up before the tasks are
+    //! stopped (where a ground relay is: WstsGenerated::stopTasks).
+    void beginStop();
+    bool stopping() const { return m_stopping.load(); }
+
     class ActionGate {
       public:
+        //! Once the deployment is stopping (beginStop), it neither waits nor holds: the tasks
+        //! that would finish the work it waits for may be gone
         ActionGate();
         ~ActionGate();
         ActionGate(const ActionGate&) = delete;
@@ -244,6 +304,8 @@ class Control : public BusObserver {
     // ---- Models ----
 
     void addModel(const std::string& name, Model* model);
+    //! A model's value (Model::get). False, with `error`, for an unknown model or key.
+    bool modelGet(const std::string& name, const std::string& key, std::string& value, std::string& error);
 
     // ---- Observation ----
 
@@ -283,6 +345,7 @@ class Control : public BusObserver {
     bool dispatch(const JsonObj& action, std::string& error);
     bool faultSet(const JsonObj& action, std::string& error);
     bool injectBytes(const JsonObj& action, std::string& error);
+    bool injectPacket(const JsonObj& action, std::string& error);
     bool recordStart(const std::string& path, std::string& error);
     void recordStop();
     void recordLine(JsonObj line);
@@ -290,6 +353,11 @@ class Control : public BusObserver {
     bool scenarioStart(std::string& error);
     void scenarioStop(bool completed);
     void scenarioRun();
+    //! Stepped time: whether the scenario has steps due before the next tick is taken
+    bool scenarioDue();
+    //! Stepped time: apply the scenario's actions that are due before the next tick, between
+    //! two ticks as an action from outside is (the caller holds an ActionGate)
+    void scenarioBetween();
     void notifyListeners(bool paused);
     void grantClocks();
     bool waitFinished(Clock::time_point limit);
@@ -309,6 +377,7 @@ class Control : public BusObserver {
     std::atomic<bool> m_lockstep{false};
     std::atomic<double> m_steppedRate{0.0};  //!< pace of stepped time against the wall clock; 0: as fast as it goes
     std::atomic<std::uint32_t> m_stepLimitMs{10000};
+    std::atomic<bool> m_stopping{false};  //!< beginStop(): the flight tasks are being stopped
     std::atomic<bool> m_startedUp{false};  //!< stepped time: the tasks were let go before the first tick
     std::atomic<bool> m_settled{false};    //!< ... and had settled
     std::atomic<std::uint64_t> m_epochSeconds{DEFAULT_EPOCH};
@@ -316,6 +385,7 @@ class Control : public BusObserver {
     std::condition_variable m_gate;
     bool m_tickOpen = false;       //!< a tick is being taken and has not finished
     bool m_actionOpen = false;     //!< an action from outside is being applied
+    std::atomic<bool> m_actionHeld{false};  //!< m_actionOpen, read without the mutex (sendTimeNs)
     std::uint32_t m_actionsWaiting = 0;
     std::uint64_t m_granted = 0;   //!< lockstep: ticks granted and not taken yet
     std::string m_stuck;
@@ -324,6 +394,10 @@ class Control : public BusObserver {
     std::vector<Inbound*> m_inbound;
     std::atomic<std::uint64_t> m_busyTicks{0};  //!< ticks taken before the work of the last one was finished
     std::atomic<std::uint64_t> m_lateTicks{0};  //!< real time: ticks taken after the next was already due
+    Clock::time_point m_tickStarted;  //!< stepped time: when onTick() began this tick (tick thread only)
+    bool m_tickTimed = false;         //!< ... and it is to be timed (tick thread only)
+    std::mutex m_tickTimesMutex;
+    TickTimes m_tickTimes;
     //! Real time: the last awaitTick() let a tick be taken (a tick after a pause is behind
     //! its schedule, and is not late)
     std::atomic<bool> m_lastTickTaken{false};
@@ -351,6 +425,10 @@ class Control : public BusObserver {
     std::vector<Step> m_steps;
     std::atomic<ScenarioState> m_scenarioState{ScenarioState::IDLE};
     ReplayMode m_scenarioMode = ReplayMode::STIMULUS;
+    //! Stepped time: recorded device answers due at the start of the next tick (responses
+    //! mode), collected between ticks with the actions (tick thread only)
+    std::vector<JsonObj> m_dueRecords;
+    bool m_scenarioFinishing = false;  //!< ... and the last of them ends the scenario (tick thread only)
     std::uint64_t m_scenarioStartTick = 0;
     std::atomic<std::uint32_t> m_scenarioNext{0};
     std::atomic<std::uint32_t> m_scenarioSize{0};

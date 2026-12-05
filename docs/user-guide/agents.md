@@ -113,6 +113,20 @@ Install it once, in the environment that has the toolkit (Python 3.10 or later):
 pip install -e './python[mcp]'
 ```
 
+This installs `mcp` 1.x (`mcp>=1.2,<2`). The server does not run on `mcp` 2.x yet, for two
+reasons:
+
+- It is written against the 1.x API. `mcp` 2.0 renamed `FastMCP`, which the server is built
+  on, to `MCPServer`, and changed other APIs
+  ([migration guide](https://py.sdk.modelcontextprotocol.io/v2/migration/)). With 2.x
+  installed, `fprime-wsts mcp` stops with an error that says so.
+- `mcp` 2.x needs `httpx2`, which requires `idna>=3.18`, and F´'s
+  `lib/fprime/requirements.txt` pins `idna==3.15`: the two cannot be installed together
+  at the versions F´ pins, so pip would settle on a 1.x anyway.
+
+Moving to 2.x means porting the server to `MCPServer` and waiting for an F´ release whose
+pins allow `idna>=3.18`.
+
 The repository's `.mcp.json` registers it for Claude Code started in the checkout, which
 asks once whether to use it. Elsewhere, for example in a simulation project:
 
@@ -127,6 +141,7 @@ client starts the server in (`--cwd` to choose another).
 | Tools | What they do |
 |---|---|
 | `build`, `run_start`, `run_stop`, `runs_list` | Build a generated deployment or system; start it on free ports with a headless GDS (`fprime-wsts run --auto-ports`), stop it in order and return its summary (exit codes, final ticks, an F´ assert); list the runs the server knows |
+| `snapshot` (and `run_start` with `journal`, `from_snapshot`) | Snapshot a run that keeps a journal, and start runs from the snapshot: each replays it, is checked, and is held at its tick ([Snapshots](snapshots.md)) |
 | `status`, `pause`, `resume`, `set_rate`, `step`, `wait_quiescent` | Where a run is (with `bus=true`, the traffic of each endpoint and what nothing answered), and its time |
 | `fault_set`, `fault_clear`, `inject`, `gpio`, `register_set`, `raise_irq`, `model_set`, `scenario_run`, `action` | [Actions](../reference.md#actions) through the bridge; `action` sends any of them with its fields |
 | `bus_records` | What flight software sent and received on each endpoint, since the first call |

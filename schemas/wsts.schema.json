@@ -38,6 +38,64 @@
       },
       "description": "GPIO endpoints that exist without a surrogate: a model or setup code drives them through the bus, and a gpio link of a system may end at one (e.g. a pulse a register model raises)"
     },
+    "ground_relay": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["endpoint"],
+      "properties": {
+        "endpoint": {
+          "type": "string",
+          "description": "The byte stream endpoint of the surrogate that replaces the ground link's driver, or, with `model`, an endpoint of the relay's own whose flight side that model is"
+        },
+        "model": {
+          "type": "string",
+          "description": "A model of `models` that stands between flight software and the ground (a DMA engine, a radio): it is given the endpoint as its parameter `ground_endpoint` and opens a Wsts::GroundPort on it"
+        },
+        "backlog": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Bytes of downlink held while no ground system is connected, sent first when one connects (default 4 MiB). 0 drops them, as with no station in view"
+        },
+        "uplink_bps": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "What the ground sends reaches flight software no faster than this many bits a second of simulated time (0, the default: as it comes)"
+        },
+        "downlink_bps": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "What flight software sends reaches the ground no faster than this many bits a second of simulated time (0, the default: as it comes). Flight software is not slowed"
+        },
+        "downlink_buffer": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "With downlink_bps: bytes that may wait for the air (default 65536); a send that does not fit is lost"
+        },
+        "passes": {
+          "description": "When the link is up, in seconds of simulated time (default: always). Outside, downlink is lost and what the ground sends is discarded",
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {"type": "array", "items": {"type": "number", "minimum": 0}, "minItems": 2, "maxItems": 2},
+              "minItems": 1,
+              "description": "Windows [start, end]"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["period", "duration"],
+              "properties": {
+                "period": {"type": "number", "exclusiveMinimum": 0},
+                "duration": {"type": "number", "minimum": 0},
+                "offset": {"type": "number", "minimum": 0, "description": "Start of the first pass (default 0)"}
+              },
+              "description": "A pass of `duration` every `period`, the first at `offset`"
+            }
+          ]
+        }
+      },
+      "description": "Carry a ground link that is not a socket (a radio behind a UART) to the GDS: a Wsts::GroundRelay on the endpoint connects to the ground system over TCP, as Drv.TcpClient would (`fprime-wsts run --gds` gives it the GDS's port)"
+    },
     "substitute": {
       "type": "array",
       "items": {
@@ -149,6 +207,7 @@
               "spi",
               "gpio",
               "register",
+              "packet",
               "none"
             ]
           },
@@ -157,11 +216,11 @@
               "integer",
               "string"
             ],
-            "description": "I2C address (i2c only), or 'any': the device for every address no other device on the endpoint has"
+            "description": "I2C address (i2c), or SpaceWire logical address, 32 to 255 (packet); or 'any': the device for every address no other device on the endpoint has"
           },
           "params": {
             "type": "object",
-            "description": "Each becomes model.set(key, value) at start-up. The registers of Wsts::RegisterMapI2c and Wsts::RegisterFile also take a signal of simulated time, e.g. \"sine(offset=1400, amplitude=50, period=20) as u16be\""
+            "description": "Each becomes model.set(key, value) at start-up. The registers of Wsts::RegisterMapI2c and Wsts::RegisterFile, and the memory of Wsts::RmapTarget (mem.<address>), also take a signal of simulated time, e.g. \"sine(offset=1400, amplitude=50, period=20) as u16be\""
           },
           "telemetry": {
             "type": "boolean",
@@ -598,6 +657,10 @@
             "string"
           ],
           "description": "Where simulated time starts in stepped time: seconds since 1970, or a date and time such as 2030-01-01T00:00:00Z (default 2000-01-01T00:00:00Z)"
+        },
+        "journal": {
+          "type": "boolean",
+          "description": "Runs keep a journal (fprime-wsts run --journal), so that they can be snapshotted and restored. Needs mode: stepped (default false)"
         }
       }
     },
@@ -628,7 +691,7 @@
       "properties": {
         "sandbox": {
           "type": "string",
-          "description": "Where the files of flight software land on the host: target paths (/ram0, /tffs0) and relative names are mapped into it. Relative to this file when it starts ./ or ../, else on the host. Default: the files directory of the run (WSTS_DIR)"
+          "description": "Where the files of flight software land on the host: target paths (/ram0, /tffs0) and relative names are mapped into it. A relative path is relative to the generated directory (where wsts-report.json is), not to this file; an absolute one is used as it is. Default: the files directory of the run (WSTS_DIR)"
         }
       },
       "additionalProperties": false,
@@ -664,6 +727,342 @@
         }
       ],
       "description": "The telemetry the generator writes for the deployment, by group. Published with wstsControl's: needs control"
+    },
+    "dynamics": {
+      "type": "array",
+      "description": "Plants: dynamics simulators stepped between instants in stepped time (docs/dynamics.md). Their outputs are bridge actions, journaled like a client's",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The plant's name: its trace is wsts-logs/dynamics-<name>.jsonl, and its actions carry \"via\": <name>"
+          },
+          "python": {
+            "type": "string",
+            "pattern": "\\.py$",
+            "description": "A Python file, relative to the manifest, that defines create(params): an object with step(t, dt, inputs) -> outputs"
+          },
+          "fmu": {
+            "type": "string",
+            "pattern": "\\.fmu$",
+            "description": "An FMI 2.0 or 3.0 co-simulation FMU, relative to the manifest"
+          },
+          "params": {
+            "type": "object",
+            "additionalProperties": {
+              "type": [
+                "number",
+                "string",
+                "boolean"
+              ]
+            },
+            "description": "Given to create(params), or set on the FMU's parameters by name before initialisation"
+          },
+          "step": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "description": "Seconds of simulated time per exchange; default: every instant"
+          },
+          "inputs": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "gpio": {
+                  "type": "string",
+                  "description": "A GPIO endpoint: the level flight software last wrote (1 or 0)"
+                },
+                "model": {
+                  "type": "string",
+                  "description": "A model of the manifest: its value 'key' (model_get)"
+                },
+                "key": {
+                  "type": "string",
+                  "description": "The model's key (text of a ScriptedByteStream, reg.<offset> of a RegisterFile, a register of a RegisterMapI2c, ...)"
+                },
+                "register": {
+                  "type": "string",
+                  "description": "A register endpoint: the register at 'offset', read without a flight read"
+                },
+                "offset": {
+                  "type": [
+                    "integer",
+                    "string"
+                  ],
+                  "description": "Register offset (decimal or \"0x...\")"
+                },
+                "scale": {
+                  "type": "number",
+                  "description": "value * scale + add"
+                },
+                "add": {
+                  "type": "number",
+                  "description": "value * scale + add"
+                }
+              }
+            },
+            "description": "The plant's inputs by name: where each is read, after an instant"
+          },
+          "outputs": {
+            "type": "object",
+            "additionalProperties": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "gpio": {
+                      "type": "string",
+                      "description": "A GPIO endpoint: driven as an input of flight software (an edge when the level changes)"
+                    },
+                    "model": {
+                      "type": "string",
+                      "description": "A model of the manifest: model_set of 'key'"
+                    },
+                    "key": {
+                      "type": "string",
+                      "description": "The model's key (text of a ScriptedByteStream, reg.<offset> of a RegisterFile, a register of a RegisterMapI2c, ...)"
+                    },
+                    "register": {
+                      "type": "string",
+                      "description": "A register endpoint: reg_set of the register at 'offset'"
+                    },
+                    "offset": {
+                      "type": [
+                        "integer",
+                        "string"
+                      ],
+                      "description": "Register offset (decimal or \"0x...\")"
+                    },
+                    "i2c": {
+                      "type": "string",
+                      "description": "An I2C endpoint: i2c_reg_set of register 'reg' of the register-addressed model at 'addr'"
+                    },
+                    "addr": {
+                      "type": [
+                        "integer",
+                        "string"
+                      ],
+                      "description": "I2C address"
+                    },
+                    "reg": {
+                      "type": [
+                        "integer",
+                        "string"
+                      ],
+                      "description": "Register of the I2C model"
+                    },
+                    "bytes": {
+                      "type": "string",
+                      "description": "A byte stream endpoint: the 'format'ted text injected when it changes"
+                    },
+                    "scale": {
+                      "type": "number",
+                      "description": "value * scale + add"
+                    },
+                    "add": {
+                      "type": "number",
+                      "description": "value * scale + add"
+                    },
+                    "round": {
+                      "type": "boolean",
+                      "description": "To the nearest whole number (implied for registers)"
+                    },
+                    "format": {
+                      "type": "string",
+                      "description": "Python format string of the value, e.g. \"$TEMP,{:.1f}\\n\""
+                    },
+                    "above": {
+                      "type": "number",
+                      "description": "A threshold: true while the value is above it"
+                    },
+                    "below": {
+                      "type": "number",
+                      "description": "A threshold: true while the value is below it"
+                    },
+                    "hysteresis": {
+                      "type": "number",
+                      "minimum": 0,
+                      "description": "How far back past the threshold the value must go to change again"
+                    }
+                  }
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "gpio": {
+                        "type": "string",
+                        "description": "A GPIO endpoint: driven as an input of flight software (an edge when the level changes)"
+                      },
+                      "model": {
+                        "type": "string",
+                        "description": "A model of the manifest: model_set of 'key'"
+                      },
+                      "key": {
+                        "type": "string",
+                        "description": "The model's key (text of a ScriptedByteStream, reg.<offset> of a RegisterFile, a register of a RegisterMapI2c, ...)"
+                      },
+                      "register": {
+                        "type": "string",
+                        "description": "A register endpoint: reg_set of the register at 'offset'"
+                      },
+                      "offset": {
+                        "type": [
+                          "integer",
+                          "string"
+                        ],
+                        "description": "Register offset (decimal or \"0x...\")"
+                      },
+                      "i2c": {
+                        "type": "string",
+                        "description": "An I2C endpoint: i2c_reg_set of register 'reg' of the register-addressed model at 'addr'"
+                      },
+                      "addr": {
+                        "type": [
+                          "integer",
+                          "string"
+                        ],
+                        "description": "I2C address"
+                      },
+                      "reg": {
+                        "type": [
+                          "integer",
+                          "string"
+                        ],
+                        "description": "Register of the I2C model"
+                      },
+                      "bytes": {
+                        "type": "string",
+                        "description": "A byte stream endpoint: the 'format'ted text injected when it changes"
+                      },
+                      "scale": {
+                        "type": "number",
+                        "description": "value * scale + add"
+                      },
+                      "add": {
+                        "type": "number",
+                        "description": "value * scale + add"
+                      },
+                      "round": {
+                        "type": "boolean",
+                        "description": "To the nearest whole number (implied for registers)"
+                      },
+                      "format": {
+                        "type": "string",
+                        "description": "Python format string of the value, e.g. \"$TEMP,{:.1f}\\n\""
+                      },
+                      "above": {
+                        "type": "number",
+                        "description": "A threshold: true while the value is above it"
+                      },
+                      "below": {
+                        "type": "number",
+                        "description": "A threshold: true while the value is below it"
+                      },
+                      "hysteresis": {
+                        "type": "number",
+                        "minimum": 0,
+                        "description": "How far back past the threshold the value must go to change again"
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            "description": "The plant's outputs by name: where each is written (one place, or a list), before the next instant, when it changes"
+          },
+          "socket": {
+            "description": "A plant served in a process of its own, over the plant socket protocol (fprime_wsts.plant_socket): its address, or the address and the command that starts the server",
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": "^(tcp:|unix:)"
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "address"
+                ],
+                "properties": {
+                  "address": {
+                    "type": "string",
+                    "pattern": "^(tcp:|unix:)",
+                    "description": "tcp:<host>:<port>, tcp:<port> or unix:<path>; port 0: a free port, chosen at run time"
+                  },
+                  "command": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": [
+                        "string",
+                        "number"
+                      ]
+                    },
+                    "description": "The server's command line, run in the manifest's directory; {address} and {port} are replaced"
+                  }
+                }
+              }
+            ]
+          },
+          "fortytwo": {
+            "description": "NASA's 42, stepped over its TXRX socket (fprime_wsts.fortytwo): its case directory, or the case and 42's executable",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "case"
+                ],
+                "properties": {
+                  "case": {
+                    "type": "string",
+                    "description": "The case directory (Inp_Sim.txt, Inp_IPC.txt), relative to the manifest"
+                  },
+                  "executable": {
+                    "type": "string",
+                    "description": "42's executable; default: $FORTYTWO, else 42 on the PATH. A path starting with ./ or ../ is relative to the manifest"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "oneOf": [
+          {
+            "required": [
+              "python"
+            ]
+          },
+          {
+            "required": [
+              "fmu"
+            ]
+          },
+          {
+            "required": [
+              "socket"
+            ]
+          },
+          {
+            "required": [
+              "fortytwo"
+            ]
+          }
+        ]
+      }
     }
   },
   "additionalProperties": false,

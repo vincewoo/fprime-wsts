@@ -114,7 +114,7 @@ def test_free_ports_replace_the_fixed_ones(tmp_path):
         assert free.bridge.startswith("tcp:") and len(set(ports)) == 3 and not {50100, 50000, 5000} & set(ports)
         first, second = free.zmq_transport
         assert first.startswith("ipc://") and first.endswith("/in") and second.endswith("/out")
-        assert free.addresses() == {"bridge": free.bridge, "gds_port": free.gds_port,
+        assert free.addresses() == {"bridge": free.bridge, "directory": str(free.directory), "gds_port": free.gds_port,
                                     "gds_gui": f"http://127.0.0.1:{free.gds_gui}/", "zmq_transport": free.zmq_transport,
                                     "dictionary": str(free.dictionary) if free.dictionary else None}
     finally:
@@ -124,7 +124,7 @@ def test_free_ports_replace_the_fixed_ones(tmp_path):
     assert Simulation(tmp_path, bridge="tcp:6000", auto_ports=True).bridge == "tcp:6000"
     assert auto_bridge("unix:/tmp/b.sock") == "unix:/tmp/b.sock" and auto_bridge("none") == "none"
     assert auto_bridge("tcp:0.0.0.0:50100").startswith("tcp:0.0.0.0:")
-    assert Simulation(tmp_path, auto_ports=True).addresses().keys() == {"bridge"}, "no GDS, no GDS ports"
+    assert Simulation(tmp_path, auto_ports=True).addresses().keys() == {"bridge", "directory"}, "no GDS, no GDS ports"
 
 
 def test_the_gds_gets_sockets_of_its_own_when_asked():
@@ -575,3 +575,37 @@ def test_it_does_nothing_outside_the_main_thread():
     thread.start()
     thread.join()
     assert result == ["ran"]
+
+
+def test_merge_options_of_the_system_reach_the_merge_and_soften_the_version_check(tmp_path, monkeypatch):
+    from fprime_wsts import runner
+
+    system = tmp_path / "S"
+    for name, version in (("cdh", "abc"), ("payload", "abc-dirty")):
+        binary = system / name / "build-artifacts" / "Linux" / name / "bin" / name
+        binary.parent.mkdir(parents=True)
+        binary.write_text("")
+        binary.chmod(0o755)
+        (system / name / "wsts-report.json").write_text(json.dumps({"time": {"mode": "realtime"}}))
+        dictionary = binary.parent.parent / "dict" / f"{name}Dictionary.json"
+        dictionary.parent.mkdir()
+        dictionary.write_text(json.dumps({"metadata": {"projectVersion": version, "frameworkVersion": "v4.4.2"}}))
+    description = {"system": "S", "ground": "cdh", "links": [],
+                   "elements": [{"name": "cdh", "directory": "cdh", "bridge": "none"},
+                                {"name": "payload", "directory": "payload", "bridge": "none"}]}
+    merged = []
+    monkeypatch.setattr(runner.shutil, "which", lambda name: "/bin/fprime-merge-dictionary")
+    monkeypatch.setattr(runner.subprocess, "run", lambda command, **kwargs: merged.append(command)
+                        or subprocess.CompletedProcess(command, 0))
+
+    (system / "wsts-system.json").write_text(json.dumps(description))
+    with pytest.raises(WstsError, match="different states of the checkout"):
+        runner.SystemSimulation(system).merge_dictionaries()
+    assert merged == []
+
+    options = ["--permissive", "--prefer-primary", "--namespace-all"]
+    (system / "wsts-system.json").write_text(json.dumps({**description, "merge": options}))
+    runner.SystemSimulation(system).merge_dictionaries()
+    (command,) = merged
+    assert command[command.index("--output") + 2:command.index("--output") + 5] == options
+    assert [Path(path).name for path in command[-2:]] == ["cdhDictionary.json", "payloadDictionary.json"]

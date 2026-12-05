@@ -68,6 +68,7 @@ std::string LinkDatagram::deliverDue(std::uint64_t beforeNs, std::chrono::steady
     }
     for (const Bytes& data : due) {
         Bus::get().byteStreamInject(m_endpoint, data, "link");
+        Control::get().settleDelivery();
     }
     return late;
 }
@@ -217,7 +218,7 @@ void LinkDatagram::flushOutbox() {
 
 void LinkDatagram::onBytes(const Bytes& tx, ByteSink& reply) {
     (void)reply;
-    const std::uint64_t now = Control::get().elapsedNs();
+    const std::uint64_t now = Control::get().sendTimeNs();
     std::lock_guard<std::mutex> lock(m_sendMutex);
     // An older message still waits for the peer's socket: this one goes behind it, so that
     // the order flight software sent them in is the order the peer reads them in

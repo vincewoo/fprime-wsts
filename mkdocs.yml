@@ -118,12 +118,15 @@ nav:
           - 6. Run the Simulation: user-guide/run.md
       - Simulating Hardware:
           - Device Models: user-guide/device-models.md
+          - Dynamics Simulators: user-guide/dynamics.md
           - Register Blocks and Interrupts: user-guide/registers.md
+          - SpaceWire: user-guide/spacewire.md
           - Simulators as F´ Components: user-guide/simulators.md
           - Writing Surrogates: user-guide/surrogates.md
       - Operating a Simulation:
           - Control and Fault Injection: user-guide/control.md
           - Scenarios, Recording and Replay: user-guide/scenarios.md
+          - Snapshots: user-guide/snapshots.md
           - Testing with pytest: user-guide/testing.md
       - Larger Projects:
           - Multi-Computer Systems: user-guide/systems.md
@@ -136,6 +139,9 @@ nav:
       - Design: design.md
       - Fidelity: fidelity.md
       - Stepped Time (draft): stepped-time.md
+      - Snapshots (design): snapshots.md
+      - Dynamics Simulators (design): dynamics.md
+      - DARTS Coupling (draft): darts.md
       - Systems: systems.md
       - Surrogates and Device Models: surrogate-guide.md
       - Converting Other Targets: vxworks-conversion.md

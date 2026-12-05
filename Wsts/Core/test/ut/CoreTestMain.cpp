@@ -7,6 +7,7 @@
 
 #include <unistd.h>
 #include <arpa/inet.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <sys/stat.h>
@@ -27,6 +28,7 @@
 #include <Wsts/Core/Activity.hpp>
 #include <Wsts/Core/Control.hpp>
 #include <Wsts/Core/Dma.hpp>
+#include <Wsts/Core/GroundRelay.hpp>
 #include <Wsts/Core/Link.hpp>
 #include <Wsts/Core/LinkDatagram.hpp>
 #include <Wsts/Core/LinkRegistry.hpp>
@@ -353,6 +355,327 @@ TEST_F(CoreTest, ByteStreamDropDuplicateAndInject) {
     EXPECT_EQ(received[1], text("AB"));
 }
 
+// ----------------------------------------------------------------------
+// Packets (a SpaceWire network)
+// ----------------------------------------------------------------------
+
+namespace {
+//! A node that keeps what it receives and answers each packet with `reply`, if any
+class TestPacketNode : public Wsts::PacketDevice {
+  public:
+    void onPacket(const Bytes& packet, Wsts::PacketSink& sink) override {
+        packets.push_back(packet);
+        if (!reply.empty()) {
+            sink.send(reply);
+        }
+    }
+    std::vector<Bytes> packets;
+    Bytes reply;
+};
+
+//! Flight software's side of a packet endpoint
+struct PacketFlight {
+    explicit PacketFlight(const std::string& endpoint) {
+        Bus::get().bindPacket(endpoint, [this](const Bytes& packet) { received.push_back(packet); });
+    }
+    std::vector<Bytes> received;
+};
+
+Bytes bytes(std::initializer_list<int> values) {
+    Bytes out;
+    for (int v : values) {
+        out.push_back(static_cast<std::uint8_t>(v));
+    }
+    return out;
+}
+}  // namespace
+
+TEST_F(CoreTest, APacketIsRoutedByItsLogicalAddressAndAnswered) {
+    PacketFlight flight("spw");
+    TestPacketNode instrument;
+    TestPacketNode other;
+    instrument.reply = bytes({0x20, 0x01, 0xAA});
+    Bus::get().attachPacket("spw", 0xFE, &instrument);
+    Bus::get().attachPacket("spw", 0x40, &other);
+    // Two path address bytes, consumed by the routers on the way; the node keeps its logical address
+    EXPECT_EQ(Bus::get().packetSend("spw", bytes({0x03, 0x01, 0xFE, 0x01, 0x42})), 0);
+    ASSERT_EQ(instrument.packets.size(), 1u);
+    EXPECT_EQ(instrument.packets[0], bytes({0xFE, 0x01, 0x42}));
+    EXPECT_TRUE(other.packets.empty());
+    ASSERT_EQ(flight.received.size(), 1u) << "the reply, during the send";
+    EXPECT_EQ(flight.received[0], bytes({0x20, 0x01, 0xAA}));
+    // The route of a packet
+    std::size_t start = 0;
+    std::uint32_t logical = 0;
+    EXPECT_TRUE(Bus::packetRoute(bytes({0x05, 0x41, 0x00}), start, logical));
+    EXPECT_EQ(start, 1u);
+    EXPECT_EQ(logical, 0x41u);
+    EXPECT_FALSE(Bus::packetRoute(bytes({0x01, 0x02}), start, logical)) << "path addresses only";
+}
+
+TEST_F(CoreTest, APacketNothingReceivesIsUnansweredAndAnyAddressTakesTheRest) {
+    PacketFlight flight("spw");
+    EXPECT_EQ(Bus::get().packetSend("spw", bytes({0x50, 0x01})), 0) << "a sender cannot tell";
+    EXPECT_EQ(Bus::get().packetSend("spw", bytes({0x01})), 0) << "no logical address";
+    const auto traffic = Bus::get().traffic().at("spw");
+    EXPECT_EQ(traffic.unanswered, 2u);
+    EXPECT_EQ(traffic.byAddress.at(0x50).unanswered, 1u);
+    EXPECT_EQ(traffic.byAddress.count(0x01), 0u) << "a packet without a logical address has no address";
+    Wsts::SimEvent event;
+    std::vector<std::string> unanswered;
+    while (Control::get().popEvent(event)) {
+        if (event.code == Wsts::SimEvent::UNANSWERED) {
+            unanswered.push_back(event.text + "@" + std::to_string(event.a));
+        }
+    }
+    EXPECT_EQ(unanswered[0], "packet@80");
+
+    TestPacketNode fallback;
+    TestPacketNode named;
+    Bus::get().attachPacket("spw", Wsts::PACKET_ANY_ADDRESS, &fallback);
+    Bus::get().attachPacket("spw", 0x60, &named);
+    (void)Bus::get().packetSend("spw", bytes({0x50, 0x02}));
+    (void)Bus::get().packetSend("spw", bytes({0x60, 0x03}));
+    EXPECT_EQ(fallback.packets, (std::vector<Bytes>{bytes({0x50, 0x02})}));
+    EXPECT_EQ(named.packets, (std::vector<Bytes>{bytes({0x60, 0x03})}));
+    Bus::get().detachPacket("spw", 0x60, &fallback);  // not the node there: nothing happens
+    (void)Bus::get().packetSend("spw", bytes({0x60, 0x04}));
+    EXPECT_EQ(named.packets.size(), 2u);
+    Bus::get().detachPacket("spw", 0x60, &named);
+    (void)Bus::get().packetSend("spw", bytes({0x60, 0x05}));
+    EXPECT_EQ(fallback.packets.size(), 2u) << "the rest of the addresses";
+
+    // A node that stands in for another gives the address back
+    TestPacketNode standIn;
+    EXPECT_EQ(Bus::get().attachPacket("spw", 0x60, &named), nullptr);
+    EXPECT_EQ(Bus::get().attachPacket("spw", 0x60, &standIn), &named);
+    (void)Bus::get().packetSend("spw", bytes({0x60, 0x06}));
+    EXPECT_EQ(standIn.packets.size(), 1u);
+    Bus::get().replacePacket("spw", 0x60, &standIn, &named);
+    (void)Bus::get().packetSend("spw", bytes({0x60, 0x07}));
+    EXPECT_EQ(named.packets.back(), bytes({0x60, 0x07}));
+}
+
+TEST_F(CoreTest, PacketFaultsAndInjection) {
+    PacketFlight flight("spw");
+    TestPacketNode node;
+    Bus::get().attachPacket("spw", 0x40, &node);
+    ASSERT_TRUE(run(R"({"op": "fault_set", "endpoint": "spw", "kind": "error", "arg": 7, "dir": "to_device", "count": 1})"));
+    EXPECT_EQ(Bus::get().packetSend("spw", bytes({0x40, 0x01})), 7);
+    EXPECT_TRUE(node.packets.empty());
+    ASSERT_TRUE(run(R"({"op": "fault_set", "endpoint": "spw", "kind": "drop", "dir": "to_device", "count": 1})"));
+    EXPECT_EQ(Bus::get().packetSend("spw", bytes({0x40, 0x02})), 0);
+    EXPECT_TRUE(node.packets.empty());
+    EXPECT_EQ(Bus::get().traffic().at("spw").unanswered, 0u) << "lost, not unanswered";
+    ASSERT_TRUE(run(R"({"op": "fault_set", "endpoint": "spw", "kind": "duplicate", "dir": "to_device", "count": 1})"));
+    (void)Bus::get().packetSend("spw", bytes({0x40, 0x03}));
+    EXPECT_EQ(node.packets.size(), 2u);
+    // Corrupting the address sends the packet astray
+    ASSERT_TRUE(run(R"({"op": "fault_set", "endpoint": "spw", "kind": "corrupt", "arg": 1, "dir": "to_device", "count": 1})"));
+    (void)Bus::get().packetSend("spw", bytes({0x40, 0x04}));
+    EXPECT_EQ(node.packets.size(), 2u);
+    EXPECT_EQ(Bus::get().traffic().at("spw").byAddress.at(0x41).unanswered, 1u);
+
+    std::string error;
+    EXPECT_FALSE(run(R"({"op": "inject_packet", "endpoint": "spw", "data": ""})", &error));
+    EXPECT_FALSE(run(R"({"op": "inject_packet", "endpoint": "nowhere", "data": "20"})", &error));
+    ASSERT_TRUE(run(R"({"op": "fault_set", "endpoint": "spw", "kind": "drop", "dir": "to_flight", "count": 1})"));
+    ASSERT_TRUE(run(R"({"op": "inject_packet", "endpoint": "spw", "data": "2001"})"));
+    EXPECT_TRUE(flight.received.empty());
+    ASSERT_TRUE(run(R"({"op": "inject_packet", "endpoint": "spw", "data": "200102"})"));
+    EXPECT_EQ(flight.received, (std::vector<Bytes>{bytes({0x20, 0x01, 0x02})}));
+}
+
+TEST_F(CoreTest, PacketsAreRecordedAndTheirAnswersReplayed) {
+    const std::string path = tempFile("packets.jsonl");
+    PacketFlight flight("spw");
+    TestPacketNode node;
+    node.reply = bytes({0x20, 0x99});
+    Bus::get().attachPacket("spw", 0x40, &node);
+    ASSERT_TRUE(run(R"({"op": "record_start", "path": ")" + path + R"("})"));
+    Control::get().onTick();
+    (void)Bus::get().packetSend("spw", bytes({0x02, 0x40, 0x07}));
+    ASSERT_TRUE(run(R"({"op": "record_stop"})"));
+    std::ifstream file(path);
+    std::vector<std::string> lines;
+    std::string line;
+    while (std::getline(file, line)) {
+        lines.push_back(line);
+    }
+    ASSERT_EQ(lines.size(), 2u);
+    EXPECT_EQ(lines[0], R"({"addr":64,"data":"024007","endpoint":"spw","rec":"pkt_tx","src":"flight","status":0,"tick":1})");
+    EXPECT_EQ(lines[1], R"({"data":"2099","endpoint":"spw","rec":"pkt_rx","src":"model","tick":1})");
+
+    // Responses: the recorded answer reaches flight software, and the node is bypassed
+    flight.received.clear();
+    node.packets.clear();
+    ASSERT_TRUE(run(R"({"op": "scenario_load", "path": ")" + path + R"(", "mode": "responses"})"));
+    ASSERT_TRUE(run(R"({"op": "scenario_start"})"));
+    (void)Bus::get().packetSend("spw", bytes({0x02, 0x40, 0x07}));
+    EXPECT_TRUE(node.packets.empty());
+    EXPECT_TRUE(flight.received.empty()) << "the node's live answer is not given";
+    Control::get().onTick();
+    EXPECT_EQ(flight.received, (std::vector<Bytes>{bytes({0x20, 0x99})}));
+    std::remove(path.c_str());
+}
+
+// ----------------------------------------------------------------------
+// The RMAP target (ECSS-E-ST-50-52C)
+// ----------------------------------------------------------------------
+
+namespace {
+//! An RMAP command as an initiator writes it: target, protocol 1, instruction, key, reply
+//! address, initiator, transaction ID, extended address, address, length, header CRC, and for
+//! a write or read-modify-write the data and its CRC
+Bytes rmapCommand(std::uint8_t target, std::uint8_t code, std::uint8_t key, const Bytes& replyAddress,
+                  std::uint8_t initiator, std::uint16_t transaction, std::uint32_t address, std::uint32_t length,
+                  const Bytes& data = Bytes(), bool withData = false) {
+    const auto replyWords = static_cast<std::uint8_t>((replyAddress.size() + 3) / 4);
+    Bytes out{target, 0x01, static_cast<std::uint8_t>(0x40 | (code << 2) | replyWords), key};
+    for (std::size_t i = replyAddress.size(); i < replyWords * 4U; i++) {
+        out.push_back(0x00);  // padding first
+    }
+    out.insert(out.end(), replyAddress.begin(), replyAddress.end());
+    out.push_back(initiator);
+    out.push_back(static_cast<std::uint8_t>(transaction >> 8));
+    out.push_back(static_cast<std::uint8_t>(transaction));
+    out.push_back(0x00);
+    for (int shift = 24; shift >= 0; shift -= 8) {
+        out.push_back(static_cast<std::uint8_t>(address >> shift));
+    }
+    for (int shift = 16; shift >= 0; shift -= 8) {
+        out.push_back(static_cast<std::uint8_t>(length >> shift));
+    }
+    out.push_back(Wsts::rmapCrc(out));
+    if (withData) {
+        out.insert(out.end(), data.begin(), data.end());
+        out.push_back(Wsts::rmapCrc(data));
+    }
+    return out;
+}
+
+constexpr std::uint8_t WRITE_VERIFY_ACK_INC = 0xF;  // 1111
+constexpr std::uint8_t WRITE_ACK_INC = 0xB;         // 1011
+constexpr std::uint8_t WRITE_INC = 0x9;             // 1001: no reply
+constexpr std::uint8_t READ_INC = 0x3;              // 0011
+constexpr std::uint8_t RMW = 0x7;                   // 0111
+
+struct RmapBench {
+    RmapBench() : flight("spw") {
+        Bus::get().attachPacket("spw", 0xFE, &target);
+    }
+    //! The reply to one command, or empty
+    Bytes send(const Bytes& command) {
+        flight.received.clear();
+        (void)Bus::get().packetSend("spw", command);
+        return flight.received.empty() ? Bytes() : flight.received.front();
+    }
+    PacketFlight flight;
+    Wsts::RmapTarget target;
+};
+}  // namespace
+
+TEST_F(CoreTest, TheRmapCrcIsTheStandardsOne) {
+    // The table of ECSS-E-ST-50-52C starts 00 91 E3 72
+    EXPECT_EQ(Wsts::rmapCrc(bytes({0x01})), 0x91);
+    EXPECT_EQ(Wsts::rmapCrc(bytes({0x02})), 0xE3);
+    EXPECT_EQ(Wsts::rmapCrc(bytes({0x03})), 0x72);
+    // Packets of fprime-community's CommLib decode tests: a write reply and a write command header
+    EXPECT_EQ(Wsts::rmapCrc(bytes({0x54, 0x01, 0x28, 0x00, 0x76, 0x00, 0x05})), 0xC4);
+    EXPECT_EQ(Wsts::rmapCrc(bytes({0x54, 0x01, 0x70, 0x00, 0x76, 0x00, 0x05, 0x00, 0, 0, 0, 1, 0, 0, 1})), 0xF0);
+}
+
+TEST_F(CoreTest, AnRmapTargetIsWrittenAndReadBack) {
+    RmapBench bench;
+    ASSERT_TRUE(bench.target.set("key", "0x20"));
+    ASSERT_TRUE(bench.target.set("base", "0x1000"));
+    // A verified, acknowledged write; the reply comes back by the path the command gave
+    const Bytes write = rmapCommand(0xFE, WRITE_VERIFY_ACK_INC, 0x20, bytes({0x03}), 0x67, 0x1234, 0x1010, 4,
+                                    bytes({0xDE, 0xAD, 0xBE, 0xEF}), true);
+    const Bytes ack = bench.send(write);
+    // Path 03 (the reply address, its padding dropped), initiator 67, protocol 1, instruction
+    // as a reply (00 1111 01), status 0, target FE, transaction 1234, header CRC
+    Bytes expected = bytes({0x03, 0x67, 0x01, 0x3D, 0x00, 0xFE, 0x12, 0x34});
+    expected.push_back(Wsts::rmapCrc(expected.data() + 1, expected.size() - 1));
+    EXPECT_EQ(ack, expected);
+    EXPECT_EQ(bench.target.peek(0x1010, 4), bytes({0xDE, 0xAD, 0xBE, 0xEF}));
+
+    // A read of the same: reserved byte, length, header CRC, data, data CRC
+    const Bytes data = bench.send(rmapCommand(0xFE, READ_INC, 0x20, Bytes(), 0x67, 0x0002, 0x100E, 6));
+    ASSERT_EQ(data.size(), 12u + 6u + 1u);
+    EXPECT_EQ(data[0], 0x67) << "no reply address: straight to the initiator's logical address";
+    EXPECT_EQ(data[2], 0x0C) << "the command's instruction as a reply: 00, command 0011, no reply address words";
+    EXPECT_EQ(data[3], 0x00);
+    EXPECT_EQ(bytes({data[8], data[9], data[10]}), bytes({0, 0, 6}));
+    EXPECT_EQ(data[11], Wsts::rmapCrc(data.data(), 11));
+    EXPECT_EQ(Bytes(data.begin() + 12, data.begin() + 18), bytes({0x00, 0x00, 0xDE, 0xAD, 0xBE, 0xEF}));
+    EXPECT_EQ(data[18], Wsts::rmapCrc(data.data() + 12, 6));
+    EXPECT_EQ(bench.target.commands(), 2u);
+
+    // A write that asks for no reply gets none
+    EXPECT_TRUE(bench.send(rmapCommand(0xFE, WRITE_INC, 0x20, Bytes(), 0x67, 3, 0x1000, 1, bytes({0x55}), true)).empty());
+    EXPECT_EQ(bench.target.peek(0x1000, 1), bytes({0x55}));
+}
+
+TEST_F(CoreTest, AnRmapTargetReportsWhatTheStandardSays) {
+    RmapBench bench;
+    ASSERT_TRUE(bench.target.set("size", "0x100"));
+    ASSERT_TRUE(bench.target.set("mem.0x10", "0x11 0x22 0x33 0x44"));
+    const auto status = [&bench](const Bytes& command) {
+        const Bytes reply = bench.send(command);
+        return reply.size() > 3 ? static_cast<int>(reply[3]) : -1;
+    };
+    EXPECT_EQ(status(rmapCommand(0xFE, READ_INC, 0x07, Bytes(), 0x67, 1, 0x10, 4)), 3) << "wrong key";
+    EXPECT_EQ(status(rmapCommand(0xFE, READ_INC, 0x00, Bytes(), 0x67, 1, 0xFE, 4)), 10) << "past the end";
+    EXPECT_EQ(status(rmapCommand(0xFE, 0x6, 0x00, Bytes(), 0x67, 1, 0x10, 4)), 2) << "command code 0110 is not used";
+    EXPECT_EQ(status(rmapCommand(0xFE, 0x5, 0x00, Bytes(), 0x67, 1, 0x10, 4)), -1) << "0101 is not used either, and asks for no reply";
+    // A header CRC that is wrong: discarded, no reply
+    Bytes corrupt = rmapCommand(0xFE, READ_INC, 0x00, Bytes(), 0x67, 1, 0x10, 4);
+    corrupt.back() ^= 0x01;
+    EXPECT_EQ(status(corrupt), -1);
+    EXPECT_EQ(bench.target.discarded(), 1u);
+    EXPECT_EQ(status(bytes({0xFE, 0x02, 0x00})), -1) << "another protocol";
+
+    // A data CRC that is wrong: a verified write writes nothing, an unverified one writes
+    Bytes verified = rmapCommand(0xFE, WRITE_VERIFY_ACK_INC, 0, Bytes(), 0x67, 2, 0x10, 2, bytes({0xAA, 0xBB}), true);
+    verified.back() ^= 0xFF;
+    EXPECT_EQ(status(verified), 4);
+    EXPECT_EQ(bench.target.peek(0x10, 2), bytes({0x11, 0x22}));
+    Bytes unverified = rmapCommand(0xFE, WRITE_ACK_INC, 0, Bytes(), 0x67, 3, 0x10, 2, bytes({0xAA, 0xBB}), true);
+    unverified.back() ^= 0xFF;
+    EXPECT_EQ(status(unverified), 4);
+    EXPECT_EQ(bench.target.peek(0x10, 2), bytes({0xAA, 0xBB}));
+    Bytes early = rmapCommand(0xFE, WRITE_ACK_INC, 0, Bytes(), 0x67, 4, 0x10, 4, bytes({1, 2, 3, 4}), true);
+    early.resize(early.size() - 2);
+    EXPECT_EQ(status(early), 5) << "the packet ended before its data";
+    Bytes extra = rmapCommand(0xFE, WRITE_ACK_INC, 0, Bytes(), 0x67, 5, 0x10, 1, bytes({1}), true);
+    extra.push_back(0x00);
+    EXPECT_EQ(status(extra), 6);
+
+    // Read-modify-write: the old value comes back, the masked bits change
+    const Bytes rmw = bench.send(rmapCommand(0xFE, RMW, 0, Bytes(), 0x67, 6, 0x12, 4, bytes({0xFF, 0x00, 0x0F, 0xF0}), true));
+    ASSERT_GE(rmw.size(), 15u);
+    EXPECT_EQ(rmw[3], 0);
+    EXPECT_EQ(Bytes(rmw.begin() + 12, rmw.begin() + 14), bytes({0x33, 0x44}));
+    EXPECT_EQ(bench.target.peek(0x12, 2), bytes({0x3F, 0x04}));
+    EXPECT_EQ(status(rmapCommand(0xFE, RMW, 0, Bytes(), 0x67, 7, 0x12, 3, bytes({1, 2, 3}), true)), 11);
+}
+
+TEST_F(CoreTest, AnRmapTargetsMemoryCanFollowASignal) {
+    RmapBench bench;
+    EXPECT_FALSE(bench.target.set("mem.0x20", "1000 as u16")) << "two bytes need their order";
+    EXPECT_FALSE(bench.target.set("mem.0x5000", "0x01")) << "outside memory";
+    ASSERT_TRUE(bench.target.set("mem.0x20", "1000 as u16be"));
+    EXPECT_EQ(bench.target.peek(0x20, 2), bytes({0x03, 0xE8}));
+    bench.target.onTick(1);
+    EXPECT_EQ(bench.target.peek(0x20, 2), bytes({0x03, 0xE8}));
+    // Flight software's write ends it
+    (void)bench.send(rmapCommand(0xFE, WRITE_ACK_INC, 0, Bytes(), 0x67, 1, 0x21, 1, bytes({0x00}), true));
+    ASSERT_TRUE(bench.target.set("mem.0x22", "7 as u8"));  // another one, elsewhere
+    bench.target.onTick(2);
+    EXPECT_EQ(bench.target.peek(0x20, 3), bytes({0x03, 0x00, 0x07}));
+}
+
 TEST_F(CoreTest, GpioStuckFault) {
     ASSERT_TRUE(run(R"({"op": "fault_set", "endpoint": "pin", "kind": "stuck", "arg": 1})"));
     bool level = false;
@@ -497,6 +820,138 @@ TEST_F(CoreTest, ATickIsTakenWhenTheLastOneIsFinished) {
     EXPECT_EQ(control.status().busyTicks, 0u);
     control.setStepped(false);  // lets the last tick go
     Wsts::Activity::get().end();
+}
+
+TEST_F(CoreTest, AnActionWhileTheDeploymentStopsDoesNotWaitForItsTasks) {
+    Control& control = Control::get();
+    control.setStepped(true);
+    // A task's work that will never finish: the task was told to exit
+    std::thread([]() { Wsts::Activity::get().begin(); }).join();
+    ASSERT_GT(Wsts::Activity::get().pendingElsewhere(), 0u);
+    control.beginStop();
+    EXPECT_TRUE(control.stopping());
+    const auto start = std::chrono::steady_clock::now();
+    {
+        Control::ActionGate gate;  // a ground relay's uplink, say
+    }
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(500))
+        << "not the step limit's ten seconds";
+    Wsts::Activity::get().end();
+    control.setStepped(false);
+    control.reset();
+    EXPECT_FALSE(control.stopping());
+}
+
+TEST_F(CoreTest, TickTimesKeepTheSlowestTicks) {
+    Wsts::TickTimes times;
+    const std::uint64_t ns[] = {100, 900, 300, 900, 50, 700, 1200, 200};
+    for (std::uint64_t i = 0; i < 8; i++) {
+        times.add(i + 1, ns[i], 800);
+    }
+    EXPECT_EQ(times.ticks, 8u);
+    EXPECT_EQ(times.maxNs, 1200u);
+    EXPECT_EQ(times.totalNs, 4350u);
+    EXPECT_EQ(times.overPeriod, 3u) << "900, 900 and 1200 ns against a period of 800";
+    ASSERT_EQ(times.slowest.size(), Wsts::TickTimes::SLOWEST);
+    const std::uint64_t ticks[] = {7, 2, 4, 6, 3};  // of two equal ticks the earlier first
+    for (std::size_t i = 0; i < Wsts::TickTimes::SLOWEST; i++) {
+        EXPECT_EQ(times.slowest[i].tick, ticks[i]) << "place " << i;
+    }
+    Wsts::JsonObj obj;
+    times.addTo(obj);
+    EXPECT_EQ(obj.num("ticks"), 8);
+    EXPECT_EQ(obj.num("over_period"), 3);
+    EXPECT_DOUBLE_EQ(obj.real("max_us"), 1.2);
+    EXPECT_EQ(obj.num("slowest.0.tick"), 7);
+    EXPECT_DOUBLE_EQ(obj.real("slowest.0.us"), 1.2);
+    EXPECT_EQ(obj.num("slowest.4.tick"), 3);
+    EXPECT_FALSE(obj.has("slowest.5.tick"));
+}
+
+TEST_F(CoreTest, SteppedTimeTimesItsTicksInHostTime) {
+    Control& control = Control::get();
+    std::atomic<std::uint64_t> slowTick{0};
+    // Flight software: one tick keeps a handler busy for 30 ms of host time
+    control.addTickListener([&slowTick](std::uint64_t tick, bool paused) {
+        if (!paused && tick == slowTick.load()) {
+            Wsts::Activity::get().begin();
+            std::thread([]() {
+                std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                Wsts::Activity::get().end();
+            }).detach();
+        }
+    });
+    {
+        Ticker realTime(1000);  // a period of 1 ms
+        ASSERT_TRUE(eventually([&control]() { return control.tick() >= 5; }));
+    }
+    EXPECT_EQ(control.tickTimes().ticks, 0u) << "real time is not timed";
+    // The tick source starts again in stepped time: one that is in the middle of a real-time
+    // wait when stepping begins takes its next tick unbracketed, and that tick is not timed
+    ASSERT_TRUE(run(R"({"op": "pause"})"));
+    ASSERT_TRUE(run(R"({"op": "set_stepped", "stepped": true})"));
+    Ticker ticker(1000);
+    const std::uint64_t first = control.tick() + 1;
+    slowTick.store(first + 2);
+    ASSERT_TRUE(run(R"({"op": "step", "ticks": 10})"));
+    ASSERT_TRUE(eventually([&control, first]() { return control.paused() && control.tick() == first + 9; }));
+    ASSERT_TRUE(eventually([&control]() { return control.tickTimes().ticks == 10; }));
+    const Wsts::TickTimes times = control.tickTimes();
+    ASSERT_FALSE(times.slowest.empty());
+    EXPECT_EQ(times.slowest[0].tick, first + 2) << "the tick whose work took longest";
+    EXPECT_GE(times.slowest[0].ns, 30000000u);
+    EXPECT_GE(times.overPeriod, 1u);
+    EXPECT_EQ(times.maxNs, times.slowest[0].ns);
+    control.setStepped(false);
+}
+
+TEST_F(CoreTest, InSteppedTimeAReplayAppliesRecordedActionsBetweenTheSameTicks) {
+    Control& control = Control::get();
+    // The tick at which flight software receives what a probe endpoint is given
+    std::vector<std::uint64_t> received_at;
+    Bus::get().bindByteStream("probe", [&received_at](const Bytes&) { received_at.push_back(Control::get().tick()); });
+    const std::string path = tempFile("between.jsonl");
+    ASSERT_TRUE(run(R"({"op": "pause"})"));
+    ASSERT_TRUE(run(R"({"op": "set_stepped", "stepped": true})"));
+    ASSERT_TRUE(run(R"({"op": "record_start", "path": ")" + path + R"("})"));
+    Ticker ticker(1000);
+    // A client between steps, as a test drives a paused simulation
+    ASSERT_TRUE(run(R"({"op": "step", "ticks": 5})"));
+    ASSERT_TRUE(eventually([&control]() { return control.paused() && control.tick() == 5; }));
+    ASSERT_TRUE(run(R"({"op": "inject_bytes", "endpoint": "probe", "text": "x"})"));
+    ASSERT_TRUE(run(R"({"op": "step", "ticks": 3})"));
+    ASSERT_TRUE(eventually([&control]() { return control.paused() && control.tick() == 8; }));
+    ASSERT_TRUE(run(R"({"op": "record_stop"})"));
+    ASSERT_EQ(received_at, (std::vector<std::uint64_t>{5})) << "between the fifth tick and the sixth";
+
+    // Recorded at the tick each takes effect in: the one after the last tick taken
+    std::ifstream file(path);
+    std::vector<std::pair<std::string, std::int64_t>> actions;
+    std::string line;
+    while (std::getline(file, line)) {
+        JsonObj obj;
+        std::string error;
+        ASSERT_TRUE(obj.parse(line, error)) << line;
+        if (obj.has("op")) {
+            actions.emplace_back(obj.str("op"), obj.num("tick"));
+        }
+    }
+    const std::vector<std::pair<std::string, std::int64_t>> expected = {
+        {"step", 1}, {"inject_bytes", 6}, {"step", 6}};
+    EXPECT_EQ(actions, expected);
+
+    // Replayed from where the run is (paused, at tick 8): the same steps and the bytes at
+    // the same place between two ticks, five ticks into the replay
+    ASSERT_TRUE(run(R"({"op": "scenario_load", "path": ")" + path + R"(", "mode": "stimulus"})"));
+    ASSERT_TRUE(run(R"({"op": "scenario_start"})"));
+    ASSERT_TRUE(eventually([&control]() { return control.paused() && control.tick() == 16; }))
+        << "a paused replay takes its first step itself; tick " << control.tick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    EXPECT_EQ(control.tick(), 16u) << "and pauses where the run it replays did";
+    EXPECT_EQ(received_at, (std::vector<std::uint64_t>{5, 13}));
+    EXPECT_EQ(control.status().scenarioState, Wsts::ScenarioState::COMPLETED);
+    control.setStepped(false);
+    std::remove(path.c_str());
 }
 
 TEST_F(CoreTest, ALimitPacesSteppedTime) {
@@ -966,12 +1421,14 @@ TEST_F(CoreTest, RecordingReplaysAsStimulusAndAsResponses) {
     ASSERT_TRUE(run(R"({"op": "record_stop"})"));
     received.clear();
 
-    // Stimulus replay: the injection happens again, at the same relative tick
+    // Stimulus replay: the injection happens again, at the tick it took effect in. It came
+    // after the second tick, so it is recorded at the third, the first that began after it
     ASSERT_TRUE(run(R"({"op": "scenario_load", "path": ")" + path + R"(", "mode": "stimulus"})"));
     EXPECT_EQ(Control::get().status().scenarioSteps, 1u);
     ASSERT_TRUE(run(R"({"op": "scenario_start"})"));
     Control::get().onTick();
-    EXPECT_TRUE(received.empty());
+    Control::get().onTick();
+    EXPECT_TRUE(received.empty()) << "not earlier than it happened";
     Control::get().onTick();
     ASSERT_EQ(received.size(), 1u);
     EXPECT_EQ(received[0], text("stim"));
@@ -1363,6 +1820,7 @@ TEST_F(RegisterTest, RecordingHoldsRegisterTrafficAndReplaysIt) {
     EXPECT_EQ(lines[5].str("rec"), "reg_irq");
     EXPECT_EQ(lines[5].str("src"), "inject");
     EXPECT_EQ(lines[6].str("op"), "irq_raise");
+    EXPECT_EQ(lines[6].num("tick"), 4) << "raised after the third tick: it takes effect in the fourth";
 
     // Stimulus replay: the injected interrupt happens again, the model's own does not
     interrupts.clear();
@@ -1372,6 +1830,8 @@ TEST_F(RegisterTest, RecordingHoldsRegisterTrafficAndReplaysIt) {
     for (int i = 0; i < 3; i++) {
         Control::get().onTick();
     }
+    EXPECT_EQ(interruptCount(), 0u);
+    Control::get().onTick();
     ASSERT_EQ(interruptCount(), 1u);
     EXPECT_EQ(interrupts[0], 9u);
 
@@ -1394,7 +1854,7 @@ TEST_F(RegisterTest, RecordingHoldsRegisterTrafficAndReplaysIt) {
     EXPECT_EQ(status, Wsts::RegisterStatus::OTHER_ERR);
     EXPECT_EQ(read32(0x14, &status), 0xFFFFFFFFu);
     EXPECT_EQ(status, Wsts::RegisterStatus::OTHER_ERR);
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 4; i++) {  // the injected interrupt is in the fourth tick
         Control::get().onTick();
     }
     ASSERT_EQ(interruptCount(), 2u) << "the model's interrupt from the recording, and the injected one";
@@ -1598,6 +2058,498 @@ TEST(RegisterTimeUnit, InterruptCyclesFlightAndRegistersFollowSimulatedTime) {
 }
 
 }  // namespace
+
+// ----------------------------------------------------------------------
+// The ground relay
+// ----------------------------------------------------------------------
+
+namespace {
+
+//! A ground system as the GDS is to the relay: it listens, and the relay connects
+class TestGround {
+  public:
+    TestGround() {
+        m_listener = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        address.sin_port = 0;
+        EXPECT_EQ(::bind(m_listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)), 0);
+        EXPECT_EQ(::listen(m_listener, 1), 0);
+        socklen_t size = sizeof(address);
+        EXPECT_EQ(::getsockname(m_listener, reinterpret_cast<sockaddr*>(&address), &size), 0);
+        port = ntohs(address.sin_port);
+    }
+    ~TestGround() {
+        this->drop();
+        (void)::close(m_listener);
+    }
+    std::string address() const { return "127.0.0.1:" + std::to_string(port); }
+    void accept() { m_fd = ::accept(m_listener, nullptr, nullptr); }
+    void drop() {
+        if (m_fd >= 0) {
+            (void)::close(m_fd);
+            m_fd = -1;
+        }
+    }
+    void send(const std::string& data) { EXPECT_EQ(::send(m_fd, data.data(), data.size(), 0), static_cast<ssize_t>(data.size())); }
+    //! What the relay downlinks within `ms` milliseconds
+    std::string receiveFor(int ms) {
+        std::string got;
+        char buffer[256];
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        while (std::chrono::steady_clock::now() < until) {
+            pollfd waiting{m_fd, POLLIN, 0};
+            if (::poll(&waiting, 1, 10) <= 0) {
+                continue;
+            }
+            const ssize_t n = ::recv(m_fd, buffer, sizeof(buffer), 0);
+            if (n <= 0) {
+                break;
+            }
+            got.append(buffer, static_cast<std::size_t>(n));
+        }
+        return got;
+    }
+    //! What the relay downlinked, until `size` bytes have come
+    std::string receive(std::size_t size) {
+        std::string got;
+        char buffer[256];
+        while (got.size() < size) {
+            const ssize_t n = ::recv(m_fd, buffer, sizeof(buffer), 0);
+            if (n <= 0) {
+                break;
+            }
+            got.append(buffer, static_cast<std::size_t>(n));
+        }
+        return got;
+    }
+    std::uint16_t port = 0;
+
+  private:
+    int m_listener = -1;
+    int m_fd = -1;
+};
+
+//! The flight side of the radio endpoint: what reached flight software
+struct TestRadio {
+    TestRadio() {
+        Bus::get().bindByteStream("radio", [this](const Bytes& data) {
+            std::lock_guard<std::mutex> lock(mutex);
+            received.append(data.begin(), data.end());
+        });
+    }
+    std::string got() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return received;
+    }
+    std::mutex mutex;
+    std::string received;
+};
+
+}  // namespace
+
+TEST_F(CoreTest, AGroundRelayCarriesTheGroundLinkBothWays) {
+    TestRadio radio;
+    TestGround ground;
+    Wsts::GroundRelay relay;
+    ASSERT_TRUE(relay.set("endpoint", "radio"));
+    EXPECT_FALSE(relay.set("address", "no port"));
+    ASSERT_TRUE(relay.set("address", ground.address()));
+    Bus::get().attachByteStream("radio", &relay);
+
+    // Before the ground system is there, downlink is held for it, and it reads the stream from
+    // its first byte
+    EXPECT_EQ(Bus::get().byteStreamSend("radio", text("early")), 0);
+    EXPECT_EQ(relay.heldBytes(), 5u);
+    EXPECT_EQ(relay.droppedBytes(), 0u);
+
+    relay.start();
+    ground.accept();
+    ASSERT_TRUE(eventually([&]() { return relay.up(); }));
+    EXPECT_EQ(ground.receive(5), "early");
+    EXPECT_EQ(relay.heldBytes(), 0u);
+    EXPECT_EQ(relay.downlinkBytes(), 5u);
+    EXPECT_EQ(Wsts::GroundRelay::active(), &relay);
+    EXPECT_FALSE(relay.set("address", "127.0.0.1:1")) << "configured before it starts";
+
+    // Downlink: the bytes flight software sends, as they are
+    EXPECT_EQ(Bus::get().byteStreamSend("radio", text("frame-1")), 0);
+    EXPECT_EQ(ground.receive(7), "frame-1");
+    EXPECT_EQ(relay.downlinkBytes(), 12u);
+
+    // Uplink: an action, recorded, and no INJECTED event for it
+    const std::string path = tempFile("ground.jsonl");
+    ASSERT_TRUE(run(R"({"op": "record_start", "path": ")" + path + R"("})"));
+    ground.send("cmd-1");
+    ASSERT_TRUE(eventually([&]() { return radio.got() == "cmd-1"; })) << radio.got();
+    ASSERT_TRUE(eventually([&]() { return relay.uplinkBytes() == 5u; }));
+    ASSERT_TRUE(run(R"({"op": "record_stop"})"));
+    Wsts::SimEvent event;
+    while (Control::get().popEvent(event)) {
+        EXPECT_NE(event.code, Wsts::SimEvent::INJECTED) << "the ground's commands are not injections";
+    }
+    std::ifstream file(path);
+    std::vector<JsonObj> lines;
+    std::string line;
+    while (std::getline(file, line)) {
+        JsonObj parsed;
+        std::string error;
+        ASSERT_TRUE(parsed.parse(line, error)) << error;
+        if (parsed.str("op") != "record_start") {
+            lines.push_back(parsed);
+        }
+    }
+    file.close();
+    ASSERT_EQ(lines.size(), 2u);
+    EXPECT_EQ(lines[0].str("rec"), "bs_rx");
+    EXPECT_EQ(lines[0].str("src"), "ground");
+    EXPECT_EQ(lines[1].str("op"), "inject_bytes");
+    EXPECT_EQ(lines[1].str("via"), "ground");
+    EXPECT_EQ(lines[1].str("data"), "636d642d31");
+
+    JsonObj status;
+    Wsts::GroundRelay::status(status);
+    EXPECT_TRUE(status.flag("ground.up"));
+    EXPECT_EQ(status.str("ground.endpoint"), "radio");
+    EXPECT_EQ(status.num("ground.uplink_bytes"), 5);
+    EXPECT_EQ(status.num("ground.connections"), 1);
+
+    // The ground system goes away: the relay connects again (the listener's backlog takes the
+    // connection at once, so it is not seen down for long)
+    EXPECT_EQ(relay.connections(), 1u);
+    ground.drop();
+    ground.accept();
+    ASSERT_TRUE(eventually([&]() { return relay.connections() == 2u && relay.up(); }));
+    EXPECT_EQ(Bus::get().byteStreamSend("radio", text("frame-2")), 0);
+    EXPECT_EQ(ground.receive(7), "frame-2");
+
+    relay.stop();
+    EXPECT_EQ(Wsts::GroundRelay::active(), nullptr);
+
+    // Replayed with recorded responses: the uplink is delivered once, from its action
+    radio.received.clear();
+    ASSERT_TRUE(run(R"({"op": "scenario_load", "path": ")" + path + R"(", "mode": "responses"})"));
+    ASSERT_TRUE(run(R"({"op": "scenario_start"})"));
+    for (int i = 0; i < 3; i++) {
+        Control::get().onTick();
+    }
+    ASSERT_TRUE(eventually([&]() { return radio.got() == "cmd-1"; })) << radio.got();
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    EXPECT_EQ(radio.got(), "cmd-1") << "not twice";
+    std::remove(path.c_str());
+}
+
+TEST_F(CoreTest, AGroundRelayDoesNotHearTheGroundUntilARestoreIsPastItsSnapshot) {
+    TestRadio radio;
+    TestGround ground;
+    Wsts::GroundRelay relay;
+    ASSERT_TRUE(relay.set("endpoint", "radio"));
+    ASSERT_TRUE(relay.set("address", ground.address()));
+    Bus::get().attachByteStream("radio", &relay);
+    const std::uint64_t snapshotTick = Control::get().tick() + 2;
+    ::setenv("WSTS_GROUND_HOLD_TICK", std::to_string(snapshotTick).c_str(), 1);
+    relay.start();
+    ::unsetenv("WSTS_GROUND_HOLD_TICK");
+    ground.accept();
+    ASSERT_TRUE(eventually([&]() { return relay.up(); }));
+
+    // The replay is under way: what the ground sends waits, and downlink still reaches it
+    ground.send("cmd-2");
+    while (Control::get().tick() < snapshotTick) {
+        Control::get().onTick();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    EXPECT_EQ(radio.got(), "") << "not while the replay is at the snapshot's tick";
+    EXPECT_EQ(relay.uplinkBytes(), 0u);
+    EXPECT_EQ(Bus::get().byteStreamSend("radio", text("tm")), 0);
+    EXPECT_EQ(ground.receive(2), "tm");
+
+    // Past it, the run is the ground's again
+    Control::get().onTick();
+    ASSERT_TRUE(eventually([&]() { return radio.got() == "cmd-2"; })) << radio.got();
+    relay.stop();
+}
+
+TEST_F(CoreTest, AModelCanBeTheFlightSideOfAGroundRelay) {
+    TestGround ground;
+    Wsts::GroundRelay relay;
+    ASSERT_TRUE(relay.set("endpoint", "radioGround"));
+    ASSERT_TRUE(relay.set("address", ground.address()));
+    Bus::get().attachByteStream("radioGround", &relay);
+
+    // A radio model: what it puts on the air goes to the ground, what the ground sends comes to it
+    std::mutex mutex;
+    std::string heard;
+    Wsts::GroundPort port;
+    EXPECT_FALSE(port.isOpen());
+    EXPECT_EQ(port.send(text("lost")), 0) << "not open: nothing is sent";
+    ASSERT_TRUE(port.open("radioGround", [&](const Bytes& data) {
+        std::lock_guard<std::mutex> lock(mutex);
+        heard.append(data.begin(), data.end());
+    }));
+    EXPECT_FALSE(port.open("elsewhere", [](const Bytes&) {})) << "one endpoint";
+    EXPECT_EQ(port.endpoint(), "radioGround");
+
+    EXPECT_EQ(port.send(text("beacon")), 0);  // before the ground system is there: held
+    relay.start();
+    ground.accept();
+    EXPECT_EQ(ground.receive(6), "beacon");
+    EXPECT_EQ(port.send(text("tm")), 0);
+    EXPECT_EQ(ground.receive(2), "tm");
+    ground.send("tc");
+    ASSERT_TRUE(eventually([&]() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return heard == "tc";
+    }));
+    EXPECT_EQ(relay.uplinkBytes(), 2u);
+
+    // Faults on the relay's endpoint act on the model's side as on a surrogate's
+    ASSERT_TRUE(run(R"({"op": "fault_set", "endpoint": "radioGround", "kind": "error", "dir": "to_device", "arg": 3})"));
+    EXPECT_EQ(port.send(text("x")), 3);
+    ASSERT_TRUE(run(R"({"op": "fault_clear"})"));
+
+    relay.stop();
+    port.close();
+    EXPECT_FALSE(port.isOpen());
+    EXPECT_FALSE(Bus::get().byteStreamBound("radioGround"));
+}
+
+//! A device on "link" that keeps what flight software sent it
+struct LinkSink : public Wsts::ByteStreamDevice {
+    void onBytes(const Bytes& tx, Wsts::ByteSink& reply) override {
+        (void)reply;
+        got.insert(got.end(), tx.begin(), tx.end());
+    }
+    Bytes got;
+};
+
+std::size_t bitsSet(const Bytes& data) {
+    std::size_t bits = 0;
+    for (const std::uint8_t b : data) {
+        bits += static_cast<std::size_t>(__builtin_popcount(b));
+    }
+    return bits;
+}
+
+TEST_F(CoreTest, BitErrorsFlipBitsAtTheirRateAndCountThemselves) {
+    LinkSink sink;
+    Bus::get().attachByteStream("link", &sink);
+    std::string error;
+    EXPECT_FALSE(run(R"({"op": "fault_set", "endpoint": "link", "kind": "bit_errors", "arg": 0})"));
+    // A bit error rate of 1e-3 over 80000 bits: about 80 flips, wherever the sends are cut
+    ASSERT_TRUE(run(R"({"op": "fault_set", "endpoint": "link", "kind": "bit_errors", "dir": "to_device", "arg": 1000})"));
+    for (int i = 0; i < 100; i++) {
+        EXPECT_EQ(Bus::get().byteStreamSend("link", Bytes(100, 0)), 0);
+    }
+    ASSERT_EQ(sink.got.size(), 10000u);
+    const std::size_t flips = bitsSet(sink.got);
+    EXPECT_GT(flips, 45u);
+    EXPECT_LT(flips, 125u);
+    // Only towards the device
+    received.clear();
+    Bus::get().byteStreamInject("uart", Bytes(100, 0));
+    ASSERT_TRUE(run(R"({"op": "fault_clear"})"));
+
+    // `count` counts errors: three, and the fault is gone
+    sink.got.clear();
+    ASSERT_TRUE(run(R"({"op": "fault_set", "endpoint": "link", "kind": "bit_errors", "arg": 50, "count": 3})"));
+    for (int i = 0; i < 20; i++) {
+        (void)Bus::get().byteStreamSend("link", Bytes(100, 0));
+    }
+    EXPECT_EQ(bitsSet(sink.got), 3u);
+    EXPECT_EQ(Bus::get().activeFaults(), 0u);
+    Bus::get().detach("link");
+}
+
+TEST_F(CoreTest, BurstErrorsReplaceRunsOfBytes) {
+    // Towards flight software, on the fixture's uart
+    ASSERT_TRUE(run(R"({"op": "fault_set", "endpoint": "uart", "kind": "burst_errors", "arg": 500, "count": 4})"));
+    for (int i = 0; i < 50; i++) {
+        Bus::get().byteStreamInject("uart", Bytes(200, 0));
+    }
+    Bytes all;
+    for (const Bytes& piece : received) {
+        all.insert(all.end(), piece.begin(), piece.end());
+    }
+    ASSERT_EQ(all.size(), 10000u);
+    std::size_t touched = 0;
+    std::size_t runs = 0;
+    for (std::size_t i = 0; i < all.size(); i++) {
+        if (all[i] != 0) {
+            touched++;
+            runs += (i == 0 || all[i - 1] == 0) ? 1 : 0;
+        }
+    }
+    EXPECT_GE(runs, 1u);
+    EXPECT_LE(runs, 4u) << "four bursts, which may touch";
+    EXPECT_LE(touched, 64u) << "at most sixteen bytes a burst";
+    EXPECT_EQ(Bus::get().activeFaults(), 0u);
+}
+
+TEST_F(CoreTest, AGroundRelaysLinkKeepsItsRatesInSimulatedTime) {
+    TestRadio radio;
+    TestGround ground;
+    Wsts::GroundRelay relay;
+    ASSERT_TRUE(relay.set("endpoint", "radio"));
+    ASSERT_TRUE(relay.set("address", ground.address()));
+    ASSERT_TRUE(relay.set("uplink_bps", "800"));    // 100 bytes a second: 10 a tick of 100 ms
+    ASSERT_TRUE(relay.set("downlink_bps", "1600"));  // 20 a tick
+    ASSERT_TRUE(relay.set("downlink_buffer", "60"));
+    EXPECT_FALSE(relay.set("uplink_bps", "fast"));
+    Bus::get().attachByteStream("radio", &relay);
+    Control& control = Control::get();
+    control.setTickPeriod(100000000);
+    relay.start();
+    ground.accept();
+    ASSERT_TRUE(eventually([&]() { return relay.up(); }));
+
+    // Uplink: 50 bytes take five ticks to cross, whenever the ground sent them
+    ground.send(std::string(50, 'u'));
+    ASSERT_TRUE(eventually([&]() { return relay.queuedUplink() == 50u; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    EXPECT_EQ(radio.got().size(), 0u) << "no simulated time has passed";
+    control.onTick();
+    ASSERT_TRUE(eventually([&]() { return radio.got().size() == 10u; })) << radio.got().size();
+    for (int i = 0; i < 4; i++) {
+        control.onTick();
+    }
+    ASSERT_TRUE(eventually([&]() { return radio.got().size() == 50u; })) << radio.got().size();
+    EXPECT_EQ(relay.queuedUplink(), 0u);
+
+    // Downlink: 40 bytes reach the ground over two ticks; a send that does not fit the radio's
+    // buffer is lost whole
+    EXPECT_EQ(Bus::get().byteStreamSend("radio", Bytes(40, 'd')), 0);
+    EXPECT_EQ(Bus::get().byteStreamSend("radio", Bytes(30, 'x')), 0);
+    EXPECT_EQ(relay.droppedBytes(), 30u);
+    EXPECT_EQ(relay.queuedDownlink(), 40u);
+    EXPECT_EQ(ground.receiveFor(50), "");
+    control.onTick();
+    EXPECT_EQ(ground.receiveFor(100), std::string(20, 'd'));
+    control.onTick();
+    EXPECT_EQ(ground.receiveFor(100), std::string(20, 'd'));
+
+    // While the deployment runs, as model_set does: back to as fast as it comes
+    ASSERT_TRUE(relay.set("uplink_bps", "0"));
+    ground.send("now");
+    ASSERT_TRUE(eventually([&]() { return radio.got().size() == 53u; }));
+    std::string value;
+    ASSERT_TRUE(relay.get("downlink_bps", value));
+    EXPECT_EQ(value, "1600");
+    relay.stop();
+    control.setTickPeriod(0);
+}
+
+TEST_F(CoreTest, AGroundRelaysLinkIsUpOnlyInItsPasses) {
+    TestRadio radio;
+    TestGround ground;
+    Wsts::GroundRelay relay;
+    ASSERT_TRUE(relay.set("endpoint", "radio"));
+    ASSERT_TRUE(relay.set("address", ground.address()));
+    EXPECT_FALSE(relay.set("passes", "2-1"));
+    EXPECT_FALSE(relay.set("passes", "1"));
+    ASSERT_TRUE(relay.set("passes", "0.3-0.5, 1-1.2"));
+    Bus::get().attachByteStream("radio", &relay);
+    Control& control = Control::get();
+    control.setTickPeriod(100000000);
+    relay.start();
+    ground.accept();
+    ASSERT_TRUE(eventually([&]() { return relay.up(); }));
+
+    // t = 0: no station in view. Downlink is lost, and what the ground sends is discarded
+    EXPECT_FALSE(relay.inPass());
+    EXPECT_EQ(Bus::get().byteStreamSend("radio", text("tm")), 0);
+    EXPECT_EQ(relay.droppedBytes(), 2u);
+    ground.send("tc");
+    ASSERT_TRUE(eventually([&]() { return relay.uplinkDroppedBytes() == 2u; }));
+    EXPECT_EQ(radio.got(), "");
+
+    // t = 0.3 s: in view
+    for (int i = 0; i < 3; i++) {
+        control.onTick();
+    }
+    EXPECT_TRUE(relay.inPass());
+    EXPECT_EQ(Bus::get().byteStreamSend("radio", text("tm")), 0);
+    EXPECT_EQ(ground.receive(2), "tm");
+    ground.send("tc");
+    ASSERT_TRUE(eventually([&]() { return radio.got() == "tc"; }));
+
+    // t = 0.5 s: out of view again, until 1 s
+    control.onTick();
+    control.onTick();
+    EXPECT_FALSE(relay.inPass());
+    JsonObj status;
+    Wsts::GroundRelay::status(status);
+    EXPECT_FALSE(status.flag("ground.in_pass"));
+    EXPECT_EQ(status.num("ground.uplink_dropped_bytes"), 2);
+
+    // A periodic schedule, set while it runs (model_set): 0.2 s in every second, from 0.4 s
+    ASSERT_TRUE(relay.set("passes", ""));
+    Wsts::registerModel("relay_under_test", &relay);
+    ASSERT_TRUE(run(R"({"op": "model_set", "model": "relay_under_test", "key": "pass_period", "value": "1"})"));
+    ASSERT_TRUE(relay.set("pass_duration", "0.2"));
+    ASSERT_TRUE(relay.set("pass_offset", "0.4"));
+    EXPECT_TRUE(relay.inPass()) << "0.5 s";
+    control.onTick();
+    EXPECT_FALSE(relay.inPass()) << "0.6 s";
+    for (int i = 0; i < 8; i++) {
+        control.onTick();
+    }
+    EXPECT_TRUE(relay.inPass()) << "1.4 s";
+    relay.stop();
+    control.setTickPeriod(0);
+}
+
+TEST_F(CoreTest, AGroundRelayWithoutAnAddressStaysDown) {
+    ::unsetenv("WSTS_GROUND_ADDRESS");
+    Wsts::GroundRelay relay;
+    ASSERT_TRUE(relay.set("endpoint", "radio"));
+    Bus::get().attachByteStream("radio", &relay);
+    EXPECT_EQ(Bus::get().byteStreamSend("radio", text("held")), 0);
+    relay.start();
+    EXPECT_FALSE(relay.up());
+    EXPECT_EQ(Wsts::GroundRelay::active(), nullptr);
+    EXPECT_EQ(relay.droppedBytes(), 4u) << "no ground system will come for what was held";
+    EXPECT_EQ(Bus::get().byteStreamSend("radio", text("abc")), 0);
+    EXPECT_EQ(relay.droppedBytes(), 7u);
+    EXPECT_EQ(relay.heldBytes(), 0u);
+    std::string value;
+    ASSERT_TRUE(relay.get("dropped_bytes", value));
+    EXPECT_EQ(value, "7");
+    EXPECT_FALSE(relay.get("unknown", value));
+}
+
+TEST_F(CoreTest, AGroundRelaysBacklogKeepsTheNewestWholeSends) {
+    Wsts::GroundRelay relay;
+    ASSERT_TRUE(relay.set("endpoint", "radio"));
+    EXPECT_FALSE(relay.set("backlog", "lots"));
+    ASSERT_TRUE(relay.set("backlog", "10"));
+    Bus::get().attachByteStream("radio", &relay);
+    for (const char* send : {"aaaa", "bbbb", "cccc"}) {
+        EXPECT_EQ(Bus::get().byteStreamSend("radio", text(send)), 0);
+    }
+    EXPECT_EQ(relay.heldBytes(), 8u) << "bbbb and cccc";
+    EXPECT_EQ(relay.droppedBytes(), 4u) << "aaaa, whole";
+    EXPECT_EQ(Bus::get().byteStreamSend("radio", text("too long for it")), 0);
+    EXPECT_EQ(relay.heldBytes(), 8u) << "a send longer than the backlog is not held";
+    EXPECT_EQ(relay.droppedBytes(), 19u);
+
+    TestGround ground;
+    ASSERT_TRUE(relay.set("address", ground.address()));
+    relay.start();
+    ground.accept();
+    EXPECT_EQ(ground.receive(8), "bbbbcccc");
+    relay.stop();
+
+    // No backlog: as with no station in view
+    Wsts::GroundRelay dropping;
+    ASSERT_TRUE(dropping.set("endpoint", "radio"));
+    ASSERT_TRUE(dropping.set("backlog", "0"));
+    Bus::get().attachByteStream("radio", &dropping);
+    EXPECT_EQ(Bus::get().byteStreamSend("radio", text("gone")), 0);
+    EXPECT_EQ(dropping.heldBytes(), 0u);
+    EXPECT_EQ(dropping.droppedBytes(), 4u);
+}
 
 // ----------------------------------------------------------------------
 // Links between elements
@@ -2132,6 +3084,65 @@ TEST_F(CoreTest, InLockstepATickIsTakenOnlyWhenTheConductorGrantsOne) {
     ASSERT_TRUE(run(R"({"op": "set_stepped", "stepped": false})"));
     EXPECT_FALSE(control.lockstep());
     EXPECT_FALSE(control.grant(1));
+}
+
+TEST_F(CoreTest, InLockstepAScenarioAppliesItsActionsBetweenTicksToo) {
+    // An element's journal replays in lockstep: its actions before the tick they were recorded
+    // at, also while the element waits for the conductor, and a pause it holds is the conductor's
+    Control& control = Control::get();
+    std::vector<std::uint64_t> received_at;
+    Bus::get().bindByteStream("probe", [&received_at](const Bytes&) { received_at.push_back(Control::get().tick()); });
+    const std::string path = tempFile("lockstep-scenario.jsonl");
+    {
+        std::ofstream file(path);
+        file << R"({"tick": 3, "op": "inject_bytes", "endpoint": "probe", "text": "x"})" << "\n";
+        file << R"({"tick": 5, "op": "pause"})" << "\n";
+    }
+    ASSERT_TRUE(run(R"({"op": "set_stepped", "stepped": true, "lockstep": true})"));
+    ASSERT_TRUE(run(R"({"op": "scenario_load", "path": ")" + path + R"("})"));
+    ASSERT_TRUE(run(R"({"op": "scenario_start"})"));
+    Ticker ticker(10);
+    ASSERT_TRUE(control.grant(4));
+    ASSERT_TRUE(control.awaitGranted(std::chrono::milliseconds(2000)));
+    EXPECT_EQ(received_at, (std::vector<std::uint64_t>{2})) << "between the second tick and the third";
+    // The pause is due before tick 5: applied while the element waits for its next grant
+    ASSERT_TRUE(eventually([&control]() { return control.paused(); }));
+    EXPECT_EQ(control.tick(), 4u);
+    // The scenario completes once its last action has been applied: just after the pause shows
+    EXPECT_TRUE(eventually([&control]() { return control.status().scenarioState == Wsts::ScenarioState::COMPLETED; }));
+    ASSERT_TRUE(run(R"({"op": "set_stepped", "stepped": false})"));
+    std::remove(path.c_str());
+}
+
+TEST_F(CoreTest, InLockstepAScenarioStartedWhileTheTickWaitsIsAppliedBeforeTheGrantedTick) {
+    // A restore starts its journal from outside while the tick thread already waits for the
+    // conductor; a grant that comes at once must not take the tick before the actions due
+    // ahead of it (they were recorded at that tick)
+    Control& control = Control::get();
+    std::vector<std::uint64_t> received_at;
+    Bus::get().bindByteStream("probe", [&received_at](const Bytes&) { received_at.push_back(Control::get().tick()); });
+    const std::string path = tempFile("lockstep-late-scenario.jsonl");
+    {
+        std::ofstream file(path);
+        file << R"({"tick": 1, "op": "inject_bytes", "endpoint": "probe", "text": "x"})" << "\n";
+    }
+    ASSERT_TRUE(run(R"({"op": "set_stepped", "stepped": true, "lockstep": true})"));
+    Ticker ticker(10);
+    ASSERT_TRUE(control.grant(1));
+    ASSERT_TRUE(control.awaitGranted(std::chrono::milliseconds(2000)));
+    for (int i = 0; i < 20; i++) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(i % 7));  // anywhere in the tick thread's wait
+        const std::uint64_t before = control.tick();
+        ASSERT_TRUE(run(R"({"op": "scenario_load", "path": ")" + path + R"("})"));
+        ASSERT_TRUE(run(R"({"op": "scenario_start"})"));
+        ASSERT_TRUE(control.grant(1));
+        ASSERT_TRUE(control.awaitGranted(std::chrono::milliseconds(2000)));
+        ASSERT_EQ(received_at.size(), static_cast<std::size_t>(i + 1));
+        EXPECT_EQ(received_at.back(), before) << "applied between tick " << before << " and the next, round " << i;
+        EXPECT_EQ(control.tick(), before + 1);
+    }
+    ASSERT_TRUE(run(R"({"op": "set_stepped", "stepped": false})"));
+    std::remove(path.c_str());
 }
 
 namespace {
@@ -2750,6 +3761,308 @@ TEST_F(CoreTest, I2cDeviceAtAnyAddressAnswersTheRest) {
     EXPECT_EQ(data[0], 0xAA);
     EXPECT_TRUE(Bus::get().i2cPoke("anyBus", 0x13, 0, 0x77));
     EXPECT_EQ(catchAll.peekRegister(0), 0x77);
+}
+
+// ----------------------------------------------------------------------
+// What a dynamics coupling reads and writes (docs/dynamics.md)
+// ----------------------------------------------------------------------
+
+TEST_F(CoreTest, ModelsAnswerTheValuesACouplingReads) {
+    Wsts::ScriptedByteStream sensor;
+    Wsts::RegisterFile block;
+    Wsts::RmapTarget node;
+    ASSERT_TRUE(sensor.set("text", "$TEMP,21.5\n"));
+    ASSERT_TRUE(sensor.set("period", "20"));
+    ASSERT_TRUE(imu.set("0x3B", "0x12 0x34"));
+    ASSERT_TRUE(block.set("reg.0x0C", "215"));
+    ASSERT_TRUE(node.set("mem.0x10", "0x2A"));
+    Control& control = Control::get();
+    control.addModel("sensor", &sensor);
+    control.addModel("imu", &imu);
+    control.addModel("block", &block);
+    control.addModel("node", &node);
+    std::string value;
+    std::string error;
+    ASSERT_TRUE(control.modelGet("sensor", "text", value, error)) << error;
+    EXPECT_EQ(value, "$TEMP,21.5\n");
+    ASSERT_TRUE(control.modelGet("sensor", "period", value, error));
+    EXPECT_EQ(value, "20");
+    ASSERT_TRUE(control.modelGet("imu", "0x3C", value, error));
+    EXPECT_EQ(value, "52");
+    ASSERT_TRUE(control.modelGet("block", "reg.0x0C", value, error));
+    EXPECT_EQ(value, "215");
+    ASSERT_TRUE(control.modelGet("node", "mem.0x10", value, error));
+    EXPECT_EQ(value, "42");
+    EXPECT_FALSE(control.modelGet("block", "reg.0x10", value, error)) << "not defined";
+    EXPECT_NE(error.find("no value 'reg.0x10'"), std::string::npos);
+    EXPECT_FALSE(control.modelGet("ghost", "x", value, error));
+    EXPECT_NE(error.find("unknown model 'ghost'"), std::string::npos);
+}
+
+TEST_F(CoreTest, AReadClearsRegisterIsPeekedWithoutClearingIt) {
+    Wsts::RegisterFile block;
+    ASSERT_TRUE(block.set("reg.0x04", "0x5"));
+    ASSERT_TRUE(block.set("rc.0x04", "1"));
+    Bus::get().attachRegister("regs", &block);
+    std::uint64_t value = 0;
+    ASSERT_TRUE(Bus::get().registerPeek("regs", 0x04, value));
+    EXPECT_EQ(value, 0x5u);
+    ASSERT_TRUE(Bus::get().registerPeek("regs", 0x04, value)) << "a peek is not a flight read";
+    EXPECT_EQ(value, 0x5u);
+    EXPECT_FALSE(Bus::get().registerPeek("regs", 0x08, value));
+    EXPECT_FALSE(Bus::get().registerPeek("nowhere", 0x04, value));
+    EXPECT_EQ(Bus::get().traffic().count("regs"), 0u) << "nothing went over the bus";
+}
+
+namespace {
+
+//! One request to the bridge on a connected socket, and its answer
+JsonObj ask(int fd, const std::string& request) {
+    const std::string line = request + "\n";
+    EXPECT_EQ(::write(fd, line.data(), line.size()), static_cast<ssize_t>(line.size()));
+    std::string answer;
+    char c = 0;
+    while (::read(fd, &c, 1) == 1 && c != '\n') {
+        answer += c;
+    }
+    JsonObj parsed;
+    std::string error;
+    EXPECT_TRUE(parsed.parse(answer, error)) << answer;
+    return parsed;
+}
+
+int connectBridge(int port) {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in where{};
+    where.sin_family = AF_INET;
+    where.sin_port = htons(static_cast<std::uint16_t>(port));
+    where.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    EXPECT_EQ(::connect(fd, reinterpret_cast<sockaddr*>(&where), sizeof(where)), 0);
+    return fd;
+}
+
+}  // namespace
+
+TEST_F(CoreTest, TheBridgeReadsModelsAndRegistersAndAppliesABatch) {
+    Wsts::ScriptedByteStream sensor;
+    Wsts::RegisterFile block;
+    ASSERT_TRUE(block.set("reg.0x0C", "215"));
+    Bus::get().attachRegister("regs", &block);
+    Control::get().addModel("sensor", &sensor);
+    Control::get().addModel("block", &block);
+    Wsts::Bridge& bridge = Wsts::Bridge::get();
+    ASSERT_TRUE(bridge.start("tcp:0"));
+    // After the bridge, which taps the records for its subscribers
+    std::vector<JsonObj> recorded;
+    Control::get().setRecordTap([&recorded](const JsonObj& line) {
+        if (line.has("op")) {
+            recorded.push_back(line);
+        }
+    });
+    const int fd = connectBridge(bridge.port());
+
+    JsonObj answer = ask(fd, R"({"id": 1, "op": "model_get", "model": "block", "key": "reg.0x0C"})");
+    EXPECT_TRUE(answer.flag("ok"));
+    EXPECT_EQ(answer.str("value"), "215");
+    answer = ask(fd, R"({"id": 2, "op": "reg_get", "endpoint": "regs", "offset": "0xc"})");
+    EXPECT_TRUE(answer.flag("ok"));
+    EXPECT_EQ(answer.unum("value"), 215u);
+    answer = ask(fd, R"({"id": 3, "op": "model_get", "model": "sensor", "key": "nothing"})");
+    EXPECT_FALSE(answer.flag("ok", true));
+    EXPECT_TRUE(recorded.empty()) << "reading is not an action";
+
+    // Two actions in one request, each executed and recorded as if it had come by itself
+    JsonObj batch;
+    batch.setNum("id", 4).set("op", "batch").set(
+        "actions",
+        R"({"op": "model_set", "model": "sensor", "key": "text", "value": "$TEMP,30.00\n", "via": "thermal"})" "\n"
+        R"({"op": "gpio_force", "endpoint": "pin", "level": true, "via": "thermal"})" "\n");
+    answer = ask(fd, batch.dump());
+    EXPECT_TRUE(answer.flag("ok")) << answer.str("error");
+    EXPECT_EQ(answer.num("applied"), 2);
+    std::string text;
+    std::string error;
+    ASSERT_TRUE(Control::get().modelGet("sensor", "text", text, error));
+    EXPECT_EQ(text, "$TEMP,30.00\n");
+    ASSERT_EQ(recorded.size(), 2u);
+    EXPECT_EQ(recorded[0].str("op"), "model_set");
+    EXPECT_EQ(recorded[0].str("via"), "thermal") << "the coupling's mark is kept in the recording";
+    EXPECT_FALSE(recorded[0].has("id"));
+    EXPECT_EQ(recorded[1].str("op"), "gpio_force");
+
+    // A batch stops at the first action that fails, and says how many were applied
+    batch.setNum("id", 5).set("actions",
+                              R"({"op": "model_set", "model": "sensor", "key": "period", "value": "3"})" "\n"
+                              R"({"op": "model_set", "model": "ghost", "key": "a", "value": "b"})" "\n"
+                              R"({"op": "model_set", "model": "sensor", "key": "period", "value": "4"})" "\n");
+    answer = ask(fd, batch.dump());
+    EXPECT_FALSE(answer.flag("ok", true));
+    EXPECT_EQ(answer.num("applied"), 1);
+    EXPECT_NE(answer.str("error").find("action 2 of the batch"), std::string::npos) << answer.str("error");
+    ASSERT_TRUE(Control::get().modelGet("sensor", "period", text, error));
+    EXPECT_EQ(text, "3");
+    // ... and refuses what would not stay between two ticks
+    batch.setNum("id", 6).set("actions", R"({"op": "step", "ticks": 2})");
+    answer = ask(fd, batch.dump());
+    EXPECT_FALSE(answer.flag("ok", true));
+    EXPECT_NE(answer.str("error").find("cannot be batched"), std::string::npos);
+    ::close(fd);
+    bridge.stop();
+}
+
+// In lockstep what flight software sends while an action is applied, between two ticks, is
+// stamped with the time of the next tick, the one the action is recorded in: a receiver due at
+// that tick does not take it, its tick after does. Whichever process gets there first, the
+// same (docs/darts.md, phase 0).
+TEST_F(CoreTest, InLockstepWhatALinkSendsDuringAnActionArrivesAtTheTickAfterIt) {
+    Control& control = Control::get();
+    control.setLockstep(true);
+    Ticker ticker(10);  // 100 ms ticks
+    std::mutex mutex;
+    std::vector<std::pair<std::uint64_t, bool>> atB;  // (tick, level)
+    Bus::get().bindGpio("linkA", [](bool) {});
+    Bus::get().bindGpio("linkB", [&](bool level) {
+        std::lock_guard<std::mutex> lock(mutex);
+        atB.emplace_back(Control::get().tick(), level);
+    });
+    const std::string path = tempFile("gpio-stamp.sock");
+    Wsts::LinkGpio a;
+    Wsts::LinkGpio b;
+    ASSERT_TRUE(a.set("endpoint", "linkA") && a.set("link", "stamp") && a.set("role", "listen") && a.set("address", path));
+    ASSERT_TRUE(b.set("endpoint", "linkB") && b.set("link", "stamp") && b.set("role", "connect") && b.set("address", path));
+    Bus::get().attachGpio("linkA", &a);
+    Bus::get().attachGpio("linkB", &b);
+    a.start();
+    b.start();
+    ASSERT_TRUE(eventually([&]() { return a.up() && b.up(); }));
+    ASSERT_TRUE(control.grant(1));
+    ASSERT_TRUE(control.awaitGranted(std::chrono::milliseconds(2000)));
+    EXPECT_EQ(control.sendTimeNs(), control.elapsedNs()) << "no action under way";
+
+    {
+        Control::ActionGate gate;  // as an action from outside: between ticks 1 and 2
+        EXPECT_EQ(control.sendTimeNs(), 200000000u) << "the time of tick 2, which the action is recorded in";
+        EXPECT_EQ(Bus::get().gpioWrite("linkA", true), 0);
+    }
+    EXPECT_EQ(control.sendTimeNs(), 100000000u);
+    ASSERT_TRUE(eventually([&]() { return b.received() == 1; }));
+    // The conductor read A's count before the action: tick 2 does not wait for it, and does
+    // not take it although it is there
+    b.expect(0);
+    ASSERT_TRUE(control.grant(1));
+    ASSERT_TRUE(control.awaitGranted(std::chrono::milliseconds(2000)));
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        EXPECT_TRUE(atB.empty()) << "sent during the action: not before tick 2's time";
+    }
+    b.expect(1);
+    ASSERT_TRUE(control.grant(1));
+    ASSERT_TRUE(control.awaitGranted(std::chrono::milliseconds(2000)));
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        ASSERT_EQ(atB.size(), 1u);
+        EXPECT_EQ(atB[0], std::make_pair(std::uint64_t{3}, true)) << "at the tick after the action's";
+    }
+    // Sent in a tick, as before: at the receiver's next tick
+    a.expect(0);
+    EXPECT_EQ(Bus::get().gpioWrite("linkA", false), 0);  // stamped with tick 3's time
+    ASSERT_TRUE(eventually([&]() { return b.received() == 2; }));
+    b.expect(2);
+    ASSERT_TRUE(control.grant(1));
+    ASSERT_TRUE(control.awaitGranted(std::chrono::milliseconds(2000)));
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        ASSERT_EQ(atB.size(), 2u);
+        EXPECT_EQ(atB[1], std::make_pair(std::uint64_t{4}, false));
+    }
+    control.setLockstep(false);
+    a.stop();
+    b.stop();
+    Bus::get().detach("linkA");
+    Bus::get().detach("linkB");
+}
+
+// R1 (docs/darts.md): a plant's actions applied before the grant, as a batch, and its queries
+// answered after the tick, in one round trip
+TEST_F(CoreTest, TheBridgeCarriesAPlantsExchangeInAGrant) {
+    Control& control = Control::get();
+    Wsts::ScriptedByteStream sensor;
+    Wsts::RegisterFile block;
+    ASSERT_TRUE(block.set("reg.0x0C", "215"));
+    Bus::get().attachRegister("regs", &block);
+    Control::get().addModel("sensor", &sensor);
+    Control::get().addModel("block", &block);
+    Bus::get().bindGpio("pin", [](bool) {});
+    Wsts::Bridge& bridge = Wsts::Bridge::get();
+    ASSERT_TRUE(bridge.start("tcp:0"));
+    std::vector<JsonObj> recorded;
+    Control::get().setRecordTap([&recorded](const JsonObj& line) {
+        if (line.has("op")) {
+            recorded.push_back(line);
+        }
+    });
+    const int fd = connectBridge(bridge.port());
+    JsonObj answer = ask(fd, R"({"id": 0, "op": "status"})");
+    EXPECT_TRUE(answer.flag("exchange_in_grant")) << "the conductor asks separately an element that does not say so";
+    answer = ask(fd, R"({"id": 1, "op": "advance", "ticks": 1})");
+    EXPECT_FALSE(answer.flag("ok", true)) << "not in lockstep";
+    control.setLockstep(true);
+    Ticker ticker(10);
+    EXPECT_EQ(Bus::get().gpioWrite("pin", true), 0);  // what flight software drives
+
+    JsonObj exchange;
+    exchange.setNum("id", 2).set("op", "advance").setNum("ticks", 1)
+        .set("actions",
+             R"({"op": "model_set", "model": "sensor", "key": "text", "value": "$TEMP,30.00\n", "via": "thermal"})" "\n"
+             R"({"op": "model_set", "model": "block", "key": "reg.0x0C", "value": "300", "via": "thermal"})" "\n")
+        .set("queries",
+             R"({"op": "model_get", "model": "block", "key": "reg.0x0C"})" "\n"
+             R"({"op": "reg_get", "endpoint": "regs", "offset": "0xc"})" "\n"
+             R"({"op": "gpio_get", "endpoint": "pin"})" "\n");
+    answer = ask(fd, exchange.dump());
+    ASSERT_TRUE(answer.flag("ok")) << answer.str("error");
+    EXPECT_TRUE(answer.flag("done"));
+    EXPECT_EQ(answer.num("tick"), 1);
+    EXPECT_EQ(answer.num("applied"), 2);
+    EXPECT_EQ(answer.str("query.0"), "300") << "read after the actions and the tick";
+    EXPECT_EQ(answer.unum("query.1"), 300u);
+    EXPECT_TRUE(answer.flag("query.2"));
+    ASSERT_EQ(recorded.size(), 2u) << "each action recorded as if it had come alone; queries are not";
+    EXPECT_EQ(recorded[0].str("via"), "thermal");
+    EXPECT_EQ(recorded[0].num("tick"), 1) << "in the tick it was granted with";
+
+    // A plain grant says it could have taken actions: the conductor knows the element can
+    answer = ask(fd, R"({"id": 3, "op": "advance", "ticks": 1})");
+    ASSERT_TRUE(answer.flag("ok")) << answer.str("error");
+    EXPECT_EQ(answer.num("applied", -1), 0);
+    EXPECT_EQ(control.tick(), 2u);
+
+    // Checked before anything is applied or granted
+    answer = ask(fd, R"({"id": 4, "op": "advance", "ticks": 1, "queries": "{\"op\": \"gpio_force\", \"endpoint\": \"pin\"}"})");
+    EXPECT_FALSE(answer.flag("ok", true));
+    EXPECT_NE(answer.str("error").find("not a query"), std::string::npos) << answer.str("error");
+    answer = ask(fd, R"({"id": 5, "op": "advance", "ticks": 1, "actions": "{\"op\": \"step\", \"ticks\": 1}"})");
+    EXPECT_FALSE(answer.flag("ok", true));
+    EXPECT_NE(answer.str("error").find("cannot be batched"), std::string::npos) << answer.str("error");
+    // An action that fails: those before it stay applied, and no tick is granted
+    exchange.setNum("id", 6).set("actions",
+                                 R"({"op": "model_set", "model": "block", "key": "reg.0x0C", "value": "301"})" "\n"
+                                 R"({"op": "model_set", "model": "ghost", "key": "a", "value": "b"})" "\n");
+    answer = ask(fd, exchange.dump());
+    EXPECT_FALSE(answer.flag("ok", true));
+    EXPECT_EQ(answer.num("applied"), 1);
+    EXPECT_EQ(control.tick(), 2u) << "nothing granted";
+    EXPECT_EQ(recorded.size(), 3u);
+    // A query that fails is found after the tick: it is taken, and the error says so
+    exchange.setNum("id", 7).set("actions", "").set("queries", R"({"op": "model_get", "model": "ghost", "key": "a"})");
+    answer = ask(fd, exchange.dump());
+    EXPECT_FALSE(answer.flag("ok", true));
+    EXPECT_NE(answer.str("error").find("after the tick"), std::string::npos) << answer.str("error");
+    EXPECT_EQ(control.tick(), 3u);
+
+    control.setLockstep(false);
+    ::close(fd);
+    bridge.stop();
 }
 
 int main(int argc, char** argv) {

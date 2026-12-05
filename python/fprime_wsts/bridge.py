@@ -17,7 +17,7 @@ import queue
 import socket
 import threading
 import time
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple, Union
 
 
 class BridgeError(Exception):
@@ -77,6 +77,16 @@ def link_traffic(response: dict) -> dict:
     return response
 
 
+def ground_relay_status(response: dict) -> dict:
+    """Gather the flat `ground.<key>` of a status, there when the deployment has a ground relay, into
+    response["ground"] = {"up", "endpoint", "connections", "uplink_bytes", "downlink_bytes", "held_bytes",
+    "dropped_bytes", "in_pass", "queued_uplink", "queued_downlink", "uplink_dropped_bytes"}"""
+    keys = [key for key in response if key.startswith("ground.")]
+    if keys:
+        response["ground"] = {key[len("ground."):]: response.pop(key) for key in keys}
+    return response
+
+
 #: Counters of an endpoint in bus_stats, and of an address on it
 TRAFFIC_COUNTERS = ("transactions", "to_device", "to_flight", "bytes_to_device", "bytes_to_flight", "errors",
                     "unanswered", "fault_hits", "last_tick")
@@ -101,6 +111,25 @@ def bus_traffic(response: dict) -> Dict[str, dict]:
             endpoint, _, counter = rest.rpartition(".")
             traffic.setdefault(endpoint, {"addresses": {}})[counter] = int(value)
     return traffic
+
+
+def tick_times(response: dict) -> dict:
+    """Nest the flat answer of `tick_times` (`slowest.<i>.tick`, `slowest.<i>.us`) as
+    {"ticks", "mean_ms", "max_ms", "over_period", "slowest": [{"tick", "ms"}, ...]}, the
+    slowest tick first"""
+    slowest = []
+    i = 0
+    while f"slowest.{i}.tick" in response:
+        slowest.append({"tick": int(response[f"slowest.{i}.tick"]),
+                        "ms": round(float(response[f"slowest.{i}.us"]) / 1e3, 3)})
+        i += 1
+    return {
+        "ticks": int(response.get("ticks", 0)),
+        "mean_ms": round(float(response.get("mean_us", 0.0)) / 1e3, 3),
+        "max_ms": round(float(response.get("max_us", 0.0)) / 1e3, 3),
+        "over_period": int(response.get("over_period", 0)),
+        "slowest": slowest,
+    }
 
 
 def links_expected_up(description: dict) -> Dict[str, int]:
@@ -169,6 +198,7 @@ class WstsBridge:
         self._i2c: Dict[Tuple[str, int], Callable[[bytes, int], Tuple[int, bytes]]] = {}
         self._spi: Dict[str, Callable[[bytes, int], Tuple[int, bytes]]] = {}
         self._registers: Dict[str, Tuple[Callable, Optional[Callable]]] = {}
+        self._packets: Dict[Tuple[str, Union[int, str]], Callable[[bytes], Optional[bytes]]] = {}
         # Handlers of what flight software sends on byte stream and GPIO endpoints. They run
         # on a thread of their own, so that they may call the bridge (inject a reply).
         self._watchers: Dict[Tuple[str, str], Callable] = {}
@@ -211,6 +241,8 @@ class WstsBridge:
                     self._serve(kind, message)
                 elif kind == "reg_req":
                     self._serve_register(message)
+                elif kind == "pkt_req":
+                    self._serve_packet(message)
                 elif kind is not None:
                     watcher = self._watchers.get((message.get("rec"), message.get("endpoint"))) \
                         if message.get("src") == "flight" else None
@@ -276,6 +308,18 @@ class WstsBridge:
                 status, data = 5, b""
         self._send({"op": "reply", "rid": message["rid"], "status": int(status), "data": bytes(data).hex()})
 
+    def _serve_packet(self, message: dict) -> None:
+        """Answer a packet for a node this client is modelling: its reply packet, or nothing"""
+        endpoint = message["endpoint"]
+        handler = self._packets.get((endpoint, int(message.get("addr", 0)))) or self._packets.get((endpoint, "any"))
+        answer = b""
+        if handler is not None:
+            try:
+                answer = handler(bytes.fromhex(message.get("data", ""))) or b""
+            except Exception:  # a failing model must not hang flight software
+                answer = b""
+        self._send({"op": "reply", "rid": message["rid"], "status": 0, "data": bytes(answer).hex()})
+
     def _serve_register(self, message: dict) -> None:
         """Answer a register access for a block this client is modelling"""
         read_handler, write_handler = self._registers.get(message["endpoint"], (None, None))
@@ -321,10 +365,12 @@ class WstsBridge:
 
     def status(self) -> dict:
         """Tick, run state, fault and scenario state, bus counters and endpoint names. What
-        each link sent and received is under "link_traffic": {link: {"sent", "received"}}."""
+        each link sent and received is under "link_traffic": {link: {"sent", "received"}}. A
+        deployment with a ground relay has "ground": {"up", "endpoint", "connections",
+        "uplink_bytes", "downlink_bytes", "dropped_bytes"}."""
         response = self.request("status")
         response["endpoints"] = [e for e in response.get("endpoints", "").split(",") if e]
-        return link_traffic(response)
+        return ground_relay_status(link_traffic(response))
 
     def bus_stats(self) -> Dict[str, dict]:
         """The traffic of every bus endpoint since start-up: {endpoint: {"transactions",
@@ -334,6 +380,14 @@ class WstsBridge:
         address, nothing at the register offset); "addresses" are I2C addresses or register
         offsets."""
         return bus_traffic(self.request("bus_stats"))
+
+    def tick_times(self) -> dict:
+        """Stepped time: how long the ticks took in host time, from the start of a tick until
+        its work was finished: {"ticks" (ticks timed), "mean_ms", "max_ms", "over_period"
+        (ticks that took longer than the tick period: on the target they would have overrun),
+        "slowest": [{"tick", "ms"}, ...]} with the five slowest, slowest first. Ticks taken in
+        real time, and one that did not finish, are not timed. A hint, never a failure."""
+        return tick_times(self.request("tick_times"))
 
     # ---- Run control ----
 
@@ -416,7 +470,8 @@ class WstsBridge:
     # ---- Faults and injection ----
 
     def fault_set(self, endpoint: str, kind: str, arg: int = 0, count: int = 0, ticks: int = 0, direction: str = "both") -> None:
-        """Arm a fault. kind: drop, corrupt, delay, duplicate, error, stuck."""
+        """Arm a fault. kind: drop, corrupt, delay, duplicate, error, stuck, bit_errors (arg: mean bits between
+        errors), burst_errors (arg: mean bytes between bursts)."""
         self.request("fault_set", endpoint=endpoint, kind=kind, arg=arg, count=count, ticks=ticks, dir=direction)
 
     def fault_clear(self, endpoint: str = "*") -> None:
@@ -428,6 +483,11 @@ class WstsBridge:
 
     def inject_text(self, endpoint: str, text: str) -> None:
         self.inject_bytes(endpoint, text.encode("utf-8"))
+
+    def inject_packet(self, endpoint: str, packet: bytes) -> None:
+        """Deliver one packet to flight software on a packet (SpaceWire) endpoint, as if a
+        node had sent it"""
+        self.request("inject_packet", endpoint=endpoint, data=bytes(packet).hex())
 
     def gpio_force(self, endpoint: str, level: bool) -> None:
         """Drive a GPIO input pin"""
@@ -451,6 +511,26 @@ class WstsBridge:
 
     def model_set(self, model: str, key: str, value) -> None:
         self.request("model_set", model=model, key=key, value=str(value))
+
+    def model_get(self, model: str, key: str) -> str:
+        """A model's value, as text (Model::get: `text` of a scripted byte stream, a register
+        of a register map, `reg.<offset>` of a register file, `mem.<address>` of an RMAP
+        target). Reading changes nothing and is not recorded."""
+        return str(self.request("model_get", model=model, key=key)["value"])
+
+    def reg_get(self, endpoint: str, offset: int) -> int:
+        """A register of the block on an endpoint, read without a flight read: no read hook,
+        nothing cleared, not on the bus"""
+        return _number(self.request("reg_get", endpoint=endpoint, offset=hex(offset))["value"])
+
+    def batch(self, actions: List[dict]) -> int:
+        """Apply several actions in order between the same two ticks, in one round trip. Each
+        is executed and recorded as if sent by itself. Returns how many were applied; raises
+        BridgeError at the first that fails (the ones before it stay applied)."""
+        if not actions:
+            return 0
+        lines = "\n".join(json.dumps(action, separators=(",", ":")) for action in actions)
+        return int(self.request("batch", actions=lines)["applied"])
 
     # ---- Scenarios and recording ----
 
@@ -561,6 +641,22 @@ class WstsBridge:
                 self.inject_bytes(endpoint, bytes(answer))
         self._watch("bs_tx", endpoint, on_record)
 
+    def serve_packet(self, endpoint: str, addr: Union[int, str], handler: Callable[[bytes], Optional[bytes]]) -> None:
+        """Become the node at a logical address (32 to 255, or "any" for the addresses that have
+        no node) of a packet (SpaceWire) endpoint. `handler(packet)` is called with each packet
+        routed there, from its logical address on, and returns the reply packet (bytes,
+        addressed as the node would address it) or None. The reply reaches flight software
+        during the send, as a model's would. Send at other times with `inject_packet`. The
+        handler runs on this client's reader thread: do not call the bridge from inside one."""
+        key = "any" if str(addr).lower() == "any" else int(addr)
+        self._packets[(endpoint, key)] = handler
+        self.request("attach", endpoint=endpoint, kind="packet", addr=key)
+
+    def packets_sent(self, endpoint: str) -> List[bytes]:
+        """Packets flight software has sent on a packet endpoint since subscribe(), whole"""
+        return [bytes.fromhex(m.get("data", "")) for m in self.events()
+                if m.get("rec") == "pkt_tx" and m.get("endpoint") == endpoint]
+
     def serve_gpio(self, endpoint: str, handler: Callable[[bool], None]) -> None:
         """Be told each level flight software writes to a GPIO output pin: `handler(level)`.
         The handler may call the bridge, for example to drive an input with `gpio_force`."""
@@ -600,7 +696,7 @@ class WstsSystem:
     stepped as a whole, in simulated time: `step(seconds=0.5)`, `time()`, `run_scenario()`.
     """
 
-    def __init__(self, system, connect_timeout: float = 10.0, request_timeout: float = 5.0):
+    def __init__(self, system, connect_timeout: float = 10.0, request_timeout: float = 5.0, dynamics=True):
         if not isinstance(system, dict):
             path = os.fspath(system)
             running = None
@@ -609,10 +705,14 @@ class WstsSystem:
                 path = os.path.join(path, "wsts-system.json")
             with open(path) as file:
                 system = json.load(file)
+            system.setdefault("directory", os.path.dirname(os.path.abspath(path)))
+            if running and running.get("log_dir"):
+                system.setdefault("log_dir", running["log_dir"])
             # A run started with free ports (`fprime-wsts run --auto-ports`) says where it is
             for element in system["elements"]:
                 element["bridge"] = (running or {}).get("elements", {}).get(element["name"], element["bridge"])
         self.description = system
+        self._dynamics = dynamics
         self.name: str = system["system"]
         self.ground: str = system["ground"]
         self.links: Dict[str, dict] = {link["name"]: link for link in system.get("links", [])}
@@ -698,8 +798,14 @@ class WstsSystem:
         from .lockstep import Conductor
 
         if self._conductor is None:
-            self._conductor = Conductor(self.description, self._connect_timeout, self._request_timeout)
+            self._conductor = Conductor(self.description, self._connect_timeout, self._request_timeout,
+                                        dynamics=self._dynamics)
         return self._conductor
+
+    def dynamics(self, name: Optional[str] = None) -> dict:
+        """Lockstep: what the system's plants (docs/dynamics.md) were last given and gave, at
+        the last instant: {"time", "inputs", "outputs"}, by plant; or one plant's"""
+        return self.conductor().dynamics(name)
 
     def time(self) -> float:
         """The system's simulated time in seconds: that of the last instant taken"""

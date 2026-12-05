@@ -101,6 +101,7 @@ std::string LinkGpio::deliverDue(std::uint64_t beforeNs, std::chrono::steady_clo
     }
     for (bool level : due) {
         Bus::get().gpioSetInput(m_endpoint, level, "link");
+        Control::get().settleDelivery();
     }
     return late;
 }
@@ -164,7 +165,7 @@ bool LinkGpio::writeMessage(std::uint64_t timeNs, bool level) {
 }
 
 void LinkGpio::onWrite(bool level) {
-    const std::uint64_t now = Control::get().elapsedNs();
+    const std::uint64_t now = Control::get().sendTimeNs();
     std::lock_guard<std::mutex> lock(m_sendMutex);
     if (this->writeMessage(now, level)) {
         m_sent++;

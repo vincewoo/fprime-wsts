@@ -126,7 +126,7 @@ def test_drift_after_flight_changes(tmp_path):
     top = flight / "Payload" / "Top"
     instances = (top / "instances.fpp").read_text()
     (top / "instances.fpp").write_text(instances.replace(
-        "  instance spiBus:", "  instance ledPin: Drv.LinuxGpioDriver base id 0x20038000\n\n  instance spiBus:", 1))
+        "  instance spiBus:", "  instance ledPin: Drv.LinuxGpioDriver base id 0x20039000\n\n  instance spiBus:", 1))
     topology = (top / "topology.fpp").read_text()
     (top / "topology.fpp").write_text(topology.replace("    instance switchPin\n",
                                                        "    instance switchPin\n    instance ledPin\n", 1))

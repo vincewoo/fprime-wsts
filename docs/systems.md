@@ -261,6 +261,19 @@ The merge needs every dictionary to come from the same project and framework ver
 (`projectVersion` and `frameworkVersion` in their metadata); `build` warns and `run --gds`
 stops when they differ.
 
+A project that already merges its dictionaries with options of its own gives the same ones
+under `merge`, so that the names in the GDS are the ones it uses elsewhere:
+
+```yaml
+merge: [--permissive, --prefer-primary, --namespace-all]
+```
+
+The options are those of `fprime-merge-dictionary`: `--permissive` (version differences are
+warnings, here as well as in `build` and `run`), `--prefer-primary` (on a conflict of IDs
+or definitions keep the ground element's entry), `--namespace-all` (every name is prefixed
+with its deployment's: `Payload.Payload.instrument.TAKE_SAMPLE`) and `--no-namespace`.
+Items the GDS decodes under a dropped ID are decoded as the ground element's.
+
 ### Elements the GDS does not decode
 
 An element whose events, telemetry and commands never reach the ground under their own IDs
@@ -335,7 +348,8 @@ runs the system in [lockstep](stepped-time.md#phase-4-what-is-built) (experiment
 element in stepped time, stepped together on one time base by a conductor in `run`. Cdh's
 ticks at 10 Hz and Payload's at 20 Hz are taken in the order of their simulated times, each
 when the ones before it have finished, as fast as the host computes. What the hub carries
-is delivered at the receiving element's first tick after the time it was sent at. Two runs
+is delivered at the receiving element's first tick after the time it was sent at; what an
+action makes flight software send counts as sent at the tick the action is recorded in. Two runs
 record the same, byte for byte, on every element. `--duration` counts simulated seconds;
 without it the system runs until interrupted, and a pause of any element (from the GDS,
 `Cdh.wstsControl.SIM_PAUSE`, or a client) holds the whole system at the end of an instant,

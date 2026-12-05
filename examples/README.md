@@ -10,7 +10,7 @@ ground  <--TCP-->  Cdh (VxWorks)  <==hub over Ethernet==>  Payload (Linux)
 | Directory | Contents |
 |---|---|
 | [`mission/`](mission) | The flight project. An ordinary F´ project that knows nothing about simulation; `fprime-wsts` only reads it |
-| [`mission-sim/`](mission-sim) | The simulation project: the system manifest, a manifest per computer, and all simulation code. Its `wsts/Mission/` is generated and checked in |
+| [`mission-sim/`](mission-sim) | The simulation project: the system manifest, a manifest per computer, and all simulation code. Its `wsts/Mission/` is generated and checked in, as is `wsts/CdhRadio/`, a variant of Cdh with a radio-like ground link (`cdh-radio.yaml`) |
 
 **`Cdh`** is the command and data handling computer, a VxWorks downloadable kernel module
 with no `main()`. Its rate groups are driven by a VxWorks watchdog timer. It talks to the
@@ -26,8 +26,8 @@ definition that both entry points check.
 **`Payload`** is a Linux single-board computer with no ground link: its commands, events
 and telemetry all travel through the hub. It has an IMU and a power monitor on one I2C
 bus, the library's serial temperature sensor on a UART, a heater pin and an
-over-temperature switch, an FPGA housekeeping block behind memory-mapped registers, and an
-instrument. Its timer ticks at 20 Hz, Cdh's at 10 Hz.
+over-temperature switch, an FPGA housekeeping block behind memory-mapped registers, a sun
+sensor on a SpaceWire link, and an instrument. Its timer ticks at 20 Hz, Cdh's at 10 Hz.
 
 ## Build and run
 
@@ -54,6 +54,17 @@ D=examples/mission-sim/wsts/Mission; pytest tests/e2e -p fprime_wsts.pytest_plug
 
 runs the end-to-end tests against it.
 
+`cdh-radio.yaml` is Cdh again, built on its own, with its ground link as if it were a radio
+behind a UART: a ground relay carries it to the GDS.
+
+```bash
+fprime-wsts build examples/mission-sim/wsts/CdhRadio
+```
+
+```bash
+D=examples/mission-sim/wsts/CdhRadio; pytest tests/e2e-radio -p fprime_wsts.pytest_plugin --wsts-deployment $D --wsts-gds --dictionary $D/build-artifacts/Linux/Cdh/dict/CdhTopologyDictionary.json
+```
+
 ## Where each feature is
 
 | Feature | In the example | End-to-end test |
@@ -79,6 +90,7 @@ runs the end-to-end tests against it.
 | Register telemetry, and a signal of simulated time set while it runs | `wstsModelTlm.fpga_0x0000` … `fpga_0x0014`, one channel per register the manifest gives `fpga` | `test_payload.py::test_model_registers_are_telemetry` |
 | Register faults, `REG_SET` and `IRQ_RAISE`, recording and replay, a register block in Python | on `fpgaRegs` and `fpgaRegs:irq` | `test_payload.py` (the register tests) |
 | A mirror of the register interface | `mission-sim/Surrogates/SimRegisterInterface`, on `Wsts::RegisterSurrogate`: built, and used when `payload.yaml` names it | Python tests (`test_registers.py`); the build |
+| A SpaceWire link, and an RMAP target | `spw` (`Components.SpwDriver`, a v4 driver on `Drv.PassiveBufferDriver`, named in `payload.yaml`) becomes `Wsts.SimSpaceWire`; `Components.SunSensor` reads the sun angle over RMAP from `Wsts::RmapTarget` at logical address 0xFE | `test_spacewire.py` (reads and the commands on the wire, an acknowledged write, a dropped reply, a wrong key, a node in Python) |
 | Two devices on one bus | IMU at 0x68 and power monitor at 0x40 on `i2cBus` | `test_payload.py::test_two_devices_answer_on_one_i2c_bus` |
 | Device simulators written as F´ components | `SensorSim.SerialSensorSim` behind Cdh's UART through `Wsts.BusByteStreamDevice` (`simulators`, `devices`), with its own command, parameter, events and telemetry; `PowerSim` behind Payload's I2C bus through `Wsts.BusI2cDevice` (`addr=0x40`), commanded from the GDS | `test_cdh.py`, `test_payload.py::test_component_device_takes_commands_from_the_gds` |
 | A cycle source with a rate of its own | `SensorSim.simClock` at 125 Hz stepping `SensorSim.gyroSim` (`clocks`) | `test_cdh.py::test_fast_simulator_runs_at_its_own_rate` and the clock tests |
@@ -90,14 +102,16 @@ runs the end-to-end tests against it.
 | A header of the target's sysroot | `Imager.cpp` includes `<board/revision.h>`; `mission-sim/host.cmake` (`cmake.include_early`) adds `mission-sim/host/include` | the build; `test_payload.py::test_stub_variant_of_the_camera_runs` |
 | A host check before the build | `fprime-wsts check-host mission-sim/wsts-system.yaml`: clean as checked in; without `stub_variants` it lists the camera SDK's headers, library, package and file | Python tests (`test_host_bridges.py`); CI |
 | Environment of the simulated deployment | `SENSOR_SIM_PROFILE` (`run.env` in `cdh.yaml`) | `test_cdh.py::test_environment_variable_reaches_the_simulator` |
-| The sandbox of the files of flight software | `SensorSim.prmDb` saves `/ram0/SensorSimPrmDb.dat`; `files.sandbox: ./wsts-files` in `cdh.yaml` puts it at `wsts-files/ram0/`, not in the log directory | `test_files.py::test_a_saved_parameter_database_lands_in_the_sandbox` |
+| The sandbox of the files of flight software | `SensorSim.prmDb` saves `/ram0/SensorSimPrmDb.dat`; `files.sandbox: ./wsts-files` in `cdh.yaml` puts it at `wsts/Mission/cdh/wsts-files/ram0/` (relative to the generated directory), not in the log directory | `test_files.py::test_a_saved_parameter_database_lands_in_the_sandbox` |
 | A system of several elements | `wsts-system.yaml`: two elements, their ID windows, the `hub` link | `test_system.py` |
 | Faults on a link and on an element's endpoint | the `hub` link; `payload.hubDriver` | `test_system.py` |
 | Pause, resume and time scale | each element, and the whole system | `test_system.py`, `test_cdh.py`, `test_payload.py` |
 | Faults, injection, GPIO, I2C registers, model parameters | from the bridge and as `wstsControl` commands through the GDS | `test_payload.py`, `test_cdh.py` |
 | Scenarios, recording, replay of stimulus and of device responses | Payload | `test_payload.py::test_scenario_file`, `test_record_then_replay_reproduces_the_run` |
 | A device model in another process | an IMU served from Python over Payload's bridge | `test_payload.py::test_python_device_model` |
+| A dynamics simulator in the loop (`dynamics`) | the thermal plant of Payload's heated panel (`mission-sim/plants/thermal.py`) on the heater pin, the serial sensor, the FPGA's temperature register and the over-temperature switch, stepped with the system in lockstep; the same plant as an FMI 2.0 FMU built from C (`plants/thermal_fmu`) | `test_dynamics.py` |
 | The fidelity report | `mission-sim/wsts/Mission/<element>/wsts-report.md` | Python tests |
+| A ground link that is not a socket, carried to the GDS by a ground relay, with a model between | `cdh-radio.yaml` (`wsts/CdhRadio`, a deployment of its own): Cdh's `comDriver` replaced by `Wsts.SimByteStream` on `radio`, `Sim::Transceiver` (`mission-sim/Models`) the device there and the flight side of the relay's endpoint `radioGround` (`ground_relay: {endpoint, model}`) | `tests/e2e-radio/test_ground_relay.py` (commands and telemetry, a fault on the relay's endpoint, a GDS command journaled and restored) |
 
 What the example does not show is covered by the Python tests instead: a manifest kept
 inside the flight project (`test_generate.py`), `control: none`, SPI, surrogates with other

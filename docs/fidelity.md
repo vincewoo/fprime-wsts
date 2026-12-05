@@ -13,7 +13,13 @@ the gaps that matter, and the step that closes each.
 - The topology: instance names, base IDs, connections, rate-group membership and order.
 - The hand-written topology set-up code, compiled unchanged.
 - Command, event and telemetry identifiers of every flight component that is not replaced.
-- The ground interface: the deployment's own communication stack talks to the GDS.
+- The ground interface: the deployment's own communication stack talks to the GDS. A
+  ground link that is not a socket has its driver replaced, and a
+  [ground relay](reference.md#ground-relay) carries the driver's bytes to the GDS over TCP:
+  the link's data rates and station passes are the relay's (`uplink_bps`, `downlink_bps`,
+  `passes`), and its errors are faults on the endpoint (`bit_errors`, `burst_errors`, `drop`).
+  Propagation delay, Doppler and the radio's own behaviour are not reproduced unless a model
+  stands for the radio.
 
 ## What is different
 
@@ -26,13 +32,15 @@ the gaps that matter, and the step that closes each.
 | Operating system | Linux/POSIX OSAL instead of the target's | Priorities are advisory; no priority inheritance or preemption guarantees; stack sizes are not enforced the same way |
 | Time | Host wall clock, optionally scaled | Not cycle-exact. A loaded host stretches ticks; the tick source does not burst to catch up |
 | Stepped time (`--stepped`, experimental) | A tick is taken when flight software has finished the last one. Tasks run one at a time, in the order of their queues; time is simulated and stands still within a tick | A rate group that would overrun into the next cycle on the target does not: the overlap is removed, not reproduced, and a queue that overflows in flight because a consumer is slow may not overflow here. Priorities and preemption play no part. A rate group measures a cycle time of zero. Code that waits on the host, or on another task from inside a handler, cannot be stepped: the report's Time section lists what does ([below](#code-that-waits-on-the-host)) |
-| Systems in lockstep (`run <system> --stepped`) | The elements are stepped together on one time base; what a link carries is delivered at the receiver's first tick after the time it was sent at | A link has a latency of up to one of the receiver's tick periods, which the wire does not have. Within an instant the elements run at once, each in its own process, and see nothing of each other's work until the next |
+| Systems in lockstep (`run <system> --stepped`) | The elements are stepped together on one time base; what a link carries is delivered at the receiver's first tick after the time it was sent at. What an action (a plant's write, a scenario's action, ground uplink) makes flight software send between two ticks counts as sent at the next tick | A link has a latency of up to one of the receiver's tick periods, which the wire does not have; up to two for what an action makes flight software send at once. Within an instant the elements run at once, each in its own process, and see nothing of each other's work until the next |
+| Plants ([dynamics simulators](user-guide/dynamics.md), stepped time only) | Stepped between instants: inputs read after an instant, held over the step, outputs written before the next | A command acts on the plant from the end of the instant it was given in, and its effect is seen from the next: one instant of latency, which a loop faster than the tick feels. A pulse shorter than a step is seen as a level, not as a pulse. The plant is only as good as its model, and computes the same bits only on the same build and machine |
 | Time source (`Svc.PosixTime`, `Svc.ChronoTime`, `Svc.OsTime`) | Replaced by `Wsts.SimTime` | The host's clock in real time, as before; simulated time in stepped time |
 | Queue, task and raw time of the framework | The toolkit's (`Wsts_Os_Queue`, `Wsts_Os_Task`, `Wsts_Os_RawTime`): the framework's generic queue and the POSIX task and raw time, with a count and the stepped behaviour around them | In real time they behave as the ones they wrap. A task pinned to a core the host does not offer the process starts unpinned (one line on stderr says so) |
 | Interrupts | Delivered on ordinary threads: a register block's on the thread that raises it (the tick thread for a model), one at a time | Code that relies on interrupt context (no blocking, masking) is not checked. Priorities, masking and nesting of the target's interrupts are not reproduced |
 | Word size, byte order | Host's (64-bit little-endian on x86-64) | Code that depends on the target's representation behaves differently |
 | Dictionary | Entries of replaced drivers are missing unless a mirror surrogate is used (channels the surrogate lacks are also dropped from the topology's telemetry packets); WSTS entries are added | Ground procedures that use a replaced driver's telemetry need a mirror surrogate |
 | File system | Mapped into a sandbox of the run (`Os::File`, `Os::FileSystem`, `Os::Directory`; see "Files" in the reference) | What the target had as mounts is a directory tree made on demand; a path cannot name anything outside the sandbox. The raw I/O API of the VxWorks shim is the host's, as written |
+| SpaceWire ([packet endpoints](user-guide/spacewire.md)) | The driver is replaced at its buffer interface; each packet is routed by its address bytes to the node at its logical address, and a node's reply reaches flight software during the send | The link's state, rate, time-codes and the time a packet takes are not modelled, nor routers beyond consuming path addresses. An error end of packet has no fault of its own. A client whose send path holds a lock its receive port takes would deadlock here, as it would not on the board, where replies come from the receive interrupt |
 | Links between computers ([systems](systems.md)) | Each send delivered whole and immediately to the other element | Framing errors, partial reads, line rate and latency are not reproduced unless injected as faults. Connection set-up and loss of a socket link are not modelled |
 | Time across computers | Each element has its own tick, paced by the host clock | Elements are not synchronised to each other; pause and rate changes reach them one after another |
 

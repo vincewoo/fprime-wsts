@@ -44,6 +44,56 @@ keep: [comDriver]
 anyway, but listing it documents the decision and protects it if a catalog later learns
 to replace it.
 
+### A ground link that is not a socket
+
+A radio behind a UART cannot be kept: its driver needs the hardware. Replace only the
+driver, or the register interface component under it, and let a ground relay carry the
+bytes on its endpoint to the GDS:
+
+```yaml
+substitute:
+  - instance: radioUart
+    with: Wsts.SimByteStream
+    endpoint: radio
+ground_relay:
+  endpoint: radio
+```
+
+The radio manager, framer and deframer above it run as in flight, and the GDS reads what
+the flight framer writes (say how it frames in `run.gds_args`). `fprime-wsts run --gds`
+connects the two; without a GDS the relay drops downlink. What the GDS sends is applied as
+an action, so it is recorded and journaled, and in stepped time it falls between two ticks.
+
+When flight software does not hand the ground's bytes to a byte stream driver (a DMA engine
+behind a register interface component, a radio with a command protocol of its own), a model
+of that hardware stands between: it is the device on the hardware's endpoint, and the
+relay's flight side on an endpoint of its own.
+
+```yaml
+ground_relay:
+  endpoint: radioGround
+  model: radio            # a model of `models`; it is given `ground_endpoint` and opens a Wsts::GroundPort
+```
+
+The example's `cdh-radio.yaml` does this with a transparent transceiver,
+`mission-sim/Models/Transceiver`.
+
+The relay can also stand for the link: its data rates and when the station is in view, in
+simulated time. Bit errors are faults on the endpoint.
+
+```yaml
+ground_relay:
+  endpoint: radio
+  uplink_bps: 2400          # bits a second; 0 or none: no limit
+  downlink_bps: 64000
+  passes: {period: 5400, duration: 600}   # or a list of [start, end] seconds
+```
+
+All of these can be changed while a run is up (`fprime-wsts ctl <dir> model_set
+model=ground_relay key=passes value=...`), and bit errors armed with `fault_set
+endpoint=radio kind=bit_errors arg=100000` (a bit error rate of 1e-5). Details:
+[Ground relay](../reference.md#ground-relay).
+
 ## Name instances
 
 Wherever a manifest names an instance (`keep`, `substitute`, the ends of a system link) it
@@ -90,7 +140,7 @@ models:
   - name: imu                      # used by model_set / MODEL_SET
     class: Wsts::RegisterMapI2c    # a stock model, or your own class
     endpoint: i2cBus
-    kind: i2c                      # bytestream | i2c | spi | gpio | register | none
+    kind: i2c                      # bytestream | i2c | spi | gpio | register | packet | none
     address: 0x68                  # i2c only
     params: {"0x75": "0x68"}       # each becomes model.set(key, value) at start-up
   - name: gps

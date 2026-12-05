@@ -180,7 +180,9 @@ defined place:
 - **The ground link** stays a real socket and stays asynchronous: a command from the GDS
   lands in whichever tick is current when it arrives. Its handling is counted like any
   other work, so the tick still finishes properly. A test that needs a command at an
-  exact tick sends it while paused and then steps.
+  exact tick sends it while paused and then steps. A [ground relay](reference.md#ground-relay)
+  (a ground link that is not a socket) is placed instead: it applies what the GDS sends as an
+  action, between two ticks.
 
 ### 5. Systems: lockstep
 
@@ -366,8 +368,12 @@ costs nothing and is still listed; a wait reached through a function of another 
 or through a variable that holds a function, is not seen. Whether a sleep is in a handler
 or in a task of its own is not known either: the report gives the consequence for each.
 
-Not built, of what the design listed: the slowest ticks in host time in the run summary
-([decision 4](#what-to-decide)).
+The slowest ticks in host time ([decision 4](#what-to-decide)) were built later:
+`Control` times each tick in stepped time from `onTick()` until `finishTick()` finds its
+work finished, and keeps the count, the mean, the five slowest and how many took longer
+than the tick period (`over_period`). The bridge answers them to `tick_times`, and the run
+summary has them as `tick_times` (each element's, in a system). They are never given to
+flight software or written to telemetry, so two runs still record the same bytes.
 
 **Found while building it: three races of phase 2**, where the host's timing still
 decided something. CI failed `test_two_runs_in_stepped_time_are_the_same_byte_for_byte`
@@ -404,7 +410,7 @@ fprime-wsts run examples/mission-sim/wsts/Mission --stepped --duration 600 --rec
 |---|---|
 | An element in lockstep | Stepped time, and a tick is taken only when it is granted (`Control::grant`, the bridge's `advance`), whatever the pause says. Its own `step` is refused. `WSTS_LOCKSTEP=1`, or `set_stepped` with `lockstep: true` on a running element |
 | The conductor | `fprime_wsts.lockstep.Conductor`, in Python, with bridge connections of its own. An *instant* is the next simulated time at which any element has a tick: Cdh at 10 Hz and Payload at 20 Hz give one every 50 ms, Payload's alone, then both. The conductor grants one tick to every element due, at once (they run in parallel, each in its own process), and waits until all have finished it. Time is ticks times the tick period from start-up, so elements of different rates meet exactly; one that is behind (switched from real time, its clock started later) is brought up first |
-| Links | Each message carries the simulated time it was sent at. In lockstep the receiving end holds it, and delivers it at the start of its first tick later than that time, before anything else of the tick. What two elements send each other in one instant therefore goes to their next ticks, whichever process got there first. Before granting a tick the conductor tells the receiving end how many messages the other end had sent by the end of the last instant (`expect.<link>`), and the tick waits for them: a slow host cannot make one arrive a tick late. If they do not come within `WSTS_STEP_LIMIT_MS`, the tick does not finish and `stuck` names the link. A message sent before the peer is connected waits for it instead of being lost |
+| Links | Each message carries the simulated time it was sent at. In lockstep the receiving end holds it, and delivers it at the start of its first tick later than that time, before anything else of the tick. The messages are delivered one after the other, and flight software finishes what each caused before the next comes (`Control::settleDelivery`), as it would have taken them one by one on the hardware: a burst delivered at once would fill a small queue (Cdh's event manager, ten deep) and lose what it drops. What two elements send each other in one instant therefore goes to their next ticks, whichever process got there first. What flight software sends while an action is applied between two ticks (a plant's write, a scenario's action, uplink from a ground relay) is stamped with the time of the next tick, which the action is recorded in (`Control::sendTimeNs`): an element granted at that instant does not take it, even if it has arrived, and takes it at its tick after. Before granting a tick the conductor tells the receiving end how many messages the other end had sent by the end of the last instant (`expect.<link>`), and the tick waits for them: a slow host cannot make one arrive a tick late. If they do not come within `WSTS_STEP_LIMIT_MS`, the tick does not finish and `stuck` names the link. A message sent before the peer is connected waits for it instead of being lost |
 | `fprime-wsts run <system> --stepped` | Starts every element in lockstep, waits until each has settled after start-up and its tick source has said how long a tick is, then conducts: for `--duration` simulated seconds, or until interrupted. A pause of any element (`SIM_PAUSE` from the GDS, a client's `pause`) holds the whole system at the end of an instant until it is resumed. The summary has `lockstep`, `sim_seconds`, `speed` and, for a tick that did not finish, `stuck` by element. A manifest of an element with `time.mode: stepped` makes it the default |
 | A client | `WstsSystem.set_stepped()` switches a running system, `step(seconds=…)` or `step(instants=…)` advances it and returns when every tick is finished, `time()` is the system's time, `run_scenario()` plays a system scenario. The pytest plugin's `--wsts-stepped` starts a `--wsts-system` in lockstep, held until a test steps it |
 | System scenarios | Actions at simulated times (`time`, seconds), each for an `element`, or a `link` for faults ([reference](reference.md#system-scenarios)). Applied between two instants, once the system's time has reached theirs. A plain `--scenario` of a system run in lockstep |
@@ -448,8 +454,14 @@ What it is **not**:
   finish, a queue that overflows in flight because a consumer is slow may not overflow
   here. This is the price of removing overlap, and belongs in the fidelity page.
 - **Maintenance.** `Wsts_Os_Queue` wraps the generic queue rather than copying it, so it
-  follows the framework; the task and time implementations are small. All three need the
-  framework's own OS conformance tests run against them.
+  follows the framework; the task and time implementations are small. The framework's own
+  OS conformance tests (`Os/test/ut/queue`, `task`, `rawtime`, `file` and `directory`) are
+  built against the toolkit's implementations in `Wsts/Os` and run in CI, so a new
+  framework release that they do not follow fails there. They run in real time only:
+  stepped time changes what those tests assert (time stands still within a tick, tasks
+  run one at a time), and its own behaviour is covered by the toolkit's tests beside them.
+  The `filesystem` suite is not run: its working-directory rule expects the host's paths,
+  which a sandbox at the root cannot give.
 
 ## What to decide
 

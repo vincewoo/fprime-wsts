@@ -101,6 +101,10 @@ class Plan:
     substitutions: List[PlannedSubstitution] = field(default_factory=list)
     kept_hardware: List[str] = field(default_factory=list)
     ground_servers: List[str] = field(default_factory=list)  # kept ground link drivers that listen (Drv.TcpServer)
+    ground_clients: List[str] = field(default_factory=list)  # kept ground link drivers that connect (Drv.TcpClient)
+    # `ground_relay` in the manifest: the endpoint a Wsts::GroundRelay carries to the ground system, and what is
+    # bound to its flight side
+    ground_relay: Optional["GroundRelayPlan"] = None
     warnings: List[str] = field(default_factory=list)
     fidelity_notes: List[str] = field(default_factory=list)
     setup_base_id: int = 0
@@ -356,6 +360,95 @@ def adapt_register_surrogates(model: fpp.Model, manifest: Manifest, topology: fp
     return dataclasses.replace(manifest, substitutions=entries), adapted
 
 
+#: The model name a ground relay is registered under (the bridge's model_get reaches it)
+GROUND_RELAY_MODEL = "ground_relay"
+#: The parameter a model named by `ground_relay.model` is given: the endpoint to open a Wsts::GroundPort on
+GROUND_ENDPOINT_PARAM = "ground_endpoint"
+
+
+@dataclass
+class GroundRelayPlan:
+    endpoint: str
+    instance: Optional[str] = None  # the instance whose surrogate is bound to the endpoint
+    model: Optional[str] = None  # or the model that is its flight side
+
+    @property
+    def flight_side(self) -> str:
+        return self.instance if self.instance else f"the model '{self.model}'"
+
+
+def _plan_ground_relay(plan: Plan, manifest: Manifest, endpoints: Dict[str, str], no_endpoint_hint) -> GroundRelayPlan:
+    """Check `ground_relay` against the plan: its endpoint is a byte stream endpoint a surrogate is bound to (or, with
+    `model`, one nothing else uses, whose flight side that model is), nothing else is the device there, and no socket
+    ground link is kept beside it."""
+    endpoint = manifest.ground_relay
+    for spec in manifest.models:
+        if spec.name == GROUND_RELAY_MODEL:
+            raise WstsError(f"a model may not be called '{GROUND_RELAY_MODEL}' when the manifest has ground_relay: the "
+                            "relay is registered under that name")
+    kept = plan.ground_servers + plan.ground_clients
+    if kept:
+        raise WstsError(
+            f"ground_relay: the deployment also keeps the socket ground link {', '.join(kept)}, and the GDS of a run "
+            "talks to one. Leave out ground_relay to use the socket, or substitute that driver too")
+    for link in plan.links:
+        if link.endpoint == endpoint:
+            raise WstsError(f"ground_relay: endpoint '{endpoint}' is the end of the link '{link.end.link}': a byte "
+                            "stream endpoint has one device")
+    if manifest.ground_relay_model is not None:
+        return _plan_ground_relay_model(plan, manifest, endpoints)
+    if endpoint not in endpoints:
+        raise WstsError(
+            f"ground_relay: no surrogate is bound to endpoint '{endpoint}'.{no_endpoint_hint(endpoint)} Name the "
+            "endpoint of the surrogate that replaces the ground link's driver (its instance's base name unless the "
+            f"'substitute' entry gives it another). Endpoints: {', '.join(sorted(endpoints)) or 'none'}")
+    sub = next(sub for sub in plan.substitutions if sub.bind and sub.endpoint == endpoint)
+    if sims.endpoint_kind(sub.surrogate.ports) != "bytestream" and not sub.bytestream_endpoint:
+        raise WstsError(
+            f"ground_relay: endpoint '{endpoint}' is bound to {sub.instance.name} as {sub.surrogate.name}, which is not "
+            "a byte stream surrogate (it has no send and recv ports). A project surrogate that serves a byte stream "
+            "through ports of its own shape says so with 'bytestream_endpoint: true' in its 'substitute' entry")
+    for spec in manifest.models:
+        if spec.endpoint == endpoint and spec.kind == "bytestream":
+            raise WstsError(f"ground_relay: endpoint '{endpoint}' also has the model '{spec.name}': a byte stream "
+                            "endpoint has one device, and here it is the relay")
+    plan.fidelity_notes.append(
+        f"The ground link is {sub.instance.name}, replaced by {sub.surrogate.name}: a ground relay carries its endpoint "
+        f"'{endpoint}' to the GDS over TCP, byte for byte. The flight software above the driver (framing, deframing, "
+        "the radio's manager) runs as in flight. The radio itself (its own command protocol, its timing) is not "
+        "simulated unless a model stands in for it; the link's data rates and station passes are those of "
+        "ground_relay (none by default), and its errors those of faults on the endpoint.")
+    return GroundRelayPlan(endpoint, instance=sub.instance.name)
+
+
+def _plan_ground_relay_model(plan: Plan, manifest: Manifest, endpoints: Dict[str, str]) -> GroundRelayPlan:
+    """`ground_relay: {endpoint, model}`: the model is the flight side of an endpoint of the relay's own"""
+    endpoint, name = manifest.ground_relay, manifest.ground_relay_model
+    spec = next((spec for spec in manifest.models if spec.name == name), None)
+    if spec is None:
+        raise WstsError(f"ground_relay.model: no model is called '{name}'. Models: "
+                        f"{', '.join(spec.name for spec in manifest.models) or 'none'}")
+    if endpoint in endpoints:
+        sub = next(sub for sub in plan.substitutions if sub.bind and sub.endpoint == endpoint)
+        raise WstsError(
+            f"ground_relay: endpoint '{endpoint}' is bound to {sub.instance.name}, and with 'model' the model is its "
+            f"flight side. Name an endpoint of the relay's own (the model's ground side, say '{name}Ground'), or leave "
+            "out 'model' to relay what the surrogate sends")
+    users = [other.name for other in manifest.models if other.endpoint == endpoint]
+    if users:
+        raise WstsError(f"ground_relay: endpoint '{endpoint}' is the endpoint of the model(s) {', '.join(users)}: the "
+                        f"relay's endpoint is between '{name}' and the relay alone")
+    if endpoint in manifest.gpio_endpoints:
+        raise WstsError(f"ground_relay: endpoint '{endpoint}' is a gpio endpoint")
+    plan.fidelity_notes.append(
+        f"The ground link ends at the model '{name}' ({spec.cls}): a ground relay carries what it sends on endpoint "
+        f"'{endpoint}' to the GDS over TCP, and what the GDS sends back to it. Flight software up to the model's "
+        f"endpoint '{spec.endpoint}' runs as in flight; what the model does (a DMA engine, the radio) is only as "
+        "faithful as the model. The link's data rates and station passes are those of ground_relay (none by default), "
+        "and its errors those of faults on the endpoint.")
+    return GroundRelayPlan(endpoint, model=name)
+
+
 def make_plan(model: fpp.Model, manifest: Manifest, catalog: List[Surrogate], topology: fpp.Topology, roots: List[Path],
               framework: Optional[Path] = None,
               adapted: Optional[Dict[str, registers.AdaptedSurrogate]] = None,
@@ -479,11 +572,11 @@ def make_plan(model: fpp.Model, manifest: Manifest, catalog: List[Surrogate], to
                     f"is mapped to it. Add a 'substitute' entry to the manifest. Surrogates whose ports fit: {candidates}."
                 )
         if chosen is None:
-            if original.name == "Drv.TcpServer":
+            if original.name in ("Drv.TcpServer", "Drv.TcpClient"):
                 # Imported here: the survey imports this module
                 from .survey import bytestream_role
                 if bytestream_role(model, topology, name) == "ground":
-                    plan.ground_servers.append(name)
+                    (plan.ground_servers if original.name == "Drv.TcpServer" else plan.ground_clients).append(name)
             if restriction:
                 plan.kept_hardware.append(name)
                 plan.warnings.append(f"{name} ({original.name}) is kept by the manifest although it is restricted: {restriction}")
@@ -682,6 +775,27 @@ def make_plan(model: fpp.Model, manifest: Manifest, catalog: List[Surrogate], to
         plan.links.append(PlannedLink(end, None, endpoint, "gpio"))
     # ---- Register blocks ----
     bound = {sub.endpoint: sub for sub in plan.substitutions if sub.bind}
+    # ---- Packet nodes ----
+    packet_nodes: Dict[Tuple[str, int], str] = {}
+    for spec in manifest.models:
+        if spec.kind != "packet":
+            continue
+        sub = bound[spec.endpoint]
+        if sims.endpoint_kind(sub.surrogate.ports) != "packet":
+            packet_endpoints = sorted(e for e, s in bound.items() if sims.endpoint_kind(s.surrogate.ports) == "packet")
+            raise WstsError(
+                f"model '{spec.name}' is a packet node (kind: packet) on endpoint '{spec.endpoint}', which "
+                f"{sub.instance.name} is bound to as {sub.surrogate.name}: that is not a surrogate for a packet "
+                "driver (it has no bufferIn and bufferOut ports). Substitute the SpaceWire driver with "
+                "Wsts.SimSpaceWire and attach the model to that instance's endpoint. Packet endpoints: "
+                + (", ".join(packet_endpoints) or "none") + "."
+            )
+        key = (spec.endpoint, spec.address)
+        if key in packet_nodes:
+            where = "'any'" if spec.address == I2C_ANY_ADDRESS else f"{spec.address:#04x}"
+            raise WstsError(f"models '{packet_nodes[key]}' and '{spec.name}' are both the node at logical address "
+                            f"{where} of endpoint '{spec.endpoint}': give one of them another address")
+        packet_nodes[key] = spec.name
     register_models: Dict[str, str] = {}
     for spec in manifest.models:
         if spec.kind != "register":
@@ -739,6 +853,8 @@ def make_plan(model: fpp.Model, manifest: Manifest, catalog: List[Surrogate], to
             "physical base, size), and the model has to be given the same translation (Wsts::Dma, registered from "
             "'setup' in the manifest). See docs/vxworks-conversion.md, 'Memory shared with hardware'."
         )
+    if manifest.ground_relay is not None:
+        plan.ground_relay = _plan_ground_relay(plan, manifest, endpoints, no_endpoint_hint)
     _check_tick_sources(plan, model, framework, manifest)
 
     # ---- Simulator components and bus devices ----
@@ -1473,6 +1589,11 @@ def render_instances(plan: Plan, manifest: Manifest) -> str:
         f'{indent}  phase Fpp.ToCpp.Phases.configComponents """',
         f"{indent}  WstsGenerated::setup();",
         f'{indent}  """',
+        # The ground relay stops before the tasks do: ground input applied while they wind down would
+        # wait for work no task is left to finish
+        *([f'{indent}  phase Fpp.ToCpp.Phases.stopTasks """',
+           f"{indent}  WstsGenerated::stopTasks();",
+           f'{indent}  """'] if plan.ground_relay else []),
         f'{indent}  phase Fpp.ToCpp.Phases.tearDownComponents """',
         f"{indent}  WstsGenerated::teardown();",
         f'{indent}  """',
@@ -1639,6 +1760,7 @@ def render_compat(plan: Plan, model: fpp.Model, manifest: Manifest, header_of) -
         "namespace WstsGenerated {",
         "//! Bind surrogates to bus endpoints, attach models and start the WSTS runtime",
         "void setup();",
+        *(["//! Before the flight tasks are stopped", "void stopTasks();"] if plan.ground_relay else []),
         "void teardown();",
         "}  // namespace WstsGenerated",
         "",
@@ -1654,6 +1776,7 @@ ATTACH = {
     "spi": "Wsts::Bus::get().attachSpi({endpoint}, &{var});",
     "gpio": "Wsts::Bus::get().attachGpio({endpoint}, &{var});",
     "register": "Wsts::Bus::get().attachRegister({endpoint}, &{var});",
+    "packet": "Wsts::Bus::get().attachPacket({endpoint}, {address}, &{var});",
 }
 
 
@@ -1668,6 +1791,8 @@ def render_setup(plan: Plan, manifest: Manifest, topology_header: str) -> str:
     ]
     for header in sorted({LINK_HEADER[link.kind] for link in plan.links}):
         lines.append(f"#include <{header}>")
+    if plan.ground_relay:
+        lines.append("#include <Wsts/Core/GroundRelay.hpp>")
     for header in sorted({m.header for m in manifest.models}):
         lines.append(f"#include <{header}>")
     if manifest.setup:
@@ -1678,6 +1803,8 @@ def render_setup(plan: Plan, manifest: Manifest, topology_header: str) -> str:
         lines.append(f"{spec.cls} model_{_identifier(spec.name)};")
     for link in plan.links:
         lines.append(f"{LINK_MODEL[link.kind]} link_{_identifier(link.end.link)};")
+    if plan.ground_relay:
+        lines.append("Wsts::GroundRelay wsts_groundRelay;")
     lines += [
         "",
         "void configure(const char* model, bool accepted, const char* key) {",
@@ -1722,7 +1849,8 @@ def render_setup(plan: Plan, manifest: Manifest, topology_header: str) -> str:
                 f"    configure({name}, Wsts::configureModel(&{var}, {_cpp_string(key)}, {_cpp_string(value)}), {_cpp_string(key)});"
             )
         if spec.kind in ATTACH:
-            address = "Wsts::I2C_ANY_ADDRESS" if spec.address == I2C_ANY_ADDRESS else f"{spec.address:#x}"
+            any_address = "Wsts::PACKET_ANY_ADDRESS" if spec.kind == "packet" else "Wsts::I2C_ANY_ADDRESS"
+            address = any_address if spec.address == I2C_ANY_ADDRESS else f"{spec.address:#x}"
             lines.append("    " + ATTACH[spec.kind].format(endpoint=_cpp_string(spec.endpoint), address=address, var=var))
         lines.append(f"    Wsts::registerModel({name}, &{var});")
     if plan.links:
@@ -1736,6 +1864,24 @@ def render_setup(plan: Plan, manifest: Manifest, topology_header: str) -> str:
             )
         attach = "attachGpio" if link.kind == "gpio" else "attachByteStream"
         lines.append(f"    Wsts::Bus::get().{attach}({_cpp_string(link.endpoint)}, &{var});")
+    if plan.ground_relay:
+        endpoint = _cpp_string(plan.ground_relay.endpoint)
+        lines += [
+            "",
+            f"    // The ground link ({plan.ground_relay.flight_side}), carried to the ground system over TCP "
+            "(WSTS_GROUND_ADDRESS)",
+            *([f"    configure({_cpp_string(plan.ground_relay.model)}, Wsts::configureModel("
+               f"&model_{_identifier(plan.ground_relay.model)}, \"{GROUND_ENDPOINT_PARAM}\", {endpoint}), "
+               f"\"{GROUND_ENDPOINT_PARAM}\");"] if plan.ground_relay.model else []),
+            f"    configure(\"ground relay\", Wsts::configureModel(&wsts_groundRelay, \"endpoint\", {endpoint}), \"endpoint\");",
+            *([f"    configure(\"ground relay\", Wsts::configureModel(&wsts_groundRelay, \"backlog\", "
+               f"\"{manifest.ground_relay_backlog}\"), \"backlog\");"] if manifest.ground_relay_backlog is not None else []),
+            # The link: rates and passes in simulated time
+            *[f"    configure(\"ground relay\", Wsts::configureModel(&wsts_groundRelay, {_cpp_string(key)}, "
+              f"{_cpp_string(value)}), {_cpp_string(key)});" for key, value in manifest.ground_relay_link.items()],
+            f"    Wsts::Bus::get().attachByteStream({endpoint}, &wsts_groundRelay);",
+            f"    Wsts::registerModel({_cpp_string(GROUND_RELAY_MODEL)}, &wsts_groundRelay);",
+        ]
     lines.append("")
     if manifest.setup:
         lines += [
@@ -1765,9 +1911,16 @@ def render_setup(plan: Plan, manifest: Manifest, topology_header: str) -> str:
           if manifest.time_mode == "stepped" else []),
         "    Wsts::Runtime::start(config);",
         *[f"    link_{_identifier(link.end.link)}.start();" for link in plan.links],
+        # Once the runtime is up: what the ground uplinks is an action, recorded and journaled
+        *(["    wsts_groundRelay.start();"] if plan.ground_relay else []),
         "}",
         "",
+        # What the ground sends from here on is applied without waiting for tasks that are going: an uplink under
+        # way when they are told to exit would otherwise wait for them up to the step limit
+        *(["void stopTasks() {", "    Wsts::Control::get().beginStop();", "    wsts_groundRelay.stop();", "}", ""]
+          if plan.ground_relay else []),
         "void teardown() {",
+        *(["    wsts_groundRelay.stop();"] if plan.ground_relay else []),
         *[f"    link_{_identifier(link.end.link)}.stop();" for link in plan.links],
         "    Wsts::Runtime::stop();",
         "}",
@@ -1983,6 +2136,7 @@ def build_report(plan: Plan, model: fpp.Model, manifest: Manifest, libraries: Di
         "flight_toolchain": settings.default_toolchain,
         "sim_toolchain": "native (Linux)",
         "time": {"mode": manifest.time_mode, **({"epoch": manifest.time_epoch} if manifest.time_epoch else {}),
+                 **({"journal": True} if manifest.time_journal else {}),
                  "tick_source": next(
             (s.instance.name for s in plan.substitutions if s.surrogate.name == "Wsts.SimTick"), "internal ticker"),
                  **({"time_source": time_source} if time_source else {})},
@@ -1992,6 +2146,11 @@ def build_report(plan: Plan, model: fpp.Model, manifest: Manifest, libraries: Di
         # side listens, so the GDS has to connect to it (`fprime-wsts run`)
         **({"ground_link": {"instance": plan.ground_servers[0], "component": "Drv.TcpServer"}}
            if plan.ground_servers else {}),
+        # Only when there is one: the GDS listens, and the relay connects to it (`fprime-wsts run` tells it where)
+        **({"ground_relay": {"endpoint": plan.ground_relay.endpoint,
+                             **({"model": plan.ground_relay.model} if plan.ground_relay.model else
+                                {"instance": plan.ground_relay.instance})}}
+           if plan.ground_relay else {}),
         "models": [
             {"name": m.name, "class": m.cls, "endpoint": m.endpoint, "kind": m.kind,
              "address": "any" if m.address == I2C_ANY_ADDRESS else m.address,
@@ -2378,7 +2537,7 @@ def render_report(report: dict) -> str:
         for override in report["simulation_config_overrides"]:
             lines.append(f"- `{override['file']}`: `{override['uses']}` replaces "
                          + ", ".join(f"`{r}`" for r in override["replaces"]))
-    if report.get("simulation_libraries") or report.get("cmake_includes") or report.get("run"):
+    if report.get("simulation_libraries") or report.get("cmake_includes") or report.get("run") or report.get("dynamics"):
         lines += ["", "## Simulation build and run inputs", ""]
         for library in report.get("simulation_libraries", []):
             lines.append(f"- Library of the simulation: `{library}`")
@@ -2390,6 +2549,11 @@ def render_report(report: dict) -> str:
                          + (" (a path relative to this directory)" if name in report["run"]["env_paths"] else ""))
         for file in report.get("run", {}).get("models", []):
             lines.append(f"- Python device models started with the run: `{file}`")
+        if report.get("dynamics"):
+            from .dynamics import describe
+
+            for spec in report["dynamics"]:
+                lines.append(f"- Plant stepped between instants in stepped time: {describe(spec)}")
         if report.get("files"):
             sandbox = report["files"]["sandbox"]
             relative = "" if sandbox.startswith(("/", "~")) else " (a path relative to this directory)"
@@ -2495,7 +2659,7 @@ def generate(project_root: Path, manifest: Manifest, output: Optional[Path] = No
         with tempfile.TemporaryDirectory(prefix="wsts-check-") as scratch:
             target = Path(scratch) / "out"
             result = _generate(project_root, settings, manifest, target, final_output=output)
-            result.changed = _diff(target, output, sandbox_top(manifest))
+            result.changed = _diff(target, output, sandbox_top(manifest.files_sandbox, output))
             result.output = output
             result.notices = notices
             return result
@@ -2514,35 +2678,43 @@ def symlink_notice(given: Path, output: Path) -> str:
     )
 
 
-def sandbox_top(manifest: Manifest) -> Optional[str]:
-    """The directory of the output that holds the sandbox of flight software's files
-    (`files.sandbox`, relative to the generated directory), when the sandbox is inside it: the
-    files a run leaves there (a saved parameter database) are flight software's, not output"""
-    sandbox = manifest.files_sandbox
-    if not sandbox or sandbox.startswith(("/", "~")):
+#: Names at the top of a generated directory that a regeneration writes, or that a run clears
+#: (`wsts-logs`): a sandbox of the files of flight software must not be under one of them
+_OWNED_TOP_NAMES = {"CMakeLists.txt", "settings.ini", "wsts-report.json", "wsts-report.md", "wsts-include",
+                    "WstsAdapted", "wsts-logs", fpp.GENERATED_MARKER}
+
+
+def sandbox_top(sandbox: Optional[str], output: Path) -> Optional[str]:
+    """The name at the top of `output` under which the sandbox of the files of flight software
+    (`files.sandbox`) lies, or None when it lies outside `output`.
+
+    A relative sandbox is relative to the generated directory (where the runner resolves it), so
+    `./wsts-files` is `<output>/wsts-files`: a regeneration keeps that name, and `generate --check`
+    does not compare what is under it.
+    """
+    if not sandbox:
         return None
-    parts = Path(os.path.normpath(sandbox)).parts
-    if not parts or parts[0] in (".", ".."):
+    base = Path(os.path.normpath(os.path.abspath(output)))
+    path = Path(os.path.normpath(base / os.path.expanduser(sandbox)))  # an absolute sandbox replaces base
+    if path == base:
+        raise WstsError(f"files.sandbox '{sandbox}' is the generated directory itself: name a directory inside it "
+                        "(./wsts-files) or outside it")
+    if base not in path.parents:
         return None
-    return parts[0]
+    return path.relative_to(base).parts[0]
 
 
-def kept_in_output(name: str, sandbox: Optional[str] = None) -> bool:
-    """A top-level name of the output that generating leaves alone: the build cache (so that
-    regeneration is incremental), run logs, what the host check found, and the sandbox"""
-    return (name.startswith("build-") or name == "wsts-logs" or name.startswith(hostcheck.HOST_FILE + ".")
-            or (sandbox is not None and name == sandbox))
-
-
-def _diff(new: Path, old: Path, sandbox: Optional[str] = None) -> List[str]:
+def _diff(new: Path, old: Path, keep: Optional[str] = None) -> List[str]:
     if not old.is_dir():
         return ["(output directory missing)"]
     changed = []
     names = {p.relative_to(new).as_posix() for p in new.rglob("*") if p.is_file()}
     names |= {p.relative_to(old).as_posix() for p in old.rglob("*") if p.is_file()}
     for name in sorted(names):
-        if kept_in_output(name.split("/", 1)[0], sandbox) or "/build-" in name:
+        if name.startswith(("build-", "wsts-logs/", hostcheck.HOST_FILE + ".")) or "/build-" in name:
             continue
+        if keep is not None and name.startswith(keep + "/"):
+            continue  # the files of flight software, in a sandbox inside the generated directory
         a, b = new / name, old / name
         if not a.is_file() or not b.is_file() or not filecmp.cmp(a, b, shallow=False):
             changed.append(name)
@@ -2783,11 +2955,20 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
                 )
 
         # ---- Write the overlay ----
+        # A sandbox of the files of flight software inside the generated directory is kept, and
+        # must not share a name with what the overlay writes
+        sandbox_name = sandbox_top(manifest.files_sandbox, final_output)
+        owned = _OWNED_TOP_NAMES | {deployment_path.split("/")[0]} | {m.relative.split("/")[0] for m in replaced.values()}
+        if sandbox_name is not None and (sandbox_name in owned or sandbox_name.startswith(("build-", hostcheck.HOST_FILE + "."))):
+            raise WstsError(f"files.sandbox '{manifest.files_sandbox}' is relative to the generated directory "
+                            f"{final_output}, and '{sandbox_name}' there is written by generate or cleared by run: "
+                            "choose another name (./wsts-files)")
         if output.exists():
-            sandbox = sandbox_top(manifest)
             for child in output.iterdir():
-                if kept_in_output(child.name, sandbox):
-                    continue  # the build cache, run logs, and the files flight software keeps
+                if child.name.startswith("build-") or child.name == "wsts-logs" or child.name.startswith(hostcheck.HOST_FILE + "."):
+                    continue  # keep the build cache (regeneration is incremental) and run logs
+                if child.name == sandbox_name:
+                    continue  # and the files of flight software
                 shutil.rmtree(child) if child.is_dir() else child.unlink()
         out_top = output / deployment_path / top_name
         out_top.mkdir(parents=True, exist_ok=True)
@@ -3735,6 +3916,15 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
         report.setdefault("run", {"env": {}, "env_paths": []})["models"] = files
     if manifest.run_gds_args:
         report.setdefault("run", {"env": {}, "env_paths": []})["gds_args"] = list(manifest.run_gds_args)
+    if manifest.dynamics:
+        from . import dynamics
+
+        if manifest.bridge == "none":
+            raise WstsError("dynamics needs the bridge, which is how a plant reads and writes the simulation: "
+                            "set bridge: (for example tcp:50100)")
+        dynamics.check_targets(manifest.dynamics, "dynamics", {None: report})
+        report["dynamics"] = dynamics.relocate(manifest.dynamics, lambda path: manifest.resolve_sim(path, project_root),
+                                               rel)
     report["reused_sources"] = {
         k: [rel(Path(p)) if os.path.isabs(p) else p for p in v] for k, v in reused.items()
     }

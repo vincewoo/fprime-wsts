@@ -78,11 +78,18 @@ example, where CI runs `generate --check`.
 
 **Default:** `keep: [<instance>]`. The GDS then connects to the simulated deployment as it
 does in flight, usually `Drv.TcpClient` to `fprime-gds` on port 50000, which
-`fprime-wsts run --gds` provides. Ask only when the ground link is not a socket (a radio
-UART, for example). The catalog substitutes such a driver, and the toolkit has nothing
-that carries a simulated UART to a GDS. Say so, and agree on a way to command the
-deployment: through the bridge (`WstsBridge`, scenario files), or by keeping a socket
-driver that a ground or debug build of the deployment already has.
+`fprime-wsts run --gds` provides.
+
+When the ground link is not a socket (a radio behind a UART, for example), substitute the
+lowest component that touches hardware with a byte stream surrogate (or the register
+interface component under the driver, with a register model, when the driver itself is
+to be exercised) and add `ground_relay: {endpoint: <its endpoint>}`. The relay carries the
+endpoint's bytes to the GDS over TCP; the radio manager, framer and deframer stay flight
+code. Ask how the ground frames (`run.gds_args`). `survey` and `init` write this for a
+ground-role driver that is not a socket. When a model of the hardware (a DMA engine, the
+radio) stands between flight software and the ground, give the relay an endpoint of its own
+and name the model: `ground_relay: {endpoint: radioGround, model: radio}`; the model opens a
+`Wsts::GroundPort` on it (`examples/mission-sim/Models/Transceiver` is the smallest one).
 
 A deployment with no ground link of its own (Payload in the example, reached through the
 hub) needs no `keep`: in a system, the GDS connects to the `ground` element.
@@ -296,4 +303,5 @@ wants those files. A file that must survive between runs is the reason to set
 | A parameter database or other state read back at the next start | `files.sandbox: ./wsts-files` |
 
 The example's `cdh.yaml` sets it, so the parameter database `SensorSim.prmDb` saves as
-`/ram0/SensorSimPrmDb.dat` lands in `./wsts-files/ram0/` and survives the next run.
+`/ram0/SensorSimPrmDb.dat` lands in `wsts/Mission/cdh/wsts-files/ram0/` and survives the next run
+and regeneration. A relative sandbox is relative to the generated directory, not to the manifest.

@@ -57,6 +57,7 @@ SURROGATE_KIND = {
     "Wsts.SimSpi": "spi",
     "Wsts.SimGpio": "gpio",
     "Wsts.SimRegister": "register",
+    "Wsts.SimSpaceWire": "packet",
     "Wsts.SimTick": None,
 }
 SOCKET_DRIVERS = {"Drv.TcpClient", "Drv.TcpServer", "Drv.Udp"}
@@ -364,7 +365,13 @@ def analyse(project: Path, settings: fpp.ProjectSettings, deployment: Path, cata
             entry["model_kind"] = SURROGATE_KIND.get(surrogate)
         if is_bytestream(component):
             entry["bytestream_role"] = bytestream_role(model, topology, name)
-            if component.name in SOCKET_DRIVERS or not surrogate:
+            if entry["bytestream_role"] == "ground" and component.name not in SOCKET_DRIVERS:
+                # A ground link that is not a socket (a radio behind a UART): the driver is replaced, and a
+                # ground relay carries its endpoint to the GDS
+                entry["ground_relay"] = instance.base_name
+                entry["action"] = ("catalog; ground link carried to the GDS by ground_relay" if surrogate else
+                                   "substitute with Wsts.SimByteStream; ground link carried to the GDS by ground_relay")
+            elif component.name in SOCKET_DRIVERS or not surrogate:
                 if entry["bytestream_role"] == "ground":
                     entry["action"] = "keep (ground link)"
                 elif entry["bytestream_role"] == "hub":
@@ -437,11 +444,23 @@ def _port_type(model: fpp.Model, instance: str, port: str) -> Optional[str]:
     return found.type if found else None
 
 
+def ground_links(hardware: List[dict]) -> Tuple[List[str], Optional[dict]]:
+    """The ground links of a deployment: the socket drivers to keep, and the first one that is not a
+    socket (an entry with `ground_relay`), whose driver is replaced and carried to the GDS by a ground relay"""
+    keep = [h["instance"] for h in hardware if h.get("bytestream_role") == "ground" and "ground_relay" not in h]
+    relay = next((h for h in hardware if "ground_relay" in h), None)
+    return keep, relay
+
+
 def minimal_manifest(project: Path, deployment_rel: str, analysis: dict, base: Path) -> dict:
-    keep = [h["instance"] for h in analysis.get("hardware", []) if h.get("bytestream_role") == "ground"]
+    keep, relay = ground_links(analysis.get("hardware", []))
     data: dict = {"project": os.path.relpath(project, base), "deployment": deployment_rel}
     if keep:
         data["keep"] = keep
+    if relay is not None and not keep:
+        data["ground_relay"] = {"endpoint": relay["ground_relay"]}
+        if "surrogate" not in relay:
+            data["substitute"] = [{"instance": relay["instance"], "with": "Wsts.SimByteStream"}]
     if len(analysis.get("topologies", [])) > 1:
         data["topology"] = analysis["topologies"][0]
     if analysis.get("topology_dir"):
@@ -558,10 +577,16 @@ def starter_manifest(project_root: Path, d: dict, sim_dir: Path, system: bool,
         lines.append(f"topology: {d['topologies'][0]}   # TODO: which topology is the deployment's")
     if d.get("topology_dir"):
         lines.append(f"topology_dir: {d['topology_dir']}   # the directory with the topology: not Top/")
-    ground = [h["instance"] for h in d.get("hardware", []) if h.get("bytestream_role") == "ground"]
-    if ground:
+    keep, relay = ground_links(d.get("hardware", []))
+    ground = keep + ([relay["instance"]] if relay else [])
+    if keep:
         lines += ["", "# The ground link stays real so the GDS connects as in flight", "keep:"]
-        lines += [f"  - {name}" for name in ground]
+        lines += [f"  - {name}" for name in keep]
+    elif relay is not None:
+        lines += ["", f"# The ground link, {relay['instance']} ({relay['component']}), is not a socket: its driver is",
+                  "# replaced, and a ground relay carries its endpoint to the GDS over TCP, byte for byte. The",
+                  "# flight software above the driver (framing, the radio's manager) runs as in flight.",
+                  "ground_relay:", f"  endpoint: {relay['ground_relay']}"]
     if not d.get("has_main", True):
         lines += ["", "# TODO: the deployment has no main(); the target OS starts it. Entry points found:"]
         lines += [f"#   {e}" for e in d.get("entry_points", [])] or ["#   (none found: ask the user how it starts)"]
@@ -578,6 +603,10 @@ def starter_manifest(project_root: Path, d: dict, sim_dir: Path, system: bool,
     substitutes = [(h, "Wsts.SimRegister", ["# A register interface component: the generator writes Wsts.SimRegister",
                                             "# again with its port types; the flight drivers run unchanged"])
                    for h in decide if "register_ports" in h]
+    if relay is not None and not keep and "surrogate" not in relay:
+        substitutes.append((relay, "Wsts.SimByteStream", [
+            "# The ground link's driver, which the catalog does not know: the ground relay is the device on",
+            "# the endpoint of this surrogate"]))
     if not system:
         substitutes += [(h, "Wsts.SimByteStream", [
             "# Simulated alone, a hub driver becomes a bus endpoint with nothing behind it, as if the",
@@ -590,7 +619,7 @@ def starter_manifest(project_root: Path, d: dict, sim_dir: Path, system: bool,
         for h, surrogate, why in substitutes:
             lines += [f"  {line}" for line in why]
             lines += [f"  - instance: {h['instance']}", f"    with: {surrogate}"]
-    endpoints = [h for h in d.get("hardware", []) if h.get("model_kind")]
+    endpoints = [h for h in d.get("hardware", []) if h.get("model_kind") and h.get("bytestream_role") != "ground"]
     if models:
         lines += ["", "# Device models started by `fprime-wsts init --models` (in Models/): each answers on its",
                   "# endpoint from the first run, and takes a value or a signal (model_set <name> value",

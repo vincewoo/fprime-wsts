@@ -19,7 +19,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 from .fpp import WstsError
 
@@ -180,11 +180,32 @@ def explain_assert(directory: Path, log: str, report: Optional[dict] = None) -> 
 
 def with_traffic(bridge, status: dict) -> dict:
     """The final status with the bus traffic of each endpoint (`bus_traffic`), when the
-    deployment answers `bus_stats` (one built with an older toolkit does not)"""
+    deployment answers `bus_stats` (one built with an older toolkit does not), and in stepped
+    time how long its ticks took in host time (`tick_times`)"""
     try:
-        return {**status, "bus_traffic": bridge.bus_stats()}
+        status = {**status, "bus_traffic": bridge.bus_stats()}
     except Exception:
-        return status
+        pass
+    if status.get("stepped"):
+        try:
+            status = {**status, "tick_times": bridge.tick_times()}
+        except Exception:
+            pass
+    return status
+
+
+def describe_tick_times(times: Optional[dict], period_ns: int = 0) -> Optional[str]:
+    """One line on the slowest ticks of a stepped run, for the text summary; None when none
+    were timed"""
+    if not times or not times.get("ticks"):
+        return None
+    slowest = ", ".join(f"tick {s['tick']} {s['ms']} ms" for s in times.get("slowest", []))
+    line = f"slowest ticks in host time: {slowest} (mean {times['mean_ms']} ms over {times['ticks']} ticks)"
+    if times.get("over_period"):
+        period = f" of {period_ns / 1e6:g} ms" if period_ns else ""
+        line += (f"; {times['over_period']} took longer than the tick period{period} and could overrun on the "
+                 "target (a hint: the host is not the target)")
+    return line
 
 
 def _wait_for_port(port: int, timeout: float, process: Optional[subprocess.Popen] = None) -> bool:
@@ -269,6 +290,9 @@ def _link_established(port: int) -> bool:
             return True
     return False
 
+
+#: Seconds a run waits after the deployment's link to the GDS is established, before it is handed over
+GDS_SETTLE = 0.5
 
 RUN_FILE = "wsts-run.json"  # in the log directory while a run is up: where its bridge and GDS are
 
@@ -386,6 +410,20 @@ def gds_command(executable: str, dictionary: Path, gds_port: int, log_dir: Path,
     return command + list(extra or [])
 
 
+def sandbox_directory(report: dict, directory: Path) -> Optional[Path]:
+    """The sandbox of the files of flight software a run exports as WSTS_FILES_DIR: `files.sandbox`
+    of the manifest, carried by the report as written. A relative one is relative to the generated
+    directory (`directory`, the one that holds wsts-report.json; an element's own directory in a
+    system), `~` is the user's home. None without the key: the files directory of the run
+    (WSTS_DIR) is the sandbox.
+    """
+    sandbox = report.get("files", {}).get("sandbox")
+    if not sandbox:
+        return None
+    expanded = Path(os.path.expanduser(sandbox))
+    return (expanded if expanded.is_absolute() else Path(directory) / expanded).resolve()
+
+
 class Simulation:
     """A running simulated deployment, optionally with a GDS (headless, or with its browser GUI)"""
 
@@ -396,9 +434,19 @@ class Simulation:
                  log_dir: Optional[Path] = None, files_dir: Optional[Path] = None,
                  dictionary: Optional[Path] = None, env: Optional[Dict[str, str]] = None,
                  auto_ports: bool = False, zmq_transport: Optional[List[str]] = None,
-                 stepped: Optional[bool] = None):
+                 stepped: Optional[bool] = None, journal: Optional[bool] = None, restore=None):
         self.directory = Path(directory).resolve()
         self.binary, self.dictionary, self.report = find_artifacts(self.directory)
+        # Snapshots (docs/snapshots.md): a journal of the run's inputs, and a snapshot to start
+        # from (a snapshots.Snapshot), whose run is restored before anything else happens.
+        # A restored run keeps a journal of its own, and is stepped.
+        self.restore = restore
+        if journal is None:
+            journal = bool(self.report.get("time", {}).get("journal"))
+        self.journal = journal or restore is not None
+        if restore is not None:
+            stepped = True
+        self.restored_status: Optional[dict] = None
         if dictionary is not None:
             self.dictionary = Path(dictionary)  # for example the merged dictionary of a system
         self.extra_env = dict(env or {})
@@ -470,6 +518,14 @@ class Simulation:
             env[name] = value
         env.update(self.extra_env)
         env["WSTS_BRIDGE"] = self.bridge
+        if self.gds and "ground_relay" in self.report:
+            # The ground link is not a socket: a ground relay carries its endpoint to the GDS, which listens
+            # on gds_port as it does for Drv.TcpClient (Wsts/Core/GroundRelay.hpp)
+            env["WSTS_GROUND_ADDRESS"] = f"127.0.0.1:{self.gds_port}"
+        if self.restore is not None and "ground_relay" in self.report:
+            # The journal holds what the ground sent up to the snapshot: the relay does not read what this run's
+            # ground system sends until the replay is there (docs/snapshots.md)
+            env["WSTS_GROUND_HOLD_TICK"] = str(self.restore.tick)
         if self.stepped is not None:
             env["WSTS_STEPPED"] = "1" if self.stepped else "0"
         # Python device models of the manifest (`run.models`): the deployment starts paused,
@@ -484,16 +540,29 @@ class Simulation:
         env.setdefault("WSTS_DIR", str(self.files_dir))
         # The sandbox of the files of flight software (`files.sandbox` in the manifest): where
         # target paths and relative names of flight software land on the host
-        sandbox = self.report.get("files", {}).get("sandbox")
-        if sandbox:
-            resolved = sandbox if os.path.isabs(sandbox) else str((self.directory / sandbox).resolve())
-            env["WSTS_FILES_DIR"] = resolved
-            Path(resolved).mkdir(parents=True, exist_ok=True)
+        sandbox = sandbox_directory(self.report, self.directory)
+        if self.journal:
+            from . import snapshots
+
+            stepped = self.stepped if self.stepped is not None else self.report.get("time", {}).get("mode") == "stepped"
+            if not stepped:
+                raise WstsError("a journal replays only in stepped time: run with --stepped (or time.mode: stepped "
+                                "in the manifest)")
+            if self.restore is not None:
+                snapshots.prepare_restore(self, self.restore)
+                env["WSTS_START_PAUSED"] = "1"  # held until the journal replays
+            # The run's own sandbox, from the files it starts with: a snapshot's, or the manifest's
+            sandbox = snapshots.prepare_journal(self, sandbox)
+        if sandbox is not None:
+            env["WSTS_FILES_DIR"] = str(sandbox)
+            sandbox.mkdir(parents=True, exist_ok=True)
         if self.scenario:
             env["WSTS_SCENARIO"] = str(Path(self.scenario).resolve())
             env["WSTS_SCENARIO_MODE"] = self.scenario_mode
         if self.record:
             env["WSTS_RECORD"] = str(Path(self.record).resolve())
+        if self.journal:
+            snapshots.write_journal_meta(self, env.get("WSTS_START_PAUSED") == "1", self.extra_env)
         sim_log = open(self.log_dir / "sim.log", "w")
         self.sim = subprocess.Popen([str(self.binary), *arguments], stdout=sim_log, stderr=subprocess.STDOUT,
                                     cwd=self.log_dir, env=env)
@@ -531,17 +600,35 @@ class Simulation:
                     raise self._start_error(f"the deployment did not connect to the GDS on port {self.gds_port}",
                                             code, self.log_dir)
                 time.sleep(0.2)
+            # The link is seen in the kernel's table as soon as the connection is made, which is a
+            # little before fprime-gds has set up the rest of its pipeline behind it (its comm
+            # process opens sockets from its uplink and downlink threads). A command sent into that
+            # gap can be lost inside the GDS: give it a moment.
+            time.sleep(GDS_SETTLE)
             if self.gds_gui:
                 # Best effort: the URL only means something once the HTML app answers, and
                 # that app is a child of the GDS, so a failure shows in the GDS log
                 _wait_for_port(self.gds_gui, 15)
+        if self.restore is not None:
+            from . import snapshots
+
+            try:
+                snapshots.start_replay(self, self.restore)
+                # An element of a system in lockstep replays under the system's conductor
+                if self.extra_env.get("WSTS_LOCKSTEP") != "1":
+                    self.restored_status = snapshots.complete_restore(self, self.restore)
+            except BaseException:
+                self.stop()
+                raise
         if self.owns_run_file:
             write_run_file(self.log_dir, self.addresses())
         return self
 
     def addresses(self) -> dict:
         """Where this run can be reached: its bridge, and its GDS when it has one"""
-        found: dict = {"bridge": self.bridge}
+        found: dict = {"bridge": self.bridge, "directory": str(self.directory)}
+        if getattr(self, "conducted", False):
+            found["conducted"] = True  # in lockstep, stepped with its plants by a conductor
         if self.gds:
             found.update(gds_port=self.gds_port, gds_gui=self.gds_gui_url, zmq_transport=self.zmq_transport,
                          dictionary=str(self.dictionary) if self.dictionary else None)
@@ -813,10 +900,17 @@ class SystemSimulation:
                  auto_ports: bool = False, zmq_transport: Optional[List[str]] = None,
                  scenarios: Optional[Dict[str, str]] = None, scenario_mode: str = "stimulus",
                  records: Optional[Dict[str, str]] = None, stepped: Optional[bool] = None,
-                 record_merged: Optional[str] = None, scenario_merged: Optional[str] = None):
+                 record_merged: Optional[str] = None, scenario_merged: Optional[str] = None,
+                 journal: Optional[bool] = None, restore=None):
         from .system import load_description
 
         self.directory = Path(directory).resolve()
+        # Snapshots (docs/snapshots.md): every element keeps a journal, and a system snapshot
+        # restores every element at the instant it was taken, in lockstep
+        self.journal = journal
+        self.restore = restore
+        if restore is not None:
+            stepped = True
         self.description = load_description(self.directory)
         self.name = self.description["system"]
         self.ground = self.description["ground"]
@@ -825,6 +919,7 @@ class SystemSimulation:
         self.gds_gui = gds_gui  # browser GUI port; None keeps the GDS headless
         self.gds_gui_addr = gds_gui_addr
         self.log_dir = Path(log_dir).resolve() if log_dir else self.directory / "wsts-logs"
+        self.description["log_dir"] = str(self.log_dir)  # where a conductor writes its plants' traces
         self.dictionary: Optional[Path] = None
         self.elements: Dict[str, Simulation] = {}
         self.started = 0.0
@@ -882,15 +977,18 @@ class SystemSimulation:
             if dictionary is None:
                 raise WstsError(f"no dictionary found for element '{element['name']}': has it been built?")
             dictionaries[element["name"]] = dictionary
+        options = list(self.description.get("merge", []))
         mismatch = dictionary_mismatch(dictionaries, self.directory)
         if mismatch:
-            raise WstsError(mismatch)
+            if "--permissive" not in options:
+                raise WstsError(mismatch)
+            print(f"fprime-wsts: warning: {mismatch.splitlines()[0]}", file=sys.stderr)
         merged = dictionaries.pop(self.ground)
         self.log_dir.mkdir(parents=True, exist_ok=True)
         for index, (name, dictionary) in enumerate(dictionaries.items()):
             last = index == len(dictionaries) - 1
             target = self.log_dir / (f"{self.name}Dictionary.json" if last else f"{self.name}Dictionary.{index}.json")
-            command = [executable, "--name", self.name, "--output", str(target), str(merged), str(dictionary)]
+            command = [executable, "--name", self.name, "--output", str(target), *options, str(merged), str(dictionary)]
             done = subprocess.run(command, capture_output=True, text=True)
             if done.returncode != 0:
                 raise WstsError(f"could not merge the dictionary of element '{name}' into the system's:\n"
@@ -933,11 +1031,14 @@ class SystemSimulation:
                     scenario=self.scenarios.get(name), scenario_mode=self.scenario_mode,
                     record=self.records.get(name),
                     dictionary=self.dictionary if is_ground else None,
-                    env={**self.env.get(None, {}), **self.env.get(name, {}), "WSTS_LINK_DIR": self._link_dir,
+                    env={**self._restored_env(name), **self.env.get(None, {}), **self.env.get(name, {}),
+                         "WSTS_LINK_DIR": self._link_dir,
                          **({"WSTS_LOCKSTEP": "1"} if self.stepped else {})},
                     auto_ports=self.auto_ports,  # the GDS's ports; the bridge is chosen already
                     zmq_transport=self.zmq_transport if is_ground else None,
                     stepped=self.stepped,
+                    journal=self.journal,
+                    restore=self.restore.elements[name] if self.restore is not None else None,
                 )
                 simulation.owns_run_file = False
                 self.elements[name] = simulation
@@ -953,9 +1054,45 @@ class SystemSimulation:
             raise
         return self
 
+    def _restored_env(self, name: str) -> Dict[str, str]:
+        """What the element's environment was when it was snapshotted, but what the system sets"""
+        if self.restore is None:
+            return {}
+        env = self.restore.elements[name].meta.get("env", {})
+        return {key: value for key, value in env.items() if key not in ("WSTS_LINK_DIR", "WSTS_LOCKSTEP")}
+
+    def complete_restore(self, conductor, keep_going: Callable[[], bool] = lambda: True) -> None:
+        """Bring a restored system back to the instant it was snapshotted at: every element
+        replays its journal while the conductor grants each the ticks it lacks; then each is
+        checked, record by record"""
+        from . import snapshots
+
+        targets = {name: element.tick for name, element in self.restore.elements.items()}
+        if conductor.couplings:
+            # Plants (docs/dynamics.md) re-driven along their traces, compared, not written
+            conductor.shadow_plants(snapshots.load_traces(self.restore))
+        conductor.advance_to(targets, keep_going)
+        # The journals end with the pauses of the snapshot: applied before each element's next tick
+        deadline = time.monotonic() + 30
+        while keep_going():
+            statuses = conductor.refresh()
+            if all(snapshots.replay_done(statuses[name], self.restore.elements[name]) for name in targets):
+                break
+            if time.monotonic() >= deadline:
+                states = ", ".join(f"{name}: tick {s.get('tick')}, paused {s.get('paused')}, scenario "
+                                   f"{s.get('scenario_state')}" for name, s in statuses.items())
+                raise WstsError(f"the restored system did not come to rest at its snapshot ({states})")
+            time.sleep(0.02)
+        for name, simulation in self.elements.items():
+            with simulation.connect() as bridge:
+                bridge.wait_quiescent(timeout=30)
+            snapshots.check_replay(simulation, self.restore.elements[name], name)
+        conductor.end_shadow()
+
     def addresses(self) -> dict:
         """Where this run can be reached: each element's bridge, and the GDS on the ground element"""
-        found: dict = {"elements": {name: simulation.bridge for name, simulation in self.elements.items()}}
+        found: dict = {"elements": {name: simulation.bridge for name, simulation in self.elements.items()},
+                       "directory": str(self.directory), "log_dir": str(self.log_dir)}
         ground = self.elements.get(self.ground)
         if self.gds and ground:
             found.update(gds_port=ground.gds_port, gds_gui=ground.gds_gui_url, zmq_transport=ground.zmq_transport,
@@ -1115,8 +1252,14 @@ def _run_system_cli(args) -> int:
                               gds_gui_addr=args.gds_gui_addr,
                               log_dir=Path(args.log_dir) if args.log_dir else None, env=getattr(args, "env", None),
                               auto_ports=getattr(args, "auto_ports", False), stepped=stepped,
-                              record_merged=record_merged, scenario_merged=scenario_merged)
+                              record_merged=record_merged, scenario_merged=scenario_merged,
+                              journal=getattr(args, "journal", None), restore=getattr(args, "restore", None))
     lockstep = bool(system.stepped)
+    if system.journal and not lockstep:
+        raise WstsError("a system keeps a journal in lockstep only: run it with --stepped")
+    if system.restore is not None and (record_merged or scenario_merged or args.scenario or args.record):
+        raise WstsError("--scenario and --record (merged or not) do not go with --from: each restored element "
+                        "plays its journal, and records one of its own")
     # In lockstep a scenario without an element is the system's: actions at simulated times
     system_scenario = None
     plain = [value for value in (args.scenario or []) if "=" not in value]
@@ -1165,9 +1308,27 @@ def _run_system_cli(args) -> int:
             try:
                 conductor.wait_ready(TICK_SOURCE_WAIT, alive=lambda: not system.exited())
                 began = time.monotonic()
+                from_ns = 0
+                if system.restore is not None:
+                    try:
+                        system.complete_restore(conductor, keep_going=lambda: not system.exited())
+                    except BaseException:
+                        conductor.close()
+                        system.stop()
+                        raise
+                    from_ns = conductor.time_ns
+                    if not args.json:
+                        ticks = ", ".join(f"{n} at tick {t}" for n, t in system.restore.meta["elements"].items())
+                        print(f"restored from {system.restore.path}: {ticks}, every bus record the same as when it "
+                              "was taken; paused there" + ("" if args.duration else
+                                                           " (resume it through the bridges or the GDS)"))
+                    if args.duration:
+                        for bridge in conductor.bridges.values():
+                            bridge.resume()
                 # Simulated seconds; without a duration, until interrupted. A pause of any
-                # element (the GDS, a client) holds the whole system.
-                conductor.run(until_ns=int(round(args.duration * 1e9)) if args.duration else None,
+                # element (the GDS, a client) holds the whole system. After a restore, the
+                # duration counts from the snapshot.
+                conductor.run(until_ns=from_ns + int(round(args.duration * 1e9)) if args.duration else None,
                               scenario=scenario, hold_while_paused=True, keep_going=lambda: not system.exited())
                 conducted = time.monotonic() - began
             except Stuck as error:
@@ -1203,9 +1364,13 @@ def _run_system_cli(args) -> int:
         simulated = round(sim_ns / 1e9, 3)
         timing = {"stepped": True, "lockstep": True, "sim_seconds": simulated,
                   "speed": round(simulated / conducted, 1) if conducted > 0 else None,
+                  **({"dynamics": [spec["name"] for spec in system.description["dynamics"]]}
+                     if system.description.get("dynamics") else {}),
                   **({"stuck": stuck} if stuck else {}), **({"error": lockstep_error} if lockstep_error else {})}
     summary = {
         "system": system.name,
+        **({"restored": {"snapshot": str(system.restore.path), "elements": system.restore.meta["elements"]}}
+           if system.restore is not None else {}),
         "exited_early": crashed,
         "interrupted": interrupted,
         "seconds": wall,
@@ -1238,6 +1403,10 @@ def _run_system_cli(args) -> int:
               + ", ".join(f"{name} {code}" for name, code in codes.items())
               + (f"; {timing['sim_seconds']} s simulated in lockstep, {timing['speed']} times real time"
                  if timing and timing.get("speed") else ""))
+        for name, status in statuses.items():
+            line = describe_tick_times(status.get("tick_times"), int(status.get("tick_period_ns", 0) or 0))
+            if line:
+                print(f"{name}: {line}")
         if system.record_merged and system.merged_lines is not None:
             print(f"merged recording: {system.merged_lines} lines of {len(system.records)} element(s) in "
                   f"{system.record_merged}")
@@ -1270,6 +1439,8 @@ def _assert_summary(assertion: dict) -> dict:
 
 #: How long a stepped run of a set duration waits for the tick source to say how long a tick is
 TICK_SOURCE_WAIT = 20.0
+#: Seconds a stepped run under a running scenario must stay paused, unchanged, before it has ended
+HELD_PAUSE = 0.2
 
 
 def run_cli(args) -> int:
@@ -1280,8 +1451,28 @@ def run_cli(args) -> int:
 def _run_cli(args) -> int:
     from .system import SYSTEM_FILE
 
+    restore = None
+    if getattr(args, "from_snapshot", None):
+        from . import snapshots
+
+        restore = snapshots.load(args.from_snapshot)
+        if args.directory in (None, "."):
+            args.directory = str(restore.directory)
+        if Path(args.directory).resolve() != restore.directory.resolve():
+            raise WstsError(f"{restore.path} is a snapshot of {restore.directory}, not of {args.directory}")
+        if getattr(args, "stepped", None) is False:
+            raise WstsError("a snapshot is restored in stepped time: --realtime does not go with --from")
+        for option in ("scenario", "record"):
+            if getattr(args, option, None):
+                raise WstsError(f"--{option} does not go with --from: the restored run plays the snapshot's "
+                                "journal, and records one of its own (journal.jsonl in its log directory)")
+    args.restore = restore
     if (Path(args.directory) / SYSTEM_FILE).is_file():
+        if restore is not None and not restore.is_system:
+            raise WstsError(f"{restore.path} is a snapshot of one deployment, and {args.directory} is a system")
         return _run_system_cli(args)
+    if restore is not None and restore.is_system:
+        raise WstsError(f"{restore.path} is a snapshot of a system, and {args.directory} is one deployment")
     for merged, option, single in (("record_merged", "--record-merged", "--record"),
                                    ("scenario_merged", "--scenario-merged", "--scenario")):
         if getattr(args, merged, None):
@@ -1295,8 +1486,10 @@ def _run_cli(args) -> int:
                             record=one_value("record", args.record),
                             log_dir=Path(args.log_dir) if args.log_dir else None,
                             files_dir=Path(args.files_dir) if args.files_dir else None,
-                            env=parse_env(getattr(args, "env", None)).get(None, {}),
-                            auto_ports=getattr(args, "auto_ports", False), stepped=getattr(args, "stepped", None))
+                            env={**(restore.meta.get("env", {}) if restore is not None else {}),
+                                 **parse_env(getattr(args, "env", None)).get(None, {})},
+                            auto_ports=getattr(args, "auto_ports", False), stepped=getattr(args, "stepped", None),
+                            journal=getattr(args, "journal", None), restore=restore)
     is_stepped = simulation.stepped if simulation.stepped is not None else \
         simulation.report.get("time", {}).get("mode") == "stepped"
     if is_stepped and args.duration and simulation.bridge == "none":
@@ -1305,6 +1498,18 @@ def _run_cli(args) -> int:
     # A stepped run of a set duration is one step from a paused start: it ends at exactly
     # that simulated time, whatever the host's speed
     simulation.hold = bool(is_stepped and args.duration)
+    # Plants (docs/dynamics.md) are stepped between instants by a conductor: the deployment
+    # runs in lockstep, as a system of one. A restore replays what they gave (it is in the
+    # journal) without them.
+    plants = simulation.report.get("dynamics") or []
+    restore_conducted = restore is None or bool(restore.meta.get("conducted"))
+    conducted = bool(plants and is_stepped and restore_conducted and simulation.bridge != "none")
+    if plants and not restore_conducted and not args.json:
+        print(f"{restore.path} was taken of a run without plants: restored, and run, without them")
+    if conducted:
+        simulation.extra_env["WSTS_LOCKSTEP"] = "1"
+        simulation.conducted = True
+        simulation.hold = False
     try:
         simulation.start()
     except (KeyboardInterrupt, SystemExit):
@@ -1328,8 +1533,18 @@ def _run_cli(args) -> int:
         raise
     if not args.json:
         print(f"simulation running: {simulation.binary.name} (bridge {simulation.bridge}, logs {simulation.log_dir})")
+        if simulation.restore is not None and conducted:
+            print(f"restoring from {simulation.restore.path} to tick {simulation.restore.tick}, its plants re-driven "
+                  "along their traces")
+        elif simulation.restore is not None:
+            print(f"restored from {simulation.restore.path}: tick {simulation.restore.tick}, "
+                  f"{simulation.restore.meta.get('records', 0)} bus records the same as when it was taken; paused there"
+                  + ("" if args.duration else " (resume it through the bridge or the GDS)"))
         if gds:
+            relay = simulation.report.get("ground_relay")
             print(f"GDS connecting to the deployment on port {simulation.gds_port}" if simulation.gds_is_client
+                  else f"GDS listening for the ground relay on endpoint '{relay['endpoint']}', port "
+                       f"{simulation.gds_port}" if relay
                   else f"GDS listening for the deployment on port {simulation.gds_port}")
         if args.gds_gui:
             print(f"GDS browser GUI at {simulation.gds_gui_url}")
@@ -1337,9 +1552,21 @@ def _run_cli(args) -> int:
     crashed = False
     interrupted = False
     stuck = None
+    lockstep_error = None
     try:
+        if conducted:
+            if not args.json:
+                print("plants " + ", ".join(spec["name"] for spec in plants) + " stepped with the deployment, in "
+                      "lockstep")
+            try:
+                stuck, lockstep_error = conduct_deployment(simulation, plants, args.duration,
+                                                           keep_going=lambda: simulation.sim.poll() is None,
+                                                           restore=simulation.restore)
+            except WstsError:
+                simulation.stop()  # a restore that differs from its snapshot: nothing is handed over
+                raise
         deadline = time.monotonic() + args.duration if args.duration else None
-        watch = simulation.connect() if is_stepped and simulation.bridge != "none" else None
+        watch = simulation.connect() if is_stepped and simulation.bridge != "none" and not conducted else None
         if watch is not None and simulation.hold:
             # The tick source declares its period when the deployment's start-up code
             # starts it, after the bridge is up: on a loaded host that can take a while.
@@ -1356,9 +1583,11 @@ def _run_cli(args) -> int:
                 raise WstsError(f"the deployment's tick source did not say how long a tick is within "
                                 f"{TICK_SOURCE_WAIT:g} s of start, so a duration in simulated seconds cannot be turned "
                                 "into ticks: run without --duration and stop it through the bridge, or in real time")
-            ticks = max(1, -(-int(args.duration * 1e9) // period) - now["tick"])
+            # From the start; after a restore, from the snapshot's tick
+            ticks = max(1, -(-int(args.duration * 1e9) // period) - (0 if simulation.restore is not None else now["tick"]))
             watch.request("step", ticks=ticks)
-        while simulation.sim.poll() is None:
+        paused_at = None  # (tick, scenario step) a held run was first seen paused at, and when
+        while simulation.sim.poll() is None and not conducted:
             if watch is not None:
                 # Stepped time: the duration is simulated seconds, and a tick that cannot
                 # finish ends the run
@@ -1370,7 +1599,19 @@ def _run_cli(args) -> int:
                     stuck = now["stuck"]
                     break
                 if simulation.hold and now["paused"] and not now.get("stepping"):
-                    break  # the step is taken; its work is finished when wait_quiescent returns
+                    # The step is taken; its work is finished when wait_quiescent returns. A
+                    # scenario that pauses and steps the run itself (a replay of a run a client
+                    # drove) passes through this between two of its own actions: while one runs,
+                    # the run has ended only if it stays so, at the same tick and step
+                    if now.get("scenario_state") != "running":
+                        break
+                    held = (now.get("tick"), now.get("scenario_step"))
+                    if paused_at is not None and paused_at[0] == held and time.monotonic() - paused_at[1] >= HELD_PAUSE:
+                        break
+                    if paused_at is None or paused_at[0] != held:
+                        paused_at = (held, time.monotonic())
+                else:
+                    paused_at = None
                 time.sleep(0.02)
                 continue
             if deadline and time.monotonic() >= deadline:
@@ -1399,7 +1640,10 @@ def _run_cli(args) -> int:
     if is_stepped:
         simulated = round(float(status.get("sim_seconds", 0.0)), 3)
         timing = {"stepped": True, "sim_seconds": simulated, "speed": round(simulated / wall, 1) if wall > 0 else None,
-                  **({"stuck": stuck} if stuck else {})}
+                  **({"lockstep": True, "dynamics": [spec["name"] for spec in plants]} if conducted else {}),
+                  **({"stuck": stuck} if stuck else {}),
+                  **({"error": lockstep_error} if lockstep_error else {}),
+                  **({"tick_times": status["tick_times"]} if status.get("tick_times") else {})}
     summary = {
         "deployment": simulation.binary.name,
         "exit_code": code,
@@ -1411,6 +1655,9 @@ def _run_cli(args) -> int:
         "gds_port": simulation.gds_port if gds else None,
         "gds_gui": simulation.gds_gui_url,
         "final_status": status,
+        **({"restored": {"snapshot": str(simulation.restore.path), "tick": simulation.restore.tick,
+                         "records": simulation.restore.meta.get("records", 0)}} if simulation.restore is not None else {}),
+        **({"journal": str(simulation.log_dir / "journal.json")} if simulation.journal else {}),
         **timing,
         **({"assert": _assert_summary(assertion)} if assertion else {}),
     }
@@ -1419,13 +1666,74 @@ def _run_cli(args) -> int:
     else:
         print(f"simulation stopped after {summary['seconds']} s, exit code {code}"
               + (f"; {timing['sim_seconds']} s simulated, {timing['speed']} times real time" if timing else ""))
+        line = describe_tick_times(timing.get("tick_times"), int(status.get("tick_period_ns", 0) or 0))
+        if line:
+            print(line)
     if stuck:
         print(f"stepped time: a tick did not finish, and the simulation paused. Work outstanding: {stuck}. A component "
               "that waits on the host (sleeps, polls, blocks in a handler) cannot be stepped: give it a surrogate, or "
               f"run in real time; see {simulation.log_dir / 'sim.log'}", file=sys.stderr)
+        return 1
+    if lockstep_error:
+        print(f"lockstep: {lockstep_error}", file=sys.stderr)
         return 1
     if crashed:
         print("the simulation exited on its own" + (f": {assertion['message']}" if assertion else "")
               + f"; see {simulation.log_dir / 'sim.log'}", file=sys.stderr)
         return 1
     return 0 if code in (0, None) else 1
+
+
+def deployment_description(simulation: "Simulation", plants: List[dict]) -> dict:
+    """A running deployment as a system of one element, for a conductor that steps its plants"""
+    return {"system": simulation.binary.name, "ground": "deployment",
+            "elements": [{"name": "deployment", "directory": ".", "bridge": simulation.bridge}], "links": [],
+            "dynamics": plants, "directory": str(simulation.directory), "log_dir": str(simulation.log_dir)}
+
+
+def restore_deployment(simulation: "Simulation", conductor, keep_going: Callable[[], bool] = lambda: True) -> None:
+    """Bring a restored deployment that has plants back to its snapshot under its conductor:
+    the journal replays while the conductor grants the ticks and re-drives the plants along
+    their traces; then the replay is checked, record by record"""
+    from . import snapshots
+
+    snapshot = simulation.restore
+    conductor.shadow_plants(snapshots.load_traces(snapshot))
+    conductor.advance_to({"deployment": snapshot.tick}, keep_going)
+    deadline = time.monotonic() + 30
+    with simulation.connect() as bridge:
+        while not snapshots.replay_done(bridge.status(), snapshot):  # its journal ends with the pause
+            if time.monotonic() >= deadline or not keep_going():
+                raise WstsError(f"the restored run did not come to rest at its snapshot (tick {snapshot.tick})")
+            time.sleep(0.02)
+        bridge.wait_quiescent(timeout=30)
+    snapshots.check_replay(simulation, snapshot, snapshot.meta["deployment"])
+    conductor.end_shadow()
+
+
+def conduct_deployment(simulation: "Simulation", plants: List[dict], duration: Optional[float],
+                       keep_going: Callable[[], bool], restore=None) -> Tuple[Optional[str], Optional[str]]:
+    """Step a deployment started in lockstep, with its plants, for `duration` simulated seconds,
+    or until it is interrupted (a pause holds it). A restored one is first brought back to its
+    snapshot, and its duration counts from there. Returns (stuck, error)."""
+    from .lockstep import Conductor, LockstepError, Stuck
+
+    conductor = Conductor(deployment_description(simulation, plants))
+    try:
+        conductor.wait_ready(TICK_SOURCE_WAIT, alive=keep_going)
+        from_ns = 0
+        if restore is not None:
+            restore_deployment(simulation, conductor, keep_going)
+            from_ns = conductor.time_ns
+            if duration:
+                for bridge in conductor.bridges.values():
+                    bridge.resume()
+        conductor.run(until_ns=from_ns + int(round(duration * 1e9)) if duration else None, hold_while_paused=True,
+                      keep_going=keep_going)
+    except Stuck as error:
+        return error.stuck.get("deployment", str(error)), None
+    except LockstepError as error:
+        return None, (str(error) if keep_going() else None)
+    finally:
+        conductor.close()
+    return None, None

@@ -360,3 +360,102 @@ def test_a_topology_module_with_only_fpp_inputs_lists_only_those(tmp_path):
     generate(project, flight_manifest("Payload", keep=["hubDriver"], models=PAYLOAD_MODELS), tmp_path / "out")
     inputs = (tmp_path / "out" / "Payload" / "Top" / "CMakeLists.txt").read_text().split("AUTOCODER_INPUTS")[1].split("SOURCES")[0]
     assert ".seq" not in inputs and inputs.count(".fpp") == 3  # topology.fpp, instances.fpp, wsts_instances.fpp
+
+
+def radio_manifest(**changes):
+    """Cdh with its ground link as if it were not a socket: the driver replaced by a byte stream
+    surrogate, and a ground relay on its endpoint"""
+    return cdh_manifest(**{"keep": [], "ground_relay": {"endpoint": "radio"},
+                           "substitute": [{"instance": "comDriver", "with": "Wsts.SimByteStream", "endpoint": "radio"}],
+                           **changes})
+
+
+@needs_fpp
+def test_a_ground_relay_carries_a_ground_link_that_is_not_a_socket(tmp_path):
+    result = generate(MISSION, radio_manifest(), tmp_path / "out")
+    report = result.report
+    assert report["ground_relay"] == {"endpoint": "radio", "instance": "Cdh.comDriver"}
+    assert "ground_link" not in report, "the GDS listens, and the relay connects"
+    setup = (result.output / "Cdh" / "Top" / "WstsSetup.cpp").read_text()
+    assert "#include <Wsts/Core/GroundRelay.hpp>" in setup
+    assert 'Wsts::Bus::get().attachByteStream("radio", &wsts_groundRelay);' in setup
+    assert 'Wsts::registerModel("ground_relay", &wsts_groundRelay);' in setup
+    # Started once the runtime is up, so that what the ground sends is recorded; stopped first
+    assert setup.index("Wsts::Runtime::start(config);") < setup.index("wsts_groundRelay.start();")
+    assert setup.index("wsts_groundRelay.stop();") < setup.index("Wsts::Runtime::stop();")
+    # and before the flight tasks: ground input applied while they wind down would wait for them
+    assert "void stopTasks() {\n    Wsts::Control::get().beginStop();\n    wsts_groundRelay.stop();\n}" in setup
+    instances = (result.output / "Cdh" / "Top" / "wsts_instances.fpp").read_text()
+    assert "phase Fpp.ToCpp.Phases.stopTasks" in instances and "WstsGenerated::stopTasks();" in instances
+    assert any("a ground relay carries its endpoint 'radio'" in note for note in report["fidelity_notes"])
+    assert "backlog" not in setup, "the relay's default"
+    held = generate(MISSION, radio_manifest(ground_relay={"endpoint": "radio", "backlog": 0, "uplink_bps": 2400,
+                                                          "passes": {"period": 90, "duration": 10}}),
+                    tmp_path / "held")
+    setup = (held.output / "Cdh" / "Top" / "WstsSetup.cpp").read_text()
+    assert 'Wsts::configureModel(&wsts_groundRelay, "backlog", "0")' in setup
+    # The link, as the relay's parameters
+    for key, value in (("uplink_bps", "2400"), ("pass_period", "90"), ("pass_duration", "10")):
+        assert f'configure("ground relay", Wsts::configureModel(&wsts_groundRelay, "{key}", "{value}"), "{key}");' in setup
+
+
+def transceiver_manifest(**changes):
+    """Cdh with a model between the replaced ground link driver and the relay: as cdh-radio.yaml of the example"""
+    return radio_manifest(**{"ground_relay": {"endpoint": "radioGround", "model": "radio"},
+                             "models": [{"name": "radio", "class": "Wsts::LoopbackByteStream", "endpoint": "radio",
+                                         "kind": "bytestream"}],
+                             **changes})
+
+
+@needs_fpp
+def test_a_model_can_be_the_flight_side_of_a_ground_relay(tmp_path):
+    result = generate(MISSION, transceiver_manifest(), tmp_path / "out")
+    assert result.report["ground_relay"] == {"endpoint": "radioGround", "model": "radio"}
+    setup = (result.output / "Cdh" / "Top" / "WstsSetup.cpp").read_text()
+    # The model is told its ground side once it is attached on its own endpoint, and before the relay is
+    told = 'configure("radio", Wsts::configureModel(&model_radio, "ground_endpoint", "radioGround"), "ground_endpoint");'
+    assert told in setup
+    assert setup.index('attachByteStream("radio", &model_radio);') < setup.index(told)
+    assert setup.index(told) < setup.index('attachByteStream("radioGround", &wsts_groundRelay);')
+    assert "// The ground link (the model 'radio')" in setup
+    assert any("ends at the model 'radio'" in note for note in result.report["fidelity_notes"])
+
+
+@needs_fpp
+@pytest.mark.parametrize("changes, message", [
+    ({"ground_relay": {"endpoint": "radioGround", "model": "nobody"}}, "no model is called 'nobody'. Models: radio"),
+    ({"ground_relay": {"endpoint": "uart", "model": "radio"}}, "is bound to SensorLink.uart, and with 'model'"),
+    ({"ground_relay": {"endpoint": "radio", "model": "radio"}}, "is bound to Cdh.comDriver"),
+    ({"ground_relay": {"endpoint": "radioGround", "model": "radio"},
+      "models": [{"name": "radio", "class": "Wsts::LoopbackByteStream", "endpoint": "radio", "kind": "bytestream"},
+                 {"name": "other", "class": "Wsts::LoopbackByteStream", "endpoint": "radioGround",
+                  "kind": "none"}]},
+     "is the endpoint of the model\\(s\\) other"),
+])
+def test_ground_relay_model_errors(tmp_path, changes, message):
+    with pytest.raises(WstsError, match=message):
+        generate(MISSION, transceiver_manifest(**changes), tmp_path / "out")
+
+
+@needs_fpp
+def test_a_deployment_without_a_ground_relay_has_none(tmp_path):
+    result = generate(MISSION, cdh_manifest(), tmp_path / "out")
+    assert "ground_relay" not in result.report
+    assert "GroundRelay" not in (result.output / "Cdh" / "Top" / "WstsSetup.cpp").read_text()
+    assert "stopTasks" not in (result.output / "Cdh" / "Top" / "wsts_instances.fpp").read_text()
+
+
+@needs_fpp
+@pytest.mark.parametrize("changes, message", [
+    ({"ground_relay": {"endpoint": "nowhere"}}, "ground_relay: no surrogate is bound to endpoint 'nowhere'"),
+    ({"ground_relay": {"endpoint": "vxTimer"}}, "not a byte stream surrogate"),
+    ({"models": [{"name": "echo", "class": "Wsts::LoopbackByteStream", "endpoint": "radio", "kind": "bytestream"}]},
+     "also has the model 'echo'"),
+    ({"models": [{"name": "ground_relay", "class": "Wsts::LoopbackByteStream", "endpoint": "uart",
+                  "kind": "bytestream"}]}, "may not be called 'ground_relay'"),
+    ({"substitute": [], "keep": ["comDriver"], "ground_relay": {"endpoint": "uart"}},
+     "also keeps the socket ground link Cdh.comDriver"),
+])
+def test_ground_relay_errors(tmp_path, changes, message):
+    with pytest.raises(WstsError, match=message):
+        generate(MISSION, radio_manifest(**changes), tmp_path / "out")

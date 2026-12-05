@@ -63,6 +63,20 @@ def test_a_command_crosses_the_hub_and_its_events_come_back_in_lockstep(gds, loc
     assert event.get_display_text().endswith("taken at gain 5")
 
 
+def test_a_burst_over_the_hub_is_taken_message_by_message(gds, lockstep):
+    """What another element sent between two ticks is delivered at the tick, one message after
+    the other, and flight software finishes each before the next comes, as it would on the
+    hardware. Delivered at once, a burst of Payload's events overflowed Cdh's event manager
+    (ten deep), which dropped a health ping with them: Health aborted Cdh five cycles later."""
+    for _ in range(12):
+        for _ in range(12):
+            lockstep["payload"].gpio_force("switchPin", False)  # an Injected event each, through the hub
+        lockstep.step(seconds=0.1)
+    lockstep.step(seconds=6.0)  # past the health's fatal count of a lost ping
+    assert not events_seen(gds, "HLTH_PING")
+    assert lockstep["cdh"].status()["lockstep"]
+
+
 def run_system(request, tmp_path, *options, seconds=60):
     system = request.config.getoption("--wsts-system")
     command = [sys.executable, "-m", "fprime_wsts", "run", system, "--stepped", "--auto-ports",
@@ -108,11 +122,12 @@ def test_a_system_scenario_places_actions_on_one_time_base(request, tmp_path):
     run_system(request, tmp_path, "--scenario", scenario, "--record", tmp_path / "run.jsonl", seconds=4)
     payload = [json.loads(line) for line in (tmp_path / "run.payload.jsonl").read_text().splitlines()]
     cdh = [json.loads(line) for line in (tmp_path / "run.cdh.jsonl").read_text().splitlines()]
-    # One second is Payload's tick 20 and Cdh's tick 10: each action at its element's own tick
+    # One second is Payload's tick 20 and Cdh's tick 10. An action is applied after the
+    # instant, so each element records it at the tick it takes effect in: the next of its own
     injected = [m for m in payload if m.get("op") == "inject_bytes"]
-    assert [m["tick"] for m in injected] == [20]
+    assert [m["tick"] for m in injected] == [21]
     assert [(m["op"], m["tick"]) for m in cdh if m.get("op", "").startswith("fault_")] == \
-        [("fault_set", 20), ("fault_clear", 30)]
+        [("fault_set", 21), ("fault_clear", 31)]
     # While the link was cut towards Cdh, nothing of Payload's reached it
     arrived = sorted({m["tick"] for m in cdh if m.get("rec") == "bs_rx" and m.get("src") == "link"})
     assert not [tick for tick in arrived if 20 < tick <= 30]

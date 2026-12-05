@@ -261,7 +261,8 @@ def test_the_server_offers_every_tool_with_a_schema(session):
 
     tools = {tool.name: tool for tool in asyncio.run(create_server(session).list_tools())}
     assert {"run_start", "run_stop", "runs_list", "build", "status", "fault_set", "send_command", "wait_event",
-            "read_telemetry", "dictionary", "tail_log", "last_assert"} <= set(tools)
+            "read_telemetry", "dictionary", "tail_log", "last_assert", "snapshot"} <= set(tools)
+    assert {"journal", "from_snapshot"} <= set(tools["run_start"].inputSchema["properties"])
     schema = tools["fault_set"].inputSchema
     assert schema["required"] == ["endpoint", "kind"] and "run" in schema["properties"]
     assert all(tool.description for tool in tools.values())
@@ -305,3 +306,22 @@ def test_the_session_starts_and_stops_a_run(tmp_path):
         assert time.monotonic() - started < 10
     finally:
         session.close()
+
+
+def test_status_in_stepped_time_has_the_slowest_ticks(tmp_path, session):
+    sim = FakeSim()
+    sim.answer_status = lambda message: {"id": message["id"], "ok": True, "tick": 40, "endpoints": "", "stepped": True}
+    sim.answers["tick_times"] = {"ticks": 40, "mean_us": 500.0, "max_us": 2500.0, "over_period": 1,
+                                 "slowest.0.tick": 12, "slowest.0.us": 2500.0}
+    make_deployment(tmp_path / "dep", f"tcp:{sim.port}")
+    times = session.status("dep")["status"]["tick_times"]
+    assert times == {"ticks": 40, "mean_ms": 0.5, "max_ms": 2.5, "over_period": 1, "slowest": [{"tick": 12, "ms": 2.5}]}
+
+
+def test_the_server_refuses_mcp_2_with_the_reason():
+    from fprime_wsts.mcp_server import check_mcp_version
+
+    for supported in ("1.2.0", "1.30.0", None):
+        check_mcp_version(supported)
+    with pytest.raises(WstsError, match=r"needs mcp 1\.x, and mcp 2\.3\.0 is installed: 2\.0 renamed FastMCP.*<2"):
+        check_mcp_version("2.3.0")

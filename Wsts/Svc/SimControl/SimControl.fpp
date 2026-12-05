@@ -8,6 +8,8 @@ module Wsts {
     DUPLICATE = 3 @< Deliver byte stream data, or a register interrupt, twice
     ERROR = 4     @< Return driver status arg to flight software
     STUCK = 5     @< Reads return arg; writes are ignored
+    BIT_ERRORS = 6 @< Byte streams and packets: flip a bit every arg bits on average
+    BURST_ERRORS = 7 @< Byte streams and packets: replace 1 to 16 bytes every arg bytes on average
   }
 
   @ Direction a fault applies to
@@ -94,7 +96,7 @@ module Wsts {
       endpoint: string size 40 @< Bus endpoint name
       kind: SimFaultKind
       direction: SimFaultDir
-      arg: U32 @< Mask, milliseconds, status or stuck value, depending on kind
+      arg: U32 @< Mask, milliseconds, status, stuck value or mean distance between errors, depending on kind
       count: U32 @< Number of transactions to affect; 0 for no limit
       ticks: U32 @< Simulation ticks until the fault expires; 0 for no limit
     ) opcode 0x10
@@ -113,6 +115,12 @@ module Wsts {
       endpoint: string size 40
       data: string size 200 @< Hex digits, e.g. 24475047
     ) opcode 0x20
+
+    @ Deliver a packet, given in hex, to flight software as if received from the network
+    async command INJECT_PACKET(
+      endpoint: string size 40
+      data: string size 200 @< Hex digits of the whole packet, e.g. 2001A5
+    ) opcode 0x27
 
     @ Deliver a text string to flight software as if received from the device
     async command INJECT_TEXT(

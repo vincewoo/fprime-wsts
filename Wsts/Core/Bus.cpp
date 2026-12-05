@@ -7,6 +7,7 @@
 #include <Wsts/Core/Activity.hpp>
 
 #include <cctype>
+#include <cmath>
 #include <chrono>
 #include <thread>
 
@@ -14,7 +15,7 @@ namespace Wsts {
 
 namespace {
 
-const char* const KIND_NAMES[] = {"drop", "corrupt", "delay", "duplicate", "error", "stuck"};
+const char* const KIND_NAMES[] = {"drop", "corrupt", "delay", "duplicate", "error", "stuck", "bit_errors", "burst_errors"};
 const char* const DIR_NAMES[] = {"both", "to_device", "to_flight"};
 
 std::string lower(const std::string& in) {
@@ -23,6 +24,24 @@ std::string lower(const std::string& in) {
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     }
     return out;
+}
+
+bool isErrorFault(FaultKind kind) {
+    return kind == FaultKind::BIT_ERRORS || kind == FaultKind::BURST_ERRORS;
+}
+
+std::uint64_t splitmix(std::uint64_t& state) {
+    std::uint64_t z = (state += 0x9E3779B97F4A7C15ull);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    return z ^ (z >> 31);
+}
+
+//! Distance to the next error: exponential with the given mean, at least 1
+std::uint64_t nextGap(std::uint64_t& rng, std::uint32_t mean) {
+    const double u = (static_cast<double>(splitmix(rng) >> 11) + 0.5) / 9007199254740992.0;  // (0, 1)
+    const double gap = -std::log(u) * static_cast<double>(mean == 0 ? 1 : mean);
+    return gap < 1.0 ? 1 : (gap > 1e18 ? 1000000000000000000ull : static_cast<std::uint64_t>(gap));
 }
 
 void corrupt(Bytes& data, std::uint8_t mask) {
@@ -53,12 +72,12 @@ void delay(std::uint32_t ms) {
 }  // namespace
 
 const char* faultKindName(FaultKind kind) {
-    return KIND_NAMES[static_cast<std::uint8_t>(kind) % 6];
+    return KIND_NAMES[static_cast<std::uint8_t>(kind) % FAULT_KINDS];
 }
 
 bool faultKindFromName(const std::string& name, FaultKind& kind) {
     const std::string n = lower(name);
-    for (std::uint8_t i = 0; i < 6; i++) {
+    for (std::uint8_t i = 0; i < FAULT_KINDS; i++) {
         if (n == KIND_NAMES[i] || n == std::to_string(i)) {
             kind = static_cast<FaultKind>(i);
             return true;
@@ -85,8 +104,14 @@ bool faultDirFromName(const std::string& name, FaultDir& dir) {
 JsonObj Record::toJson() const {
     JsonObj obj;
     obj.setNum("tick", static_cast<std::int64_t>(tick)).set("rec", type).set("endpoint", endpoint).set("src", src);
-    if (type == "bs_tx" || type == "bs_rx") {
+    if (type == "bs_tx" || type == "bs_rx" || type == "pkt_rx") {
         obj.set("data", toHex(data));
+    } else if (type == "pkt_tx") {
+        // The logical address it was routed to; none for a packet without one
+        obj.set("data", toHex(data)).setNum("status", status);
+        if (addr <= 0xFF) {
+            obj.setNum("addr", static_cast<std::int64_t>(addr));
+        }
     } else if (type == "i2c") {
         obj.setNum("addr", static_cast<std::int64_t>(addr)).set("write", toHex(data)).set("read", toHex(rdata));
         obj.setNum("status", status);
@@ -112,6 +137,17 @@ class Bus::ReplySink : public ByteSink {
   public:
     ReplySink(Bus& bus, const std::string& endpoint) : m_bus(bus), m_endpoint(endpoint) {}
     void send(const Bytes& data) override { m_bus.byteStreamInject(m_endpoint, data, "model"); }
+
+  private:
+    Bus& m_bus;
+    const std::string& m_endpoint;
+};
+
+//! Sink handed to packet devices so that their replies flow back through the bus
+class Bus::PacketReplySink : public PacketSink {
+  public:
+    PacketReplySink(Bus& bus, const std::string& endpoint) : m_bus(bus), m_endpoint(endpoint) {}
+    void send(const Bytes& packet) override { m_bus.packetInject(m_endpoint, packet, "model"); }
 
   private:
     Bus& m_bus;
@@ -144,6 +180,11 @@ void Bus::bindRegister(const std::string& endpoint, InterruptHandler handler) {
     this->endpointLocked(endpoint).irq = std::move(handler);
 }
 
+void Bus::bindPacket(const std::string& endpoint, RxHandler handler) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    this->endpointLocked(endpoint).packetRx = std::move(handler);
+}
+
 void Bus::unbind(const std::string& endpoint) {
     std::lock_guard<std::mutex> lock(m_mutex);
     const auto it = m_endpoints.find(endpoint);
@@ -151,6 +192,7 @@ void Bus::unbind(const std::string& endpoint) {
         it->second.rx = nullptr;
         it->second.edge = nullptr;
         it->second.irq = nullptr;
+        it->second.packetRx = nullptr;
     }
 }
 
@@ -199,6 +241,7 @@ void Bus::detach(const std::string& endpoint) {
         it->second.spi = nullptr;
         it->second.gpio = nullptr;
         it->second.reg = nullptr;
+        it->second.packet.clear();
     }
 }
 
@@ -238,6 +281,51 @@ void Bus::detachGpio(const std::string& endpoint, GpioDevice* device) {
     }
 }
 
+PacketDevice* Bus::attachPacket(const std::string& endpoint, std::uint32_t addr, PacketDevice* device) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::map<std::uint32_t, PacketDevice*>& nodes = this->endpointLocked(endpoint).packet;
+    const auto it = nodes.find(addr);
+    PacketDevice* previous = (it != nodes.end()) ? it->second : nullptr;
+    nodes[addr] = device;
+    return previous;
+}
+
+void Bus::replacePacket(const std::string& endpoint, std::uint32_t addr, PacketDevice* device,
+                        PacketDevice* replacement) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const auto it = m_endpoints.find(endpoint);
+    if (it == m_endpoints.end()) {
+        return;
+    }
+    const auto node = it->second.packet.find(addr);
+    if (node == it->second.packet.end() || node->second != device) {
+        return;
+    }
+    if (replacement != nullptr) {
+        node->second = replacement;
+    } else {
+        it->second.packet.erase(node);
+    }
+}
+
+void Bus::detachPacket(const std::string& endpoint, std::uint32_t addr, PacketDevice* device) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const auto it = m_endpoints.find(endpoint);
+    if (it == m_endpoints.end()) {
+        return;
+    }
+    const auto deviceIt = it->second.packet.find(addr);
+    if (deviceIt != it->second.packet.end() && deviceIt->second == device) {
+        it->second.packet.erase(deviceIt);
+    }
+}
+
+bool Bus::packetBound(const std::string& endpoint) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const auto it = m_endpoints.find(endpoint);
+    return it != m_endpoints.end() && static_cast<bool>(it->second.packetRx);
+}
+
 bool Bus::byteStreamBound(const std::string& endpoint) {
     std::lock_guard<std::mutex> lock(m_mutex);
     const auto it = m_endpoints.find(endpoint);
@@ -267,6 +355,14 @@ std::uint32_t Bus::addFault(const Fault& fault) {
     Fault copy = fault;
     copy.id = m_nextFaultId++;
     copy.hits = 0;
+    if (isErrorFault(copy.kind)) {
+        std::uint64_t seed = 0xCBF29CE484222325ull;  // FNV-1a of the endpoint, then the id
+        for (const char c : copy.endpoint) {
+            seed = (seed ^ static_cast<unsigned char>(c)) * 0x100000001B3ull;
+        }
+        copy.rng = seed ^ (static_cast<std::uint64_t>(copy.id) << 32);
+        copy.untilNext = nextGap(copy.rng, copy.arg);
+    }
     m_faults.push_back(copy);
     return copy.id;
 }
@@ -315,8 +411,8 @@ Bus::Effects Bus::applyFaults(const std::string& endpoint, FaultDir dir) {
         for (auto it = m_faults.begin(); it != m_faults.end();) {
             Fault& fault = *it;
             const bool dirMatch = (fault.dir == FaultDir::BOTH) || (fault.dir == dir);
-            if (fault.endpoint != endpoint || !dirMatch) {
-                ++it;
+            if (fault.endpoint != endpoint || !dirMatch || isErrorFault(fault.kind)) {
+                ++it;  // error faults act on the data, in applyErrors
                 continue;
             }
             switch (fault.kind) {
@@ -341,6 +437,9 @@ Bus::Effects Bus::applyFaults(const std::string& endpoint, FaultDir dir) {
                 case FaultKind::STUCK:
                     effects.stuck = true;
                     effects.stuckValue = fault.arg;
+                    break;
+                case FaultKind::BIT_ERRORS:
+                case FaultKind::BURST_ERRORS:
                     break;
             }
             fault.hits++;
@@ -376,6 +475,74 @@ Bus::Effects Bus::applyFaults(const std::string& endpoint, FaultDir dir) {
     return effects;
 }
 
+void Bus::applyErrors(const std::string& endpoint, FaultDir dir, Bytes& data) {
+    if (data.empty()) {
+        return;
+    }
+    struct Hit {
+        Fault fault;
+        bool first;
+        bool expired;
+    };
+    std::vector<Hit> hits;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (auto it = m_faults.begin(); it != m_faults.end();) {
+            Fault& fault = *it;
+            const bool dirMatch = (fault.dir == FaultDir::BOTH) || (fault.dir == dir);
+            if (fault.endpoint != endpoint || !dirMatch || !isErrorFault(fault.kind)) {
+                ++it;
+                continue;
+            }
+            const bool bits = fault.kind == FaultKind::BIT_ERRORS;
+            // In bits or bytes: the errors fall where the stream has got to, across sends
+            const std::uint64_t length = bits ? data.size() * 8u : data.size();
+            std::uint64_t at = 0;
+            bool expired = false;
+            while (!expired && fault.untilNext <= length - at) {
+                at += fault.untilNext;
+                const std::uint64_t place = at - 1;
+                if (bits) {
+                    data[place / 8] = static_cast<std::uint8_t>(data[place / 8] ^ (0x80u >> (place % 8)));
+                } else {
+                    const std::uint64_t span = 1 + splitmix(fault.rng) % 16;
+                    for (std::uint64_t i = place; i < place + span && i < data.size(); i++) {
+                        data[i] = static_cast<std::uint8_t>(splitmix(fault.rng));
+                    }
+                }
+                fault.untilNext = nextGap(fault.rng, fault.arg);
+                fault.hits++;
+                if (fault.count > 0) {
+                    fault.count--;
+                    expired = (fault.count == 0);
+                }
+                hits.push_back(Hit{fault, fault.hits == 1, expired});
+            }
+            if (!expired) {
+                fault.untilNext -= length - at;
+            }
+            if (expired) {
+                it = m_faults.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    if (!hits.empty()) {
+        m_faultHits += hits.size();
+        {
+            std::lock_guard<std::mutex> lock(m_trafficMutex);
+            m_traffic[endpoint].faultHits += hits.size();
+        }
+        BusObserver* observer = m_observer.load();
+        if (observer != nullptr) {
+            for (const Hit& hit : hits) {
+                observer->onFaultHit(hit.fault, hit.first, hit.expired);
+            }
+        }
+    }
+}
+
 void Bus::emit(Record& record) {
     record.tick = m_tick.load();
     m_transactions++;
@@ -386,7 +553,8 @@ void Bus::emit(Record& record) {
     {
         // Received bytes, input levels and interrupts come to flight software; the rest is
         // what flight software did
-        const bool toFlight = (record.type == "bs_rx" || record.type == "gpio_in" || record.type == "reg_irq");
+        const bool toFlight = (record.type == "bs_rx" || record.type == "gpio_in" || record.type == "reg_irq" ||
+                               record.type == "pkt_rx");
         std::lock_guard<std::mutex> lock(m_trafficMutex);
         EndpointTraffic& traffic = m_traffic[record.endpoint];
         traffic.transactions++;
@@ -396,7 +564,8 @@ void Bus::emit(Record& record) {
         traffic.errors += (record.status != 0) ? 1 : 0;
         traffic.unanswered += record.unanswered ? 1 : 0;
         traffic.lastTick = record.tick;
-        if (record.type == "i2c" || record.type == "reg_rd" || record.type == "reg_wr") {
+        if (record.type == "i2c" || record.type == "reg_rd" || record.type == "reg_wr" ||
+            (record.type == "pkt_tx" && record.addr <= 0xFF)) {
             AddressTraffic& at = traffic.byAddress[record.addr];
             at.transactions++;
             at.errors += (record.status != 0) ? 1 : 0;
@@ -429,6 +598,9 @@ int Bus::byteStreamSend(const std::string& endpoint, const Bytes& data) {
     }
     if (effects.corrupt) {
         corrupt(record.data, effects.mask);
+    }
+    if (!effects.drop && !effects.stuck) {
+        this->applyErrors(endpoint, FaultDir::TO_DEVICE, record.data);
     }
     this->emit(record);
     if (effects.drop || effects.stuck) {
@@ -483,9 +655,120 @@ void Bus::byteStreamInject(const std::string& endpoint, const Bytes& data, const
     if (effects.corrupt) {
         corrupt(copy, effects.mask);
     }
+    this->applyErrors(endpoint, FaultDir::TO_FLIGHT, copy);
     this->deliverToFlight(endpoint, copy, src);
     if (effects.duplicate) {
         this->deliverToFlight(endpoint, copy, src);
+    }
+}
+
+// ----------------------------------------------------------------------
+// Packets (SpaceWire)
+// ----------------------------------------------------------------------
+
+bool Bus::packetRoute(const Bytes& packet, std::size_t& start, std::uint32_t& logical) {
+    // Path address bytes are consumed by the routers on the way; the first byte that is not
+    // one is the logical address of the node
+    start = 0;
+    while (start < packet.size() && packet[start] < PACKET_FIRST_LOGICAL) {
+        start++;
+    }
+    if (start >= packet.size()) {
+        return false;
+    }
+    logical = packet[start];
+    return true;
+}
+
+int Bus::packetSend(const std::string& endpoint, const Bytes& packet) {
+    const Effects effects = this->applyFaults(endpoint, FaultDir::TO_DEVICE);
+    delay(effects.delayMs);
+
+    Record record;
+    record.type = "pkt_tx";
+    record.endpoint = endpoint;
+    record.src = "flight";
+    record.data = packet;
+    record.addr = 0x100;  // none, until routed
+    if (effects.error) {
+        record.status = effects.status;
+        this->emit(record);
+        return effects.status;
+    }
+    if (effects.corrupt) {
+        corrupt(record.data, effects.mask);  // addresses too: a corrupted packet may go astray
+    }
+    if (!effects.drop && !effects.stuck) {
+        this->applyErrors(endpoint, FaultDir::TO_DEVICE, record.data);  // addresses too
+    }
+    std::size_t start = 0;
+    std::uint32_t logical = 0;
+    const bool routed = packetRoute(record.data, start, logical);
+    PacketDevice* device = nullptr;
+    if (routed) {
+        record.addr = logical;
+        std::lock_guard<std::mutex> lock(m_mutex);
+        Endpoint& ep = this->endpointLocked(endpoint);
+        auto it = ep.packet.find(logical);
+        if (it == ep.packet.end()) {
+            it = ep.packet.find(PACKET_ANY_ADDRESS);
+        }
+        device = (it != ep.packet.end()) ? it->second : nullptr;
+    }
+    const bool lost = effects.drop || effects.stuck;
+    record.unanswered = !lost && device == nullptr;
+    this->emit(record);
+    if (lost || device == nullptr) {
+        return 0;
+    }
+    // While responses are replayed a model is bypassed; the other end of a link is not
+    if (!m_replay.load() || device->peer()) {
+        const Bytes delivered(record.data.begin() + static_cast<std::ptrdiff_t>(start), record.data.end());
+        PacketReplySink sink(*this, endpoint);
+        device->onPacket(delivered, sink);
+        if (effects.duplicate) {
+            device->onPacket(delivered, sink);
+        }
+    }
+    return 0;
+}
+
+void Bus::deliverPacketToFlight(const std::string& endpoint, Bytes packet, const char* src) {
+    Record record;
+    record.type = "pkt_rx";
+    record.endpoint = endpoint;
+    record.src = src;
+    record.data = std::move(packet);
+    this->emit(record);
+    RxHandler handler;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        handler = this->endpointLocked(endpoint).packetRx;
+    }
+    if (handler) {
+        handler(record.data);
+    }
+}
+
+void Bus::packetInject(const std::string& endpoint, const Bytes& packet, const char* src) {
+    Activity::Scope delivery;  // flight handlers may run on the calling thread
+    // A node's output is replaced by the recording while replaying responses, as a link's is
+    if (m_replay.load() && (std::string(src) == "model" || std::string(src) == "link")) {
+        return;
+    }
+    const Effects effects = this->applyFaults(endpoint, FaultDir::TO_FLIGHT);
+    delay(effects.delayMs);
+    if (effects.drop || effects.error || effects.stuck) {
+        return;
+    }
+    Bytes copy = packet;
+    if (effects.corrupt) {
+        corrupt(copy, effects.mask);
+    }
+    this->applyErrors(endpoint, FaultDir::TO_FLIGHT, copy);
+    this->deliverPacketToFlight(endpoint, copy, src);
+    if (effects.duplicate) {
+        this->deliverPacketToFlight(endpoint, copy, src);
     }
 }
 
@@ -782,6 +1065,16 @@ bool Bus::registerPoke(const std::string& endpoint, std::uint64_t offset, std::u
         device = (it == m_endpoints.end()) ? nullptr : it->second.reg;
     }
     return (device != nullptr) && device->poke(offset, value);
+}
+
+bool Bus::registerPeek(const std::string& endpoint, std::uint64_t offset, std::uint64_t& value) {
+    RegisterDevice* device = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const auto it = m_endpoints.find(endpoint);
+        device = (it == m_endpoints.end()) ? nullptr : it->second.reg;
+    }
+    return (device != nullptr) && device->peek(offset, value);
 }
 
 void Bus::queueRegisterReplay(const std::string& endpoint, std::uint64_t offset, int status, std::uint64_t value) {

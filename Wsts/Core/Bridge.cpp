@@ -19,9 +19,11 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <sstream>
 
 #include <Wsts/Core/Bus.hpp>
 #include <Wsts/Core/Control.hpp>
+#include <Wsts/Core/GroundRelay.hpp>
 #include <Wsts/Core/Link.hpp>
 #include <Wsts/Core/LinkRegistry.hpp>
 
@@ -89,11 +91,56 @@ class Bridge::Client : public std::enable_shared_from_this<Bridge::Client> {
         return pending.status;
     }
 
+    //! As rpc(), for an answer of any length: what the model sent back, whole
+    int rpcData(JsonObj request, Bytes& data) {
+        std::uint32_t rid = 0;
+        {
+            std::lock_guard<std::mutex> lock(m_rpcMutex);
+            rid = m_nextRid++;
+            m_pending[rid] = Pending{};
+        }
+        request.setNum("rid", rid).setNum("rlen", 0);
+        this->send(request);
+        std::unique_lock<std::mutex> lock(m_rpcMutex);
+        const bool answered = m_rpcCv.wait_for(lock, std::chrono::milliseconds(m_rpcTimeoutMs), [this, rid]() {
+            return m_pending[rid].answered || m_done.load();
+        });
+        const Pending pending = m_pending[rid];
+        m_pending.erase(rid);
+        if (!answered || !pending.answered) {
+            data.clear();
+            return 5;
+        }
+        data = pending.data;
+        return pending.status;
+    }
+
   private:
     struct Pending {
         bool answered = false;
         int status = 0;
         Bytes data;
+    };
+
+    //! A node of a packet network whose behaviour is supplied by this client. The client
+    //! answers each packet with the reply packet, or with nothing; what it sends unasked
+    //! goes through inject_packet.
+    class RemotePacket : public PacketDevice {
+      public:
+        RemotePacket(Client& client, std::string endpoint) : m_client(client), m_endpoint(std::move(endpoint)) {}
+        void onPacket(const Bytes& packet, PacketSink& reply) override {
+            JsonObj request;
+            request.set("ev", "pkt_req").set("endpoint", m_endpoint).setNum("addr", packet.empty() ? 0 : packet[0]);
+            request.set("data", toHex(packet));
+            Bytes answer;
+            if (m_client.rpcData(request, answer) == 0 && !answer.empty()) {
+                reply.send(answer);
+            }
+        }
+
+      private:
+        Client& m_client;
+        std::string m_endpoint;
     };
 
     //! I2C device whose behaviour is supplied by this client
@@ -181,6 +228,10 @@ class Bridge::Client : public std::enable_shared_from_this<Bridge::Client> {
         for (const std::unique_ptr<RemoteSpi>& remote : m_spi) {
             Bus::get().detachSpi(remote->endpoint(), remote.get());
         }
+        // A node this client stood in for (a model at the same address) answers again
+        for (auto it = m_packet.rbegin(); it != m_packet.rend(); ++it) {
+            Bus::get().replacePacket(it->endpoint, it->addr, it->remote.get(), it->previous);
+        }
         // A register endpoint has one block: the one this client stood in for answers again
         for (auto it = m_register.rbegin(); it != m_register.rend(); ++it) {
             Bus::get().replaceRegister(it->endpoint, it->remote.get(), it->previous);
@@ -219,6 +270,8 @@ class Bridge::Client : public std::enable_shared_from_this<Bridge::Client> {
             if (request.has("id")) {
                 response.setNum("id", request.num("id"));
             }
+            // advance carries a plant's actions and queries (the conductor asks separately otherwise)
+            response.setBool("exchange_in_grant", true);
             std::string names;
             for (const std::string& name : Bus::get().endpoints()) {
                 names += (names.empty() ? "" : ",") + name;
@@ -227,6 +280,7 @@ class Bridge::Client : public std::enable_shared_from_this<Bridge::Client> {
             response.setNum("links", LinkByteStream::started());
             response.setNum("links_up", LinkByteStream::connected());
             LinkByteStream::traffic(response);
+            GroundRelay::status(response);
         } else if (op == "bus_stats") {
             // Flat, as every bridge message is: bus.<endpoint>.<counter> and
             // bus.<endpoint>.at.<address>.<counter> (fprime_wsts.bridge.bus_traffic nests them)
@@ -255,18 +309,20 @@ class Bridge::Client : public std::enable_shared_from_this<Bridge::Client> {
                     response.setNum(key + "unanswered", static_cast<std::int64_t>(at.second.unanswered));
                 }
             }
+        } else if (op == "tick_times") {
+            // Stepped time: how long ticks took in host time (fprime_wsts.bridge.tick_times nests it)
+            Control::get().tickTimes().addTo(response);
         } else if (op == "subscribe") {
             m_subscribed.store(true);
         } else if (op == "attach") {
             ok = this->attach(request, error);
         } else if (op == "gpio_get") {
-            const std::string endpoint = request.str("endpoint");
-            if (Bus::get().known(endpoint)) {
-                response.setBool("level", Bus::get().gpioOutput(endpoint));
-            } else {
-                ok = false;
-                error = "unknown endpoint '" + endpoint + "'";
-            }
+            ok = this->query(request, response, "level", error);
+        } else if (op == "model_get" || op == "reg_get") {
+            // What a dynamics coupling reads between two instants (docs/dynamics.md)
+            ok = this->query(request, response, "value", error);
+        } else if (op == "batch") {
+            ok = this->batch(request, response, error);
         } else if (op == "wait_quiescent") {
             // Block until flight software has finished what it was given, or the time is up
             const std::int64_t timeout = std::max<std::int64_t>(0, std::min<std::int64_t>(request.num("timeout_ms", 1000), 60000));
@@ -292,14 +348,136 @@ class Bridge::Client : public std::enable_shared_from_this<Bridge::Client> {
         this->send(response);
     }
 
+    //! A query: what a pin, a model or a register holds, read without acting (not recorded).
+    //! The answer goes in `key` of the response.
+    bool query(const JsonObj& request, JsonObj& response, const std::string& key, std::string& error) {
+        const std::string op = request.str("op");
+        if (op == "gpio_get") {
+            const std::string endpoint = request.str("endpoint");
+            if (!Bus::get().known(endpoint)) {
+                error = "unknown endpoint '" + endpoint + "'";
+                return false;
+            }
+            response.setBool(key, Bus::get().gpioOutput(endpoint));
+            return true;
+        }
+        if (op == "model_get") {
+            std::string value;
+            if (!Control::get().modelGet(request.str("model"), request.str("key"), value, error)) {
+                return false;
+            }
+            response.set(key, value);
+            return true;
+        }
+        if (op == "reg_get") {
+            const std::string endpoint = request.str("endpoint");
+            std::uint64_t value = 0;
+            if (!request.has("offset")) {
+                error = "reg_get needs 'offset'";
+                return false;
+            }
+            if (!Bus::get().registerPeek(endpoint, request.unum("offset"), value)) {
+                error = "no register block at '" + endpoint + "' with a register at offset " + request.str("offset");
+                return false;
+            }
+            response.setHex(key, value);
+            return true;
+        }
+        error = "'" + op + "' is not a query (gpio_get, model_get, reg_get)";
+        return false;
+    }
+
+    //! The lines of a request's `field`, each a JSON object, in order. `what` names them in
+    //! an error ("action 2 of the batch").
+    static bool parseLines(const JsonObj& request, const std::string& field, const std::string& what,
+                           std::vector<JsonObj>& lines, std::string& error) {
+        std::istringstream text(request.str(field));
+        std::string line;
+        while (std::getline(text, line)) {
+            if (line.find_first_not_of(" \t\r") == std::string::npos) {
+                continue;
+            }
+            JsonObj object;
+            if (!object.parse(line, error)) {
+                error = what + " " + std::to_string(lines.size() + 1) + ": " + error;
+                return false;
+            }
+            lines.push_back(object);
+        }
+        return true;
+    }
+
+    //! The actions of a batch, one per line of `actions`: only those that act on the
+    //! simulation's devices and models, which stay between two ticks
+    static bool parseActions(const JsonObj& request, std::vector<JsonObj>& actions, std::string& error) {
+        if (!parseLines(request, "actions", "action", actions, error)) {
+            error = error + " of the batch";
+            return false;
+        }
+        for (std::size_t i = 0; i < actions.size(); i++) {
+            const std::string op = actions[i].str("op");
+            if (op.empty() || op == "batch" || op == "step" || op == "advance" || op.rfind("record_", 0) == 0 ||
+                op.rfind("scenario_", 0) == 0) {
+                error = "action " + std::to_string(i + 1) + " of the batch: '" + op +
+                        "' cannot be batched (batch takes actions that act on the simulation's devices and models)";
+                return false;
+            }
+        }
+        return true;
+    }
+
+    //! Apply actions in order between the same two ticks (one ActionGate). Each is executed
+    //! and recorded as if it had come by itself. Stops at the first that fails: `applied`
+    //! says how many were.
+    static bool applyActions(const std::vector<JsonObj>& actions, JsonObj& response, std::string& error) {
+        Control::ActionGate gate;
+        Activity::Scope actionWork;
+        std::int64_t applied = 0;
+        for (const JsonObj& action : actions) {
+            if (!Control::get().exec(action, error)) {
+                response.setNum("applied", applied);
+                error = "action " + std::to_string(applied + 1) + " of the batch (" + action.str("op") + "): " + error;
+                return false;
+            }
+            applied++;
+        }
+        response.setNum("applied", applied);
+        return true;
+    }
+
+    //! Several actions, one per line of `actions`, applied in order between the same two
+    //! ticks (one ActionGate) in one round trip
+    bool batch(const JsonObj& request, JsonObj& response, std::string& error) {
+        std::vector<JsonObj> actions;
+        return parseActions(request, actions, error) && applyActions(actions, response, error);
+    }
+
     //! Lockstep: the conductor of a system grants this element ticks and waits until they
     //! are taken and finished. `expect.<link>` says how many messages the link will have
     //! received before then. Answers with the status, and what the links sent and received.
+    //!
+    //! It also carries the exchange of the plants with this element (docs/dynamics.md):
+    //! `actions`, applied before the grant as a `batch` is (the answer has `applied`), and
+    //! `queries`, one per line (gpio_get, model_get, reg_get), answered after the ticks as
+    //! `query.<i>`, counted from 0. One round trip per element and instant.
     bool advance(const JsonObj& request, JsonObj& response, std::string& error) {
         Control& control = Control::get();
         if (!control.lockstep()) {
             error = "not in lockstep (set_stepped with lockstep: true)";
             return false;
+        }
+        // Everything is checked before anything is applied or granted
+        std::vector<JsonObj> actions;
+        std::vector<JsonObj> queries;
+        if (!parseActions(request, actions, error) || !parseLines(request, "queries", "query", queries, error)) {
+            return false;
+        }
+        for (std::size_t i = 0; i < queries.size(); i++) {
+            const std::string op = queries[i].str("op");
+            if (op != "gpio_get" && op != "model_get" && op != "reg_get") {
+                error = "query " + std::to_string(i + 1) + ": '" + op + "' is not a query (gpio_get, model_get, reg_get)";
+                return false;
+            }
         }
         const std::string prefix = "expect.";
         for (const std::string& key : request.keys()) {
@@ -318,6 +496,16 @@ class Bridge::Client : public std::enable_shared_from_this<Bridge::Client> {
             error = "ticks must be between 0 and 1000000000";
             return false;
         }
+        std::int64_t applied = 0;
+        if (!actions.empty()) {
+            JsonObj answer;
+            const bool ok = applyActions(actions, answer, error);
+            applied = answer.num("applied");
+            if (!ok) {
+                response.setNum("applied", applied);
+                return false;  // and nothing granted
+            }
+        }
         if (ticks > 0 && !control.grant(static_cast<std::uint64_t>(ticks))) {
             error = "lockstep ended";
             return false;
@@ -329,7 +517,14 @@ class Bridge::Client : public std::enable_shared_from_this<Bridge::Client> {
             response.setNum("id", request.num("id"));
         }
         response.setBool("done", done);
+        response.setNum("applied", applied);  // also says that this element takes actions in a grant
         LinkByteStream::traffic(response);
+        for (std::size_t i = 0; i < queries.size(); i++) {
+            if (!this->query(queries[i], response, "query." + std::to_string(i), error)) {
+                error = "query " + std::to_string(i + 1) + " (after the tick): " + error;
+                return false;
+            }
+        }
         return true;
     }
 
@@ -352,9 +547,22 @@ class Bridge::Client : public std::enable_shared_from_this<Bridge::Client> {
             RegisterDevice* previous = Bus::get().attachRegister(endpoint, remote.get());
             m_register.push_back(AttachedRegister{endpoint, std::move(remote), previous});
             return true;
+        } else if (kind == "packet") {
+            std::uint32_t addr = PACKET_ANY_ADDRESS;
+            if (request.str("addr") != "any") {
+                const std::int64_t given = request.num("addr", -1);
+                if (given < PACKET_FIRST_LOGICAL || given > 0xFF) {
+                    error = "a packet node's addr is a logical address, 32 to 255, or \"any\"";
+                    return false;
+                }
+                addr = static_cast<std::uint32_t>(given);
+            }
+            std::unique_ptr<RemotePacket> remote(new RemotePacket(*this, endpoint));
+            PacketDevice* previous = Bus::get().attachPacket(endpoint, addr, remote.get());
+            m_packet.push_back(AttachedPacket{endpoint, addr, std::move(remote), previous});
         } else {
-            error = "attach supports kind i2c, spi or register; byte stream and GPIO models use subscribe plus "
-                    "inject_bytes / gpio_force";
+            error = "attach supports kind i2c, spi, register or packet; byte stream and GPIO models use subscribe "
+                    "plus inject_bytes / gpio_force";
             return false;
         }
         return true;
@@ -383,6 +591,13 @@ class Bridge::Client : public std::enable_shared_from_this<Bridge::Client> {
         RegisterDevice* previous;  //!< the block that was on the endpoint before
     };
     std::vector<AttachedRegister> m_register;
+    struct AttachedPacket {
+        std::string endpoint;
+        std::uint32_t addr;
+        std::unique_ptr<RemotePacket> remote;
+        PacketDevice* previous;  //!< the node that was at the address before
+    };
+    std::vector<AttachedPacket> m_packet;
 };
 
 // ----------------------------------------------------------------------

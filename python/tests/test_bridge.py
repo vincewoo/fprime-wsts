@@ -99,6 +99,23 @@ def test_serving_an_i2c_device(sim, bridge):
     assert sim.replies[1]["status"] == 5, "no handler for that address"
 
 
+def test_serving_a_packet_node_and_injecting_packets(sim, bridge):
+    bridge.serve_packet("spw", 0x44, lambda packet: bytes([0x67, packet[1] + 1]))
+    assert sim.requests[-1] == {"id": sim.requests[-1]["id"], "op": "attach", "endpoint": "spw", "kind": "packet",
+                                "addr": 0x44}
+    bridge.serve_packet("spw", "any", lambda packet: None)
+    assert sim.requests[-1]["addr"] == "any"
+    sim.push({"ev": "pkt_req", "rid": 3, "endpoint": "spw", "addr": 0x44, "data": "4410", "rlen": 0})
+    sim.push({"ev": "pkt_req", "rid": 4, "endpoint": "spw", "addr": 0x50, "data": "5001", "rlen": 0})
+    deadline = time.monotonic() + 2
+    while len(sim.replies) < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert sim.replies[0] == {"op": "reply", "rid": 3, "status": 0, "data": "6711"}
+    assert sim.replies[1] == {"op": "reply", "rid": 4, "status": 0, "data": ""}, "the node at any: no reply"
+    bridge.inject_packet("spw", bytes([0x67, 0x01]))
+    assert sim.requests[-1]["op"] == "inject_packet" and sim.requests[-1]["data"] == "6701"
+
+
 def test_serving_a_register_block(sim, bridge):
     registers = {0x10: 0x1234, 0xFFFFFFFF00000000: 7}
     writes = []
@@ -292,3 +309,40 @@ def test_bus_traffic_is_nested_by_endpoint_and_address():
     assert "  nothing answered on i2cBus at: 0x40 (2)" in lines
     assert "  nothing answered on spiBus: no device is attached" in lines
     assert render_traffic({}) == ["  bus traffic: no endpoints"]
+
+
+def test_tick_times_are_nested_and_described():
+    from fprime_wsts.bridge import tick_times
+    from fprime_wsts.runner import describe_tick_times, with_traffic
+
+    flat = {"id": 4, "ticks": 120, "mean_us": 812.5, "max_us": 12345.6, "over_period": 2,
+            "slowest.0.tick": 37, "slowest.0.us": 12345.6, "slowest.1.tick": 90, "slowest.1.us": 9100.0}
+    times = tick_times(flat)
+    assert times == {"ticks": 120, "mean_ms": 0.812, "max_ms": 12.346, "over_period": 2,
+                     "slowest": [{"tick": 37, "ms": 12.346}, {"tick": 90, "ms": 9.1}]}
+    line = describe_tick_times(times, 8_000_000)
+    assert line.startswith("slowest ticks in host time: tick 37 12.346 ms, tick 90 9.1 ms (mean 0.812 ms over 120")
+    assert "2 took longer than the tick period of 8 ms" in line
+    assert "longer than" not in describe_tick_times({**times, "over_period": 0})
+    assert describe_tick_times(None) is None and describe_tick_times(tick_times({})) is None
+
+    class Bridge:
+        def bus_stats(self):
+            return {}
+
+        def tick_times(self):
+            return times
+
+    assert with_traffic(Bridge(), {"stepped": True})["tick_times"] == times
+    assert "tick_times" not in with_traffic(Bridge(), {"stepped": False}), "real time is not timed"
+
+
+def test_a_ground_relays_status_is_nested_and_absent_without_one():
+    from fprime_wsts.bridge import ground_relay_status
+
+    flat = {"tick": 3, "ground.up": True, "ground.endpoint": "radio", "ground.connections": 1,
+            "ground.uplink_bytes": 12, "ground.downlink_bytes": 340, "ground.dropped_bytes": 0}
+    assert ground_relay_status(flat) == {"tick": 3, "ground": {
+        "up": True, "endpoint": "radio", "connections": 1, "uplink_bytes": 12, "downlink_bytes": 340,
+        "dropped_bytes": 0}}
+    assert ground_relay_status({"tick": 3}) == {"tick": 3}

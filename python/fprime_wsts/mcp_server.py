@@ -59,6 +59,7 @@ Things that surprise:
 EVENT_LIMIT = 20000  # events and telemetry samples each GDS feed keeps
 RECORD_LIMIT = 20000  # bus records kept per bridge connection
 START_TIMEOUT = 180.0  # seconds a run may take to come up
+RESTORE_TIMEOUT = 900.0  # ... when it is restored from a snapshot first: its journal replays
 STOP_TIMEOUT = 60.0
 
 
@@ -568,7 +569,15 @@ class Session:
     def run_start(self, directory: str, gds: bool = True, stepped: Optional[bool] = None,
                   duration: Optional[float] = None, scenario: Optional[List[str]] = None,
                   record: Optional[List[str]] = None, env: Optional[List[str]] = None,
-                  gds_gui: bool = False, timeout: float = START_TIMEOUT) -> dict:
+                  gds_gui: bool = False, timeout: Optional[float] = None, journal: bool = False,
+                  from_snapshot: Optional[str] = None) -> dict:
+        if from_snapshot:
+            from . import snapshots
+
+            snapshot = snapshots.load(self._path(from_snapshot))
+            directory = directory or str(snapshot.directory)
+        if timeout is None:
+            timeout = RESTORE_TIMEOUT if from_snapshot else START_TIMEOUT
         run = self.run(directory)
         with self._lock:
             if run.state() in ("running", "starting"):
@@ -590,6 +599,10 @@ class Session:
                 command += ["--record", value]
             for value in env or []:
                 command += ["--env", value]
+            if journal:
+                command.append("--journal")
+            if from_snapshot:
+                command += ["--from", str(self._path(from_snapshot))]
             stamp = time.strftime("%Y%m%d-%H%M%S")
             run.output = self.workdir / f"{run.directory.name}-{stamp}.json"
             run.errors = self.workdir / f"{run.directory.name}-{stamp}.log"
@@ -651,6 +664,13 @@ class Session:
             process.kill()
             process.wait()
 
+    def snapshot(self, path: str, target: Optional[str] = None, resume: Optional[bool] = None) -> dict:
+        """Snapshot a run that keeps a journal (docs/snapshots.md)"""
+        from . import snapshots
+
+        run = self.run(target)
+        return snapshots.take(run.directory, self._path(path), resume=resume).describe()
+
     def run_stop(self, target: Optional[str] = None, force: bool = False, timeout: float = STOP_TIMEOUT) -> dict:
         run = self.run(target)
         run.disconnect()
@@ -704,6 +724,11 @@ class Session:
             status.pop("ok", None)
             if bus:
                 status["bus_traffic"] = bridge.bus_stats()
+            if status.get("stepped"):
+                try:
+                    status["tick_times"] = bridge.tick_times()
+                except BridgeError:
+                    pass  # a deployment built with an older toolkit
             found[name] = status
         return {"run": run.name, "state": run.state(),
                 **({"elements": found} if run.is_system else {"status": next(iter(found.values()))})}
@@ -775,14 +800,18 @@ class Session:
         return {"cleared": endpoint, "status": self._brief(run)}
 
     def inject(self, endpoint: str, text: Optional[str] = None, hex: Optional[str] = None,
-               target: Optional[str] = None, element: Optional[str] = None) -> dict:
+               target: Optional[str] = None, element: Optional[str] = None, packet: bool = False) -> dict:
         if (text is None) == (hex is None):
             raise WstsError("give either text or hex")
         data = text.encode("utf-8") if text is not None else bytes.fromhex(hex.replace(" ", ""))
         run = self.run(target)
         self._touch(run)
-        self._bridge(run, element).inject_bytes(endpoint, data)
-        return {"injected": len(data), "endpoint": endpoint}
+        bridge = self._bridge(run, element)
+        if packet:
+            bridge.inject_packet(endpoint, data)
+        else:
+            bridge.inject_bytes(endpoint, data)
+        return {"injected": len(data), "endpoint": endpoint, **({"packet": True} if packet else {})}
 
     def gpio(self, endpoint: str, level: Optional[bool] = None, target: Optional[str] = None,
              element: Optional[str] = None) -> dict:
@@ -1047,17 +1076,26 @@ def _tools(session: Session) -> List[Callable]:
         configure again from nothing. define: CMake options NAME=VALUE. Takes minutes the first time."""
         return s.build(target, element, fresh, define)
 
-    def run_start(directory: str, gds: bool = True, stepped: Optional[bool] = None,
+    def run_start(directory: str = "", gds: bool = True, stepped: Optional[bool] = None,
                   duration: Optional[float] = None, scenario: Optional[List[str]] = None,
                   record: Optional[List[str]] = None, env: Optional[List[str]] = None,
-                  gds_gui: bool = False) -> dict:
+                  gds_gui: bool = False, journal: bool = False, from_snapshot: Optional[str] = None) -> dict:
         """Start a built simulation (a generated deployment or system directory) on free ports, with a
         headless GDS unless gds=false, and return once it is up. It runs until run_stop, until duration
         seconds have passed, or until this server exits. stepped: true for stepped time (lockstep for a
         system), false for real time, omitted for the manifest's choice. scenario/record/env take the
         values of `fprime-wsts run --scenario/--record/--env` ([element=]file, NAME=VALUE). gds_gui: also
-        serve the GDS web UI (its URL is returned)."""
-        return s.run_start(directory, gds, stepped, duration, scenario, record, env, gds_gui)
+        serve the GDS web UI (its URL is returned). journal: keep a journal of the run's inputs (stepped
+        time), so that it can be snapshotted. from_snapshot: start from a snapshot instead (directory may
+        then be omitted): its journal replays and is checked, and the run is held paused at its tick."""
+        return s.run_start(directory, gds, stepped, duration, scenario, record, env, gds_gui,
+                           journal=journal, from_snapshot=from_snapshot)
+
+    def snapshot(path: str, run: Optional[str] = None, resume: Optional[bool] = None) -> dict:
+        """Snapshot a run started with journal=true (and stepped time; a system in lockstep, as a whole): it is
+        paused between two ticks and its journal so far saved at path, a new directory. resume: let it go on
+        afterwards (default: if it was running). Branch runs from it with run_start(from_snapshot=path)."""
+        return s.snapshot(path, run, resume)
 
     def run_stop(run: Optional[str] = None, force: bool = False) -> dict:
         """Stop a run in order (deployment, GDS, models) and return its summary: exit codes, final ticks,
@@ -1073,7 +1111,8 @@ def _tools(session: Session) -> List[Callable]:
     def status(run: Optional[str] = None, element: Optional[str] = None, bus: bool = False) -> dict:
         """Where a run is: tick, simulated seconds, paused, stepped, faults, scenario, recording, links,
         endpoint names. bus=true adds the traffic of each endpoint, with what nothing answered (a missing
-        device model or a wrong address)."""
+        device model or a wrong address). In stepped time, tick_times: the slowest ticks in host time and
+        over_period, how many took longer than the tick period (a hint at what could overrun on the target)."""
         return s.status(run, element, bus)
 
     def pause(run: Optional[str] = None, element: Optional[str] = None) -> dict:
@@ -1100,8 +1139,10 @@ def _tools(session: Session) -> List[Callable]:
 
     def fault_set(endpoint: str, kind: str, arg: int = 0, count: int = 0, ticks: int = 0,
                   direction: str = "both", run: Optional[str] = None, element: Optional[str] = None) -> dict:
-        """Arm a fault on a bus endpoint. kind: drop, corrupt, delay, duplicate, error, stuck; arg is its
-        parameter (an error status, a delay in ticks ...); count: transactions it hits (0: no limit);
+        """Arm a fault on a bus endpoint. kind: drop, corrupt, delay, duplicate, error, stuck,
+        bit_errors, burst_errors; arg is its parameter (an error status, a delay in ticks, the mean bits
+        between bit errors or bytes between bursts ...); count: transactions it hits, or errors for
+        bit_errors and burst_errors (0: no limit);
         ticks: how long it lasts (0: until cleared); direction: both, to_device, to_flight. On a system,
         endpoint may be a link name (direction a_to_b, b_to_a or both) or "<element>.<endpoint>"."""
         return s.fault_set(endpoint, kind, arg, count, ticks, direction, run, element)
@@ -1111,10 +1152,11 @@ def _tools(session: Session) -> List[Callable]:
         return s.fault_clear(endpoint, run, element)
 
     def inject(endpoint: str, text: Optional[str] = None, hex: Optional[str] = None,
-               run: Optional[str] = None, element: Optional[str] = None) -> dict:
+               run: Optional[str] = None, element: Optional[str] = None, packet: bool = False) -> dict:
         """Deliver bytes to flight software on a byte stream endpoint, as if the device had sent them:
-        text (UTF-8) or hex."""
-        return s.inject(endpoint, text, hex, run, element)
+        text (UTF-8) or hex. packet=true: on a packet (SpaceWire) endpoint, the bytes as one whole packet,
+        as if a node had sent it."""
+        return s.inject(endpoint, text, hex, run, element, packet)
 
     def gpio(endpoint: str, level: Optional[bool] = None, run: Optional[str] = None,
              element: Optional[str] = None) -> dict:
@@ -1201,7 +1243,7 @@ def _tools(session: Session) -> List[Callable]:
         file, and which kept instance to substitute with a surrogate."""
         return s.last_assert(run, element)
 
-    return [build, run_start, run_stop, runs_list, status, pause, resume, set_rate, step, wait_quiescent,
+    return [build, run_start, run_stop, runs_list, snapshot, status, pause, resume, set_rate, step, wait_quiescent,
             fault_set, fault_clear, inject, gpio, register_set, raise_irq, model_set, scenario_run, action,
             bus_records, dictionary, send_command, wait_event, recent_events, read_telemetry, tail_log,
             last_assert]
@@ -1238,13 +1280,32 @@ def create_server(session: Session):
     return server
 
 
+def _mcp_version() -> Optional[str]:
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        return version("mcp")
+    except PackageNotFoundError:
+        return None
+
+
+def check_mcp_version(installed: Optional[str]) -> None:
+    """The server is written for mcp 1.x: 2.0 renamed FastMCP to MCPServer and changed other
+    APIs (docs/user-guide/agents.md, "The MCP server")"""
+    if installed and installed.split(".")[0].isdigit() and int(installed.split(".")[0]) >= 2:
+        raise WstsError(f"the MCP server needs mcp 1.x, and mcp {installed} is installed: 2.0 renamed FastMCP, which "
+                        "the server is built on, and changed other APIs. pip install 'mcp>=1.2,<2', or "
+                        "pip install -e './python[mcp]', which pins it")
+
+
 def serve(cwd: Optional[Path] = None) -> int:
     """Run the server on stdio until the client goes away"""
     try:
         import mcp  # noqa: F401
     except ImportError:
-        raise WstsError("the MCP server needs the mcp package: pip install 'mcp>=1.2' (Python 3.10 or later), "
+        raise WstsError("the MCP server needs the mcp package: pip install 'mcp>=1.2,<2' (Python 3.10 or later), "
                         "or pip install -e './python[mcp]'") from None
+    check_mcp_version(_mcp_version())
     import logging
 
     session = Session(cwd)

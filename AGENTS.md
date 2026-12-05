@@ -7,17 +7,18 @@ Start with [README.md](README.md); the design is in [docs/design.md](docs/design
 
 | Path | Contents |
 |---|---|
-| `Wsts/Core/` | Plain C++: bus (byte stream, I2C, SPI, GPIO, registers), faults, control core, cycle clocks, scenario player, recorder, bridge, reference models, links between elements, `RegisterSurrogate` (the bus side of a register interface surrogate), `Dma` (address translation a project registers), `Signal` (values of simulated time for model parameters: `sine(...) as u16be`). No F´ dependencies |
+| `Wsts/Core/` | Plain C++: bus (byte stream, I2C, SPI, GPIO, registers, packets), faults, control core, cycle clocks, scenario player, recorder, bridge, reference models, links between elements, `RegisterSurrogate` (the bus side of a register interface surrogate), `Dma` (address translation a project registers), `Signal` (values of simulated time for model parameters: `sine(...) as u16be`), `GroundRelay` (a ground link that is not a socket, carried to the GDS over TCP). No F´ dependencies |
 | `Wsts/Os/` | The `Os::Queue`, `Os::Task` and `Os::RawTime` of a simulated deployment (`Wsts_Os_Queue`, `Wsts_Os_Task`, `Wsts_Os_RawTime`, chosen by the overlay's `register_fprime_deployment()`): the framework's generic priority queue and POSIX task and raw time, with what stepped time needs around them (the count of outstanding messages, the turn, simulated time). `docs/stepped-time.md` |
 | `Wsts/VxWorks/` | The VxWorks API shim (`shims: [vxworks]`, `docs/vxworks-shim.md`): `include/` has `vxWorks.h`, `taskLib.h`, `semLib.h`, `msgQLib.h`, `wdLib.h`, … for project code; `Kernel.cpp` tasks (as `Os::Task`s), waiting and the system clock (a `CycleClock` at `sysClkRate`); `Objects.cpp` the semaphores, queues, watchdogs and the small libraries |
-| `Wsts/Drv/`, `Wsts/Svc/` | F´ components: surrogates (`SimRegister` is the one for register interface components), the bus device adapters `BusByteStreamDevice`/`BusI2cDevice`/`BusSpiDevice`/`BusGpioDevice` (each puts an F´ simulator on the endpoint of its bus kind), `SimCycle` (cycle source with its own rate), `SimTime` (the time source: host clock, or simulated time in stepped time), `SimControl` (commands/events/telemetry), `SimSetup` (anchor) |
+| `Wsts/Drv/`, `Wsts/Svc/` | F´ components: surrogates (`SimRegister` is the one for register interface components, `SimSpaceWire` the one for SpaceWire drivers on `Drv.PassiveBufferDriver`), the bus device adapters `BusByteStreamDevice`/`BusI2cDevice`/`BusSpiDevice`/`BusGpioDevice` (each puts an F´ simulator on the endpoint of its bus kind), `SimCycle` (cycle source with its own rate), `SimTime` (the time source: host clock, or simulated time in stepped time), `SimControl` (commands/events/telemetry), `SimSetup` (anchor) |
 | `catalog/wsts-catalog.yaml` | Which flight components each surrogate replaces |
 | `schemas/` | JSON Schemas of `wsts.yaml` and `wsts-system.yaml`, for editors. Written by hand: a new manifest key goes there too (`python/tests/test_schema.py` compares them with the parser's key sets) |
-| `python/fprime_wsts/` | `generate.py` (transform), `fpp.py` (model loading), `flight_cmake.py` (flight CMake read as text: root `CMakeLists.txt`, nested modules, SDK links, `BUILD_TESTING` branches, the build tree), `hostcheck.py` (what the build takes from the host, and `check-host`), `hostwait.py` (code in the built components that waits on the host: the report's Time section, what may keep stepped time from working), `build.py` (`fprime-wsts build`: configures and builds overlays), `survey.py` (`fprime-wsts survey` and `init`: what a flight project needs, and starter manifests; the `wsts-configure` skill's `scripts/survey.py` calls it), `toolkit.py` (the toolkit a simulation project pins as its `lib/fprime-wsts` submodule: `init` adds it, the CLI hands commands on the project to it), `manifest.py`, `simulators.py` (added F´ instances, bus devices), `registers.py` (`Wsts.SimRegister` written for a flight register interface component), `system.py` (multi-element systems), `bridge.py`, `models.py` (serves the Python device models of `run.models` for a run), `runner.py`, `lockstep.py` (the conductor of a system in lockstep, system scenarios), `scaffold.py`, `newmodel.py` (`fprime-wsts new-model` and `init --models`: device model skeletons, named in a manifest edited as text), `signals.py` (`Signal.hpp` again, to check manifests and for Python models), `model_tlm.py` (a channel per register of the stock register models: `WstsAdapted.ModelTelemetry`), `sim_tlm.py` (the simulation's own channels: bus endpoints, timing, links: `WstsAdapted.SimTelemetry`), `mcp_server.py` (`fprime-wsts mcp`: the MCP server agents drive simulations with; `Session` holds the logic, without the `mcp` package), `fidelity.py` (what answers on each endpoint, and the gaps: the `wsts-fidelity` skill's `scripts/inventory.py`), `drift.py` (what regenerating would change, by area of the report, and the flight commits and toolkit pin behind it: the `wsts-sync` skill's `scripts/drift.py`), `cli.py` |
+| `python/fprime_wsts/` | `generate.py` (transform), `fpp.py` (model loading), `flight_cmake.py` (flight CMake read as text: root `CMakeLists.txt`, nested modules, SDK links, `BUILD_TESTING` branches, the build tree), `hostcheck.py` (what the build takes from the host, and `check-host`), `hostwait.py` (code in the built components that waits on the host: the report's Time section, what may keep stepped time from working), `build.py` (`fprime-wsts build`: configures and builds overlays), `survey.py` (`fprime-wsts survey` and `init`: what a flight project needs, and starter manifests; the `wsts-configure` skill's `scripts/survey.py` calls it), `toolkit.py` (the toolkit a simulation project pins as its `lib/fprime-wsts` submodule: `init` adds it, the CLI hands commands on the project to it), `manifest.py`, `simulators.py` (added F´ instances, bus devices), `registers.py` (`Wsts.SimRegister` written for a flight register interface component), `system.py` (multi-element systems), `bridge.py`, `models.py` (serves the Python device models of `run.models` for a run), `runner.py`, `lockstep.py` (the conductor of a system in lockstep, system scenarios), `scaffold.py`, `newmodel.py` (`fprime-wsts new-model` and `init --models`: device model skeletons, named in a manifest edited as text), `signals.py` (`Signal.hpp` again, to check manifests and for Python models), `model_tlm.py` (a channel per register of the stock register models: `WstsAdapted.ModelTelemetry`), `sim_tlm.py` (the simulation's own channels: bus endpoints, timing, links: `WstsAdapted.SimTelemetry`), `mcp_server.py` (`fprime-wsts mcp`: the MCP server agents drive simulations with; `Session` holds the logic, without the `mcp` package), `snapshots.py` (journals, `snapshot`, restoring with `run --from`, the record-by-record check), `dynamics.py` (plants: dynamics simulators the conductor steps between instants, the `dynamics` section of both manifests), `fmi.py` (FMI 2.0/3.0 co-simulation FMUs through ctypes, `build_fmu`), `plant_socket.py` (plants in a process of their own: the JSON protocol, `SocketPlant`, the reference server), `fortytwo.py` (NASA's 42 as a plant over its TXRX socket, `prepare_case`), `fidelity.py` (what answers on each endpoint, and the gaps: the `wsts-fidelity` skill's `scripts/inventory.py`), `drift.py` (what regenerating would change, by area of the report, and the flight commits and toolkit pin behind it: the `wsts-sync` skill's `scripts/drift.py`), `cli.py` |
 | `examples/mission/` | The example's flight project: `Cdh` (VxWorks, no `main()`, UART inside the `SensorLink` subtopology of `lib/sensor-lib`, `CONFIGURATION_OVERRIDES`, `system.fpp`, and `Cdh/Heartbeat`, which calls the VxWorks kernel without guards) and `Payload` (Linux: I2C, SPI, UART, GPIO, an FPGA driver on the register interface component of `lib/sensor-lib`, and `Components/Imager`, which links a camera SDK and has a stub under `if (BUILD_TESTING)`), joined by a `GenericHub`. Only read by the toolkit |
-| `examples/mission-sim/` | The example's simulation project: `wsts-system.yaml`, `cdh.yaml`, `payload.yaml`, simulators written as F´ components, a 125 Hz clock, a bus-less surrogate, mirror surrogates, a device model, a register block with an interrupt, a vendored library, configuration overrides. Its `wsts/Mission/` is **generated** and checked in. `examples/README.md` maps each feature to where it is |
+| `examples/mission-sim/` | The example's simulation project: `wsts-system.yaml`, `cdh.yaml`, `payload.yaml`, `cdh-radio.yaml` (Cdh with a radio-like ground link through a ground relay, `wsts/CdhRadio`, generated and checked in too), simulators written as F´ components, a 125 Hz clock, a bus-less surrogate, mirror surrogates, a device model, a register block with an interrupt, a vendored library, configuration overrides, a thermal plant on Payload's heater loop (`plants/`, Python and an FMU built from C). Its `wsts/Mission/` is **generated** and checked in. `examples/README.md` maps each feature to where it is |
 | `mkdocs.yml`, `docs/`, `docs-site/` | The documentation site (GitHub Pages, `.github/workflows/docs.yml`): the user guide in `docs/getting-started/` and `docs/user-guide/`, the reference documents at the top of `docs/`. `docs-site/hooks.py` points links to files outside `docs/` at GitHub. Build with `pip install -r docs-site/requirements.txt && mkdocs build --strict` |
-| `tests/e2e/` | End-to-end tests against the running Mission system and a GDS (`test_system.py`, `test_cdh.py`, `test_payload.py`, `test_stepped.py`, `test_lockstep.py`, `test_mcp.py`) |
+| `tests/e2e-radio/` | End-to-end tests of the ground relay against `wsts/CdhRadio` (one deployment, `--wsts-deployment`) |
+| `tests/e2e/` | End-to-end tests against the running Mission system and a GDS (`test_system.py`, `test_cdh.py`, `test_payload.py`, `test_spacewire.py`, `test_stepped.py`, `test_lockstep.py`, `test_snapshots.py`, `test_dynamics.py`, `test_mcp.py`) |
 | `lib/` | Pinned submodules: `fprime` (v4.4.2), `fprime-vxworks` |
 | `.claude/skills/` | Agent skills: `wsts-configure` (configure, build and run a simulation of a flight project checked out beside this one, one deployment or a system), `wsts-device-model` (a device model from a datasheet and the real device), `wsts-sync` (bring a simulation project back in step with its flight project and toolkit pin; CI for it), `wsts-fidelity` (a review of what a simulation can be trusted for, `FIDELITY.md`). Each has scripts, references and evals; `wsts-configure/evals/_fixture/` places the example's flight and simulation projects beside the checkout for evals |
 
@@ -55,7 +56,7 @@ version, unset `JAVA_HOME` so the bundled JRE is used.
 ## Rules of thumb
 
 - Never edit files under `examples/mission-sim/wsts/`. CI runs `fprime-wsts generate --check`
-  on it.
+  on it (`wsts-system.yaml` and `cdh-radio.yaml`).
 - After changing anything under `Wsts/`, rebuild both elements of the example before running
   e2e tests. Build them from the same checkout state: the GDS refuses to merge dictionaries
   whose project versions differ (`-dirty` on one of them). `fprime-wsts build` warns and
@@ -143,8 +144,50 @@ version, unset `JAVA_HOME` so the bundled JRE is used.
   to the elements due at it, in parallel, with `expect.<link>`: what the other end had sent.
   Link messages carry the sender's `Control::elapsedNs()` (tick times period, not the
   epoch); in lockstep `LinkByteStream` holds them and `Control::onTick` delivers those sent
-  before the tick's time (`Inbound::deliverDue`). Anything new that carries bytes between
-  elements must do the same, or two runs differ. `tests/e2e/test_lockstep.py` holds it.
+  before the tick's time (`Inbound::deliverDue`), each followed by `Control::settleDelivery()`
+  (flight software finishes it before the next: a burst at once overflows a small queue).
+  Anything new that carries bytes between elements must do the same, or two runs differ. `tests/e2e/test_lockstep.py` holds it.
+- Exact replay (`docs/snapshots.md`, phase 1): an action is recorded at the tick it takes
+  effect in (from outside: `m_tick + 1`; from a scenario inside a tick: `m_tick`), and in
+  stepped time a scenario applies its actions between ticks (`Control::scenarioBetween`,
+  under an `ActionGate` from the tick thread), as a client's were. In stepped time what only
+  says how a run is driven (pause, resume, step, pace, scenarios, recordings) stays out of
+  flight software (`drivenNotSimulated` and the real-time-only channels of `SimControl`):
+  a replay is driven differently. Anything new that tells flight software how a run is
+  driven must do the same, or a replay differs from what it replays.
+- Snapshots (`snapshots.py`, `docs/user-guide/snapshots.md`): a snapshot is a run's journal
+  (its recording from tick 0, the files it started with, `journal.json`) up to the pause it
+  was taken at, not a process image. A restore starts the same build (SHA-256 of the
+  executable) held, loads the journal as a scenario through the bridge once Python models
+  are up, replays to that pause, and compares every bus record (`compare`). In a system the
+  conductor grants each element the ticks it lacks (`Conductor.advance_to`). Anything new
+  that gives flight software an input must come through the bridge or a scenario, so that
+  it is recorded, or a restore differs; ground commands do not, and are not journaled.
+- Plants (`dynamics.py`, `docs/dynamics.md`): a dynamics simulator named under `dynamics` is
+  stepped by the lockstep `Conductor` before each instant (`_couple`): inputs given by queries
+  (`gpio_get`, `model_get`, `reg_get`, not recorded), the plant stepped to the instant's time,
+  the outputs that changed written, each action marked `"via": <plant>`. Writes and reads ride in
+  the element's grant (`advance` with `actions` and `queries`: R1, `docs/dynamics.md`), and go as
+  requests of their own only where a grant cannot carry them (then an element written to is
+  read again: an edge runs a handler that may send on a link). In lockstep, what a link sends
+  while an action holds the gate is stamped with the next tick's time (`Control::sendTimeNs`), or
+  a receiver granted at the same instant takes it or not as the host's timing falls: anything new
+  that sends between elements must stamp with it too. Anything new that gives a plant's values to flight software must be a
+  bridge action, or a run is not journaled. A plant must be deterministic; the example's Python
+  plant and its FMU (`plants/thermal_fmu`, `-ffp-contract=off`) compute the same bits, and
+  `tests/e2e/test_dynamics.py` holds that their runs record the same bytes. A plant runs only
+  in stepped time: a single deployment with plants is conducted as a system of one
+  (`runner.conduct_deployment`). A snapshot keeps each plant's trace; a restore re-drives the
+  plants along it during `advance_to` (`Conductor.shadow_plants`, `end_shadow`: each exchange
+  compared to the bit, nothing written, `PlantMismatch` at the first that differs) and the same
+  conductor couples on: a restore that hands a run to a new conductor loses the plants' state.
+  In lockstep `Control::awaitTick` looks for due scenario actions again after a grant, before
+  taking the tick: a journal started while the tick thread waits must not be a tick late. The
+  `socket` and `fortytwo` plants run processes of their own (started in `start`, logs in the run's
+  log directory); CI has no 42, so `python/tests/fortytwo/fake42` speaks its protocol, and
+  `WSTS_42=<42's directory>` runs `test_fortytwo.py` against 42 itself. The
+  example's plant sits at 21.5 C until the heater is on: e2e tests that use the
+  sensor, the FPGA temperature or the switch in lockstep see it.
 - VxWorks API shim (`Wsts/VxWorks`, `shims: [vxworks]`): `OK`, `ERROR`, `NO_WAIT` are
   enumerators, not macros, as `fprime-vxworks` makes them (F´ headers use the names). Its
   headers are found only when the manifest names the shim: the header index of `generate`
@@ -178,7 +221,31 @@ version, unset `JAVA_HOME` so the bundled JRE is used.
   system's telemetry crosses its links): rates use simulated time, and what depends on the host's
   clock (`Speed`) is written in real time only.
 - A bridge client's devices leave the bus with it (`detachI2c`/`detachSpi` of its own), never
-  the endpoint's others.
+  the endpoint's others; a register block or a packet node it stood in for answers again
+  (`replaceRegister`, `replacePacket`).
+- Packets (SpaceWire, `docs/user-guide/spacewire.md`): `Bus::packetSend` routes as routers do
+  (path addresses 0-31 consumed, the logical address 32-255 picks the `PacketDevice`, which
+  receives from that byte on; `PACKET_ANY_ADDRESS` takes the rest). A node answers during the
+  send through its `PacketSink`, as byte stream models do. `simulators.endpoint_kind` calls a
+  surrogate with `bufferIn` and `bufferOut` a packet endpoint. `Wsts::rmapCrc` and
+  `Components/SunSensor`'s CRC must agree with ECSS-E-ST-50-52C (table `00 91 E3 72`).
+- Ground relay (`ground_relay`, `Wsts/Core/GroundRelay`): the device on the endpoint of a ground
+  link's surrogate, connecting to the GDS (`WSTS_GROUND_ADDRESS`, set by `run --gds`). Uplink is
+  an `inject_bytes` action with `via: ground` under an `ActionGate` (recorded `src: ground`,
+  journaled); downlink is held up to `backlog` while no GDS is connected, so the GDS reads the
+  stream from its first byte. Flight software never sees whether a GDS is there. A restore sets
+  `WSTS_GROUND_HOLD_TICK`: no uplink up to the snapshot's tick. It is stopped in the anchor's
+  `stopTasks` phase after `Control::beginStop()`: from there an `ActionGate` neither waits nor
+  holds, since an action applied while tasks wind down would wait for work none finishes (FPP
+  orders that phase's code by instance name, so some tasks are already told to exit). With
+  `ground_relay.model` a model is the flight side of the relay's endpoint (`Wsts::GroundPort`,
+  given `ground_endpoint`); `examples/mission-sim/Models/Transceiver` is the example.
+  The relay's link (`uplink_bps`, `downlink_bps`, `downlink_buffer`, `passes`; parameters of the
+  model `ground_relay`, so `model_set` changes them as an action) is paced by a thread of its own
+  in `Control::elapsedNs()` (what flight software sends is dropped or not by simulated time). Bit and burst
+  errors are faults (`bit_errors`, `burst_errors`: `Bus::applyErrors`, seeded by endpoint and
+  fault id, counted in bits or bytes across sends). The GDS decodes downlink slower than an
+  unpaced stepped run makes it: `tests/e2e-radio` holds the run to real time (`set_rate(1)`).
 - `I2C_ANY_ADDRESS` (`address: any`): the device for the addresses of an endpoint that have none.
 - `Bus` counts traffic per endpoint and per I2C address or register offset in `emit()`
   (`traffic()`, the bridge's `bus_stats`, `status --bus`, `final_status.bus_traffic`). A record
@@ -190,7 +257,8 @@ version, unset `JAVA_HOME` so the bundled JRE is used.
   `diff_reports`; anything not compared there shows as "other changed"). Substitutions
   carry `endpoint_kind`, so that a reader knows what an endpoint without a model gives.
 - Generating keeps `build-*`, `wsts-logs/`, the host check's files and a `files.sandbox`
-  inside the generated directory (`generate.kept_in_output`); `--check` skips them too.
+  inside the generated directory (`generate.sandbox_top`; a sandbox may not be named as
+  something `generate` writes); `--check` skips them too.
 - A new action goes in `Control::dispatch`, then `SimControl.fpp`/`.cpp`, `bridge.py`,
   `docs/reference.md`, and a test at each level.
 - The MCP server's tools answer with JSON, and a failure an agent can act on is

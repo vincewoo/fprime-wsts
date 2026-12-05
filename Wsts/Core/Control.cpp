@@ -37,6 +37,9 @@ std::string resolvePath(const std::string& path) {
     return std::string(base) + "/" + path;
 }
 
+//! The tick thread is applying scenario steps inside a tick (Control::scenarioRun)
+thread_local bool t_insideTick = false;
+
 }  // namespace
 
 JsonObj SimEvent::toJson() const {
@@ -70,6 +73,41 @@ JsonObj SimStatus::toJson() const {
     return obj;
 }
 
+constexpr std::size_t TickTimes::SLOWEST;
+
+void TickTimes::add(std::uint64_t tick, std::uint64_t ns, std::uint64_t periodNs) {
+    ticks++;
+    totalNs += ns;
+    maxNs = std::max(maxNs, ns);
+    if (periodNs > 0 && ns > periodNs) {
+        overPeriod++;
+    }
+    if (slowest.size() == SLOWEST && ns <= slowest.back().ns) {
+        return;
+    }
+    Slow slow;
+    slow.tick = tick;
+    slow.ns = ns;
+    // After the ones at least as slow: of two equal ticks the earlier stays ahead
+    const auto at = std::find_if(slowest.begin(), slowest.end(), [ns](const Slow& s) { return s.ns < ns; });
+    slowest.insert(at, slow);
+    if (slowest.size() > SLOWEST) {
+        slowest.pop_back();
+    }
+}
+
+void TickTimes::addTo(JsonObj& obj) const {
+    obj.setNum("ticks", static_cast<std::int64_t>(ticks));
+    obj.setReal("mean_us", ticks > 0 ? static_cast<double>(totalNs) / static_cast<double>(ticks) / 1e3 : 0.0);
+    obj.setReal("max_us", static_cast<double>(maxNs) / 1e3);
+    obj.setNum("over_period", static_cast<std::int64_t>(overPeriod));
+    for (std::size_t i = 0; i < slowest.size(); i++) {
+        const std::string prefix = "slowest." + std::to_string(i) + ".";
+        obj.setNum(prefix + "tick", static_cast<std::int64_t>(slowest[i].tick));
+        obj.setReal(prefix + "us", static_cast<double>(slowest[i].ns) / 1e3);
+    }
+}
+
 Control& Control::get() {
     // Never destroyed, as the Bus: tick sources and clocks of the deployment's components report to it until the
     // process is gone
@@ -91,6 +129,9 @@ void Control::reset() {
         m_scenarioNext.store(0);
         m_scenarioSize.store(0);
     }
+    m_dueRecords.clear();
+    m_scenarioFinishing = false;
+    m_stopping.store(false);
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_models.clear();
@@ -106,6 +147,11 @@ void Control::reset() {
     m_stepUntil.store(0);
     m_busyTicks.store(0);
     m_lateTicks.store(0);
+    m_tickTimed = false;
+    {
+        std::lock_guard<std::mutex> lock(m_tickTimesMutex);
+        m_tickTimes = TickTimes();
+    }
     m_lastTickTaken.store(false);
     m_startedUp = false;
     m_settled = false;
@@ -145,6 +191,11 @@ void Control::reset() {
 // ----------------------------------------------------------------------
 
 void Control::onTick() {
+    // Stepped time: the tick is timed from here until finishTick() finds its work finished
+    m_tickTimed = m_stepped.load();
+    if (m_tickTimed) {
+        m_tickStarted = Clock::now();
+    }
     // Whatever the last tick caused should be finished by now. In real time nothing waits
     // for that: counted here, it says how far a deployment is from being steppable.
     if (Activity::get().pendingElsewhere() > 0) {
@@ -234,6 +285,11 @@ std::uint64_t Control::elapsedNs() const {
     return m_tick.load() * this->tickPeriodNs();
 }
 
+std::uint64_t Control::sendTimeNs() const {
+    const std::uint64_t now = this->elapsedNs();
+    return (m_lockstep.load() && m_actionHeld.load()) ? now + this->tickPeriodNs() : now;
+}
+
 void Control::setLockstep(bool lockstep) {
     if (lockstep) {
         this->setStepped(true);
@@ -321,6 +377,11 @@ std::string Control::stuck() {
     return m_stuck;
 }
 
+TickTimes Control::tickTimes() {
+    std::lock_guard<std::mutex> lock(m_tickTimesMutex);
+    return m_tickTimes;
+}
+
 bool Control::awaitTick(std::uint64_t periodUs, Clock::time_point& next, const std::atomic<bool>& quit) {
     if (!m_stepped.load()) {
         // Real time: simulated time advances `rate` times faster than the wall clock
@@ -361,6 +422,15 @@ bool Control::awaitTick(std::uint64_t periodUs, Clock::time_point& next, const s
         }
         m_settled = true;
     }
+    if (this->scenarioDue()) {
+        // A scenario's actions due before the next tick go in between two ticks, as they did
+        // when they came from outside and were recorded: a step after a pause takes the same
+        // ticks, and injected bytes are handled before the tick, not during it. In lockstep
+        // too, before the conductor's grant is waited for: an element's journal replays there
+        // (docs/snapshots.md)
+        ActionGate gate;
+        this->scenarioBetween();
+    }
     if (m_lockstep.load()) {
         // Lockstep: the conductor decides when, not the pause. A granted tick waits for
         // actions from outside like any other.
@@ -369,6 +439,19 @@ bool Control::awaitTick(std::uint64_t periodUs, Clock::time_point& next, const s
             return quit.load() || !m_lockstep.load() || (m_granted > 0 && !m_actionOpen && m_actionsWaiting == 0);
         });
         if (!granted || quit.load() || !m_lockstep.load() || !m_stepped.load()) {
+            next = Clock::now();
+            return false;
+        }
+        // A scenario started while this waited (a restore's journal, started from outside as
+        // the run settled) has actions due before this tick: they go first. The grant stays,
+        // and the next call applies them and then takes it.
+        lock.unlock();
+        if (this->scenarioDue()) {
+            next = Clock::now();
+            return false;
+        }
+        lock.lock();
+        if (quit.load() || !m_lockstep.load() || !(m_granted > 0 && !m_actionOpen && m_actionsWaiting == 0)) {
             next = Clock::now();
             return false;
         }
@@ -453,6 +536,13 @@ void Control::finishTick() {
         stuck += (stuck.empty() ? "" : "; ") + m_late;
     }
     m_late.clear();
+    if (m_tickTimed && stuck.empty() && m_stepped.load()) {
+        // A tick that did not finish is reported as stuck, not timed
+        const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - m_tickStarted).count();
+        std::lock_guard<std::mutex> lock(m_tickTimesMutex);
+        m_tickTimes.add(m_tick.load(), static_cast<std::uint64_t>(std::max<std::int64_t>(0, ns)), this->tickPeriodNs());
+    }
+    m_tickTimed = false;
     if (!stuck.empty()) {
         {
             // Before the pause shows: whoever sees it paused finds the reason
@@ -482,9 +572,36 @@ void Control::finishTick() {
     m_gate.notify_all();
 }
 
+void Control::settleDelivery() {
+    Activity& activity = Activity::get();
+    if (!activity.exclusive()) {
+        return;
+    }
+    const auto limit = Clock::now() + std::chrono::milliseconds(m_stepLimitMs.load());
+    const bool hadTurn = activity.hasTurn();
+    const std::uint64_t rank = hadTurn ? activity.rank() : 0;
+    if (hadTurn) {
+        activity.abandon();  // however often this thread took it: it takes it back once
+    }
+    while (activity.pendingElsewhere() > 0 && Clock::now() < limit && !m_stopping.load()) {
+        (void)activity.waitQuiescent(std::chrono::milliseconds(1));
+    }
+    if (hadTurn) {
+        (void)activity.enter(rank);
+    }
+}
+
+void Control::beginStop() {
+    {
+        std::lock_guard<std::mutex> lock(m_gateMutex);
+        m_stopping.store(true);
+    }
+    m_gate.notify_all();
+}
+
 Control::ActionGate::ActionGate() : m_held(false) {
     Control& control = Control::get();
-    if (!control.m_stepped.load()) {
+    if (!control.m_stepped.load() || control.m_stopping.load()) {
         return;
     }
     std::unique_lock<std::mutex> lock(control.m_gateMutex);
@@ -492,10 +609,13 @@ Control::ActionGate::ActionGate() : m_held(false) {
     // Bounded: a tick that cannot finish is reported by its own limit; an action is not
     // held up for ever behind it
     (void)control.m_gate.wait_for(lock, std::chrono::milliseconds(control.m_stepLimitMs.load() + 1000),
-                                  [&control]() { return !control.m_tickOpen && !control.m_actionOpen; });
+                                  [&control]() {
+                                      return (!control.m_tickOpen && !control.m_actionOpen) || control.m_stopping.load();
+                                  });
     control.m_actionsWaiting--;
-    if (!control.m_tickOpen && !control.m_actionOpen) {
+    if (!control.m_tickOpen && !control.m_actionOpen && !control.m_stopping.load()) {
         control.m_actionOpen = true;
+        control.m_actionHeld.store(true);
         m_held = true;
     }
     lock.unlock();
@@ -525,11 +645,12 @@ Control::ActionGate::~ActionGate() {
     // are told now, so that it is said before the next tick and not at some moment after
     control.notifyListeners(true);
     const auto limit = Clock::now() + std::chrono::milliseconds(control.m_stepLimitMs.load());
-    while (Activity::get().pendingElsewhere() > 0 && Clock::now() < limit) {
+    while (Activity::get().pendingElsewhere() > 0 && Clock::now() < limit && !control.m_stopping.load()) {
         (void)Activity::get().waitQuiescent(std::chrono::milliseconds(1));
     }
     {
         std::lock_guard<std::mutex> lock(control.m_gateMutex);
+        control.m_actionHeld.store(false);
         control.m_actionOpen = false;
     }
     control.m_gate.notify_all();
@@ -716,6 +837,24 @@ void Control::addModel(const std::string& name, Model* model) {
     m_models[name] = model;
 }
 
+bool Control::modelGet(const std::string& name, const std::string& key, std::string& value, std::string& error) {
+    Model* model = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const auto it = m_models.find(name);
+        model = (it == m_models.end()) ? nullptr : it->second;
+    }
+    if (model == nullptr) {
+        error = "unknown model '" + name + "'";
+        return false;
+    }
+    if (!model->get(key, value)) {
+        error = "model '" + name + "' has no value '" + key + "' to read";
+        return false;
+    }
+    return true;
+}
+
 void Control::addTickListener(TickListener listener) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_listeners.push_back(std::move(listener));
@@ -792,7 +931,10 @@ void Control::onRecord(const Record& record) {
             first = m_unanswered.emplace(record.endpoint, at).second;
         }
         if (first) {
-            const char* kind = (record.type == "i2c") ? "i2c" : (record.type == "spi") ? "spi" : "register";
+            const char* kind = (record.type == "i2c")      ? "i2c"
+                               : (record.type == "spi")    ? "spi"
+                               : (record.type == "pkt_tx") ? "packet"
+                                                           : "register";
             this->post(SimEvent::UNANSWERED, record.endpoint, kind, static_cast<std::uint32_t>(at),
                        static_cast<std::uint32_t>(at >> 32));
         }
@@ -847,7 +989,10 @@ bool Control::exec(const JsonObj& action, std::string& error) {
     // scenario management actions are not part of the scenario itself.
     if (op.rfind("record_", 0) != 0 && op.rfind("scenario_", 0) != 0) {
         JsonObj line = action;
-        line.setNum("tick", static_cast<std::int64_t>(m_tick.load()));
+        // At the tick it takes effect in: a scenario step applied inside a tick, at that
+        // tick; an action from outside, between two ticks, at the next one, where a scenario
+        // applies it again (before that tick is taken, in stepped time)
+        line.setNum("tick", static_cast<std::int64_t>(m_tick.load() + (t_insideTick ? 0 : 1)));
         RecordTap tap;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
@@ -938,6 +1083,9 @@ bool Control::dispatch(const JsonObj& action, std::string& error) {
     }
     if (op == "inject_bytes") {
         return this->injectBytes(action, error);
+    }
+    if (op == "inject_packet") {
+        return this->injectPacket(action, error);
     }
     if (op == "gpio_force") {
         const std::string endpoint = action.str("endpoint");
@@ -1061,6 +1209,12 @@ bool Control::faultSet(const JsonObj& action, std::string& error) {
         return false;
     }
     fault.arg = static_cast<std::uint32_t>(action.num("arg", 0));
+    if ((fault.kind == FaultKind::BIT_ERRORS || fault.kind == FaultKind::BURST_ERRORS) && fault.arg == 0) {
+        error = std::string(faultKindName(fault.kind)) + ": arg is the mean distance between errors (" +
+                (fault.kind == FaultKind::BIT_ERRORS ? "bits: 1000000 is a bit error rate of 1e-6" : "bytes") +
+                "), and must be at least 1";
+        return false;
+    }
     fault.count = static_cast<std::uint32_t>(action.num("count", 0));
     const std::int64_t ticks = action.num("ticks", 0);
     fault.expireTick = (ticks > 0) ? (m_tick.load() + static_cast<std::uint64_t>(ticks)) : 0;
@@ -1087,8 +1241,34 @@ bool Control::injectBytes(const JsonObj& action, std::string& error) {
         error = "nothing to inject";
         return false;
     }
-    Bus::get().byteStreamInject(endpoint, data, "inject");
-    this->post(SimEvent::INJECTED, endpoint, "bytes", static_cast<std::uint32_t>(data.size()));
+    // `via: ground`: what the ground system uplinked, through a ground relay (GroundRelay.hpp).
+    // It is part of the simulated ground link, not a tester's injection: its records say where
+    // it came from, and no INJECTED event is posted for every command the ground sends.
+    const bool ground = action.str("via") == "ground";
+    Bus::get().byteStreamInject(endpoint, data, ground ? "ground" : "inject");
+    if (!ground) {
+        this->post(SimEvent::INJECTED, endpoint, "bytes", static_cast<std::uint32_t>(data.size()));
+    }
+    return true;
+}
+
+bool Control::injectPacket(const JsonObj& action, std::string& error) {
+    const std::string endpoint = action.str("endpoint");
+    if (!Bus::get().known(endpoint)) {
+        error = "unknown endpoint '" + endpoint + "'";
+        return false;
+    }
+    Bytes packet;
+    if (!fromHex(action.str("data"), packet)) {
+        error = "'data' is not valid hex";
+        return false;
+    }
+    if (packet.empty()) {
+        error = "nothing to inject: a packet has at least one byte";
+        return false;
+    }
+    Bus::get().packetInject(endpoint, packet, "inject");
+    this->post(SimEvent::INJECTED, endpoint, "packet", static_cast<std::uint32_t>(packet.size()));
     return true;
 }
 
@@ -1174,9 +1354,10 @@ bool Control::scenarioLoad(const std::string& path, ReplayMode mode, std::string
             this->post(SimEvent::SCENARIO_ERROR, "", error);
             return false;
         }
-        // Recorded transactions only matter when replaying device responses. Injections are
-        // already present as actions, so their transaction records are skipped.
-        if (isRec && (mode != ReplayMode::RESPONSES || action.str("src") == "inject")) {
+        // Recorded transactions only matter when replaying device responses. Injections, and
+        // what a ground relay uplinked, are already present as actions, so their transaction
+        // records are skipped.
+        if (isRec && (mode != ReplayMode::RESPONSES || action.str("src") == "inject" || action.str("src") == "ground")) {
             continue;
         }
         steps.push_back(Step{static_cast<std::uint64_t>(std::max<std::int64_t>(0, action.num("tick", 0))), action});
@@ -1252,9 +1433,88 @@ void Control::scenarioStop(bool completed) {
                m_scenarioNext.load());
 }
 
-void Control::scenarioRun() {
+bool Control::scenarioDue() {
+    if (m_scenarioState.load() != ScenarioState::RUNNING) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_scenarioMutex);
+    const std::uint32_t next = m_scenarioNext.load();
+    return next < m_steps.size() && m_steps[next].tick <= m_tick.load() + 1 - m_scenarioStartTick;
+}
+
+void Control::scenarioBetween() {
     if (m_scenarioState.load() != ScenarioState::RUNNING) {
         return;
+    }
+    // Due before the next tick: those whose tick is the next one's (or earlier)
+    std::vector<JsonObj> due;
+    bool finished = false;
+    {
+        std::lock_guard<std::mutex> lock(m_scenarioMutex);
+        const std::uint64_t coming = m_tick.load() + 1 - m_scenarioStartTick;
+        std::uint32_t next = m_scenarioNext.load();
+        while (next < m_steps.size() && m_steps[next].tick <= coming) {
+            due.push_back(m_steps[next].action);
+            next++;
+        }
+        m_scenarioNext.store(next);
+        finished = (next >= m_steps.size());
+    }
+    for (const JsonObj& step : due) {
+        if (!step.has("op")) {
+            m_dueRecords.push_back(step);  // a device's answer: at the start of the tick, as recorded
+            continue;
+        }
+        std::string error;
+        if (!this->exec(step, error)) {
+            this->post(SimEvent::SCENARIO_ERROR, step.str("endpoint"), step.str("op") + ": " + error);
+        }
+    }
+    if (finished) {
+        if (m_dueRecords.empty()) {
+            this->scenarioStop(true);
+        } else {
+            m_scenarioFinishing = true;
+        }
+    }
+}
+
+void Control::scenarioRun() {
+    if (m_scenarioState.load() != ScenarioState::RUNNING) {
+        m_dueRecords.clear();
+        m_scenarioFinishing = false;
+        return;
+    }
+    Bus& bus = Bus::get();
+    const auto replayRecord = [&bus](const JsonObj& step) {
+        const std::string rec = step.str("rec");
+        if (rec == "bs_rx") {
+            Bytes data;
+            (void)fromHex(step.str("data"), data);
+            bus.byteStreamInject(step.str("endpoint"), data, "replay");
+        } else if (rec == "gpio_in") {
+            bus.gpioSetInput(step.str("endpoint"), step.flag("level"), "replay");
+        } else if (rec == "reg_irq") {
+            bus.registerInterrupt(step.str("endpoint"), static_cast<std::uint32_t>(step.unum("number")), "replay");
+        } else if (rec == "pkt_rx") {
+            Bytes data;
+            (void)fromHex(step.str("data"), data);
+            bus.packetInject(step.str("endpoint"), data, "replay");
+        }
+    };
+    // What was collected between ticks for this one
+    std::vector<JsonObj> records;
+    records.swap(m_dueRecords);
+    for (const JsonObj& step : records) {
+        replayRecord(step);
+    }
+    if (m_scenarioFinishing) {
+        m_scenarioFinishing = false;
+        this->scenarioStop(true);
+        return;
+    }
+    if (m_stepped.load()) {
+        return;  // the rest is applied between ticks (scenarioBetween), in lockstep too
     }
     // Collect the steps that are due, then run them without holding the scenario lock so a
     // step is free to stop or reload the scenario.
@@ -1271,7 +1531,7 @@ void Control::scenarioRun() {
         m_scenarioNext.store(next);
         finished = (next >= m_steps.size());
     }
-    Bus& bus = Bus::get();
+    t_insideTick = true;
     for (const JsonObj& step : due) {
         if (step.has("op")) {
             std::string error;
@@ -1280,17 +1540,9 @@ void Control::scenarioRun() {
             }
             continue;
         }
-        const std::string rec = step.str("rec");
-        if (rec == "bs_rx") {
-            Bytes data;
-            (void)fromHex(step.str("data"), data);
-            bus.byteStreamInject(step.str("endpoint"), data, "replay");
-        } else if (rec == "gpio_in") {
-            bus.gpioSetInput(step.str("endpoint"), step.flag("level"), "replay");
-        } else if (rec == "reg_irq") {
-            bus.registerInterrupt(step.str("endpoint"), static_cast<std::uint32_t>(step.unum("number")), "replay");
-        }
+        replayRecord(step);
     }
+    t_insideTick = false;
     if (finished) {
         this->scenarioStop(true);
     }
