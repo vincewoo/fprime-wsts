@@ -4,7 +4,8 @@
 F´ deployment that runs under fprime-wsts. The target is a rotorcraft project modelled on
 JPL's HeliCAT-DARTS and Ingenuity. It builds on the plants of
 [Dynamics Simulators](dynamics.md) (phases 0 to 4, built). The choices under
-[What to decide](#what-to-decide) are open, and the answers decide the build order.
+[What to decide](#what-to-decide) are open, and the answers decide the build order. The
+spike of R1 is done: [Phase 0: what the R1 spike showed](#phase-0-what-the-r1-spike-showed).
 
 ## The problem
 
@@ -63,7 +64,7 @@ run is journaled, replays exactly and records the same bytes twice. The plant ki
 | Limit today | Why it matters for DARTS |
 |---|---|
 | One exchange per lockstep instant, at most the flight tick rate | A 500 Hz control cycle needs a 500 Hz tick and an exchange every 2 ms |
-| About 1 ms of bridge requests per exchange (reads, then a `batch`), plus a grant per element per instant | At 500 instants a second this is near real time at best (to be measured: phase 0) |
+| About 0.8 ms of bridge requests per exchange (reads, a `batch`, a status read), plus a grant per element per instant | At 500 instants a second this is about real time ([measured](#phase-0-what-the-r1-spike-showed)) |
 | One scalar per output per exchange | A 3200 Hz gyro gives 6 to 7 samples per 2 ms exchange |
 | Actions are JSON lines; bytes travel as hex or text | A 640x480 8-bit frame is 307,200 bytes, 30 times a second: 9.2 MB/s raw, twice that as hex |
 | Every action is a journal line | Samples and frames written inline would make journals very large |
@@ -104,8 +105,9 @@ before it, the plant's reads and writes: three round trips or more.
 | R3. Multi-tick grants | Grant several ticks at once when no plant or link is due | Fewer grants for slow elements | Nothing for the 500 Hz element itself |
 | R4. In-process plant | Option C above | Fastest | One element, and the journal problem |
 
-**Recommendation: R1, measured in phase 0 before it is built.** R3 helps a system whose
-navigation computer ticks slower than the flight computer.
+**Recommendation: R1, with link messages sent during an action stamped at the next tick's
+time** ([phase 0](#phase-0-what-the-r1-spike-showed) measured it and found why the stamp is
+needed). R3 helps a system whose navigation computer ticks slower than the flight computer.
 
 ### Batched samples
 
@@ -182,13 +184,94 @@ dynamics:
 fprime-wsts run wsts/Heli --stepped --duration 120     # DARTS stepped with the system
 ```
 
+## Phase 0: what the R1 spike showed
+
+A stand-in for a Dshell plant was coupled to the example system in lockstep, outside the
+toolkit. Each exchange of the stand-in is one I/O step made of four RK4 integration steps. Its
+inputs and outputs have DVar-like names (`.Heli/Signals/rotorCmd`, `.Heli/Sensors/IMU/rate`).
+It read Payload's heater pin and a register of the FPGA block. It wrote the FPGA's temperature
+register and the serial sensor's text at almost every exchange, as an IMU with noise would.
+Three modes were measured, with the same conductor around them:
+
+- **none**: no plant, only the grants;
+- **current**: today's coupling: reads, the plant's step, a `batch`, a status read of the
+  element written to, and then the grant;
+- **R1**: the plant's actions and its queries carried in `advance`. The actions are applied
+  before the grant, as `batch` applies them, and the queries are answered after the tick. That
+  is one round trip per element per instant. A temporary change to `Bridge.cpp` did this, and
+  it was taken out again.
+
+The machine was a 4-core 2.3 GHz Xeon cloud VM. Each mode ran twice for 30 simulated seconds,
+600 instants at Payload's 20 Hz. Every other instant is Payload's alone. At the others Cdh's
+10 Hz tick is due too.
+
+| Per instant at which Payload alone is due | none | current | R1 |
+|---|---|---|---|
+| Wall time | 1.15 to 1.29 ms | 2.06 ms | 1.45 to 1.50 ms |
+| Of which the plant's coupling | | 0.79 ms: reads 0.19, `batch` about 0.3, status read 0.17 | About 0.3 ms: a longer `advance`, and 0.06 ms to step the plant |
+| Payload's tick: flight software's own work (`tick_times`) | 0.75 to 0.82 ms | the same | the same |
+| Projected for one element at 500 Hz with that much work per tick | 0.6 s per simulated second | 1.03 s | 0.74 s |
+
+- **R1 removes about two thirds of the coupling's cost**, from 0.8 ms to about 0.3 ms per
+  exchange, and about 30% of an instant. The whole system's 30 s took 3.3 s today, 2.8 to
+  2.9 s with R1, and 2.7 to 2.9 s with no plant.
+- **The floor is flight software's own work.** For a light element, an instant is its tick's
+  work plus about 0.4 ms for the grant. R1 leaves both. The instants at which Cdh is due take
+  8 ms, mostly Cdh's tick itself: 7.4 to 8.0 ms, the 12.5 cycles of its 125 Hz simulation clock
+  in each 10 Hz tick. A 500 Hz element runs near real time unless its work per tick is small.
+  Campaigns therefore need parallel runs (phase 6), as the draft expected. Faster single runs
+  alone will not do it.
+- **Single round trips to Payload between instants**: `status` 0.11 to 0.14 ms, `gpio_get` and
+  `reg_get` 0.09 to 0.10 ms, a `batch` of one action 0.25 to 0.31 ms.
+- **Same results.** Two runs of each mode recorded the same bytes on both elements. Today's
+  coupling and R1 recorded the same bytes, and gave the same plant trace, exchange for
+  exchange, in this case.
+- **Payload's tick stayed at 20 Hz.** Its period is set in flight code (`Main.cpp`, 50 ms),
+  and the toolkit does not change flight code. In stepped time the wall cost of a tick does
+  not depend on its period, so the cost per instant carries over to 500 Hz. A real 500 Hz
+  flight software brings its own work per tick.
+
+**R1 alone lets the host's timing decide what a link delivers.** In a second case, the plant
+also drove the over-temperature switch: 23 edges in 10 s. Each edge runs HeaterControl's
+handler, which sends at once on the hub to Cdh. Today the conductor reads Payload's status after
+the `batch`, so Cdh's grant at the same instant expects these messages and delivers them. R1
+has no such read, and grants Payload and Cdh at once. A link waits only for the messages it
+was told to expect, then delivers every message that has arrived and is due (`deliverDue`). So
+whether Cdh takes these messages at that tick or at its next depends on which process gets
+there first. With R1, Cdh's recording differed from today's, though four runs agreed with each
+other. With Cdh's grant sent 5 ms late, as on a loaded host, it matched today's again.
+
+**The fix that was tried: stamp what a link sends while an action holds the gate with the time
+of the next tick**, the tick the action is recorded in. A receiver due at the same instant
+then never takes such a message (`timeNs < beforeNs` fails), and its next tick always does.
+The conductor's next expectations already count it. With this stamp (`Control::elapsedNs()`
+plus a tick period while `m_actionOpen` holds), today's coupling and R1 gave the same bytes on
+both elements, with and without the 5 ms delay. What changes against today: of Cdh's 1,813 hub
+messages in 10 s, 25 arrived one Cdh tick later. All were in the same order, with the same
+content.
+
+What it means for the build (phase 2):
+
+- **R1 needs the stamp, or a second round trip.** Without the stamp, an element whose plant
+  writes must have its link counts read before any element at the far end of a link is
+  granted. That costs a round trip of about 0.3 ms per instant whenever the far end is due at
+  the same instant. A flight computer and a navigation computer at one rate would pay it at
+  every instant. The stamp costs nothing at run time, but it moves such messages one tick later
+  for every plant, as above.
+- **The stamp also covers the ground relay's uplink and a scenario's actions in lockstep.**
+  They run flight handlers between ticks too. Whether they are open to the same race today is
+  not tested. It should be checked with the build, as a test like the 5 ms delay above.
+- **A plant reads with the grant of its own element.** A plant whose element is not due at an
+  instant needs separate reads at that instant, as today. So does the first exchange, before
+  any grant has answered.
+
 ## Phases
 
 | Phase | Delivers | Tests |
 |---|---|---|
-| 0. Draft and spike | This draft. A spike: a stand-in Dshell-style plant (an I/O step of whole integration steps, DVar-like names) coupled to the example at a 500 Hz tick, measuring wall time per simulated second, with and without R1 sketched outside the toolkit | The spike's numbers here |
+| 0. Draft and spike | This draft. A spike: a stand-in Dshell-style plant (an I/O step of whole integration steps, DVar-like names) coupled to the example, measuring wall time per instant, with and without R1 sketched outside the toolkit. *Done: [above](#phase-0-what-the-r1-spike-showed)* | The spike's numbers here |
 | 1. DARTS plant | A `darts` kind on route B (and A where it imports), DVar names, a run script template | Python tests against a stand-in (`python/tests/darts/`); a test against real DARTS when `WSTS_DARTS` names it, as `WSTS_42` does |
-| 2. Rate | R1: the exchange carried in the grant; R3 if a system needs it | C++ unit tests for `advance`; Python conductor tests; an e2e speed check |
+| 2. Rate | R1: the exchange carried in the grant, with link messages sent during an action stamped at the next tick; R3 if a system needs it | C++ unit tests for `advance` and the stamp; Python conductor tests; e2e: a plant whose writes make flight software send on a link records the same bytes through R1 as through separate requests, with one element's grant delayed; an e2e speed check |
 | 3. Batched samples | List-valued outputs, `pack`, `Wsts::SampleFifo` | Core unit tests for the model; Python tests for the conversion; e2e: flight software drains every sample, two runs the same, a restore re-drives |
 | 4. Images | The frame store, `frame_set`, `Wsts::FrameSource`, one way into flight software | Core and Python tests; e2e with a small synthetic frame source |
 | 5. Link latency | `latency` on links in lockstep, seeded | Core unit tests for delivery; `test_lockstep.py`-style repeatability |
