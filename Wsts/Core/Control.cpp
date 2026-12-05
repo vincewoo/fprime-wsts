@@ -567,6 +567,25 @@ void Control::finishTick() {
     m_gate.notify_all();
 }
 
+void Control::settleDelivery() {
+    Activity& activity = Activity::get();
+    if (!activity.exclusive()) {
+        return;
+    }
+    const auto limit = Clock::now() + std::chrono::milliseconds(m_stepLimitMs.load());
+    const bool hadTurn = activity.hasTurn();
+    const std::uint64_t rank = hadTurn ? activity.rank() : 0;
+    if (hadTurn) {
+        activity.abandon();  // however often this thread took it: it takes it back once
+    }
+    while (activity.pendingElsewhere() > 0 && Clock::now() < limit && !m_stopping.load()) {
+        (void)activity.waitQuiescent(std::chrono::milliseconds(1));
+    }
+    if (hadTurn) {
+        (void)activity.enter(rank);
+    }
+}
+
 void Control::beginStop() {
     {
         std::lock_guard<std::mutex> lock(m_gateMutex);

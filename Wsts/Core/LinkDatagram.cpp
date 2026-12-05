@@ -68,6 +68,7 @@ std::string LinkDatagram::deliverDue(std::uint64_t beforeNs, std::chrono::steady
     }
     for (const Bytes& data : due) {
         Bus::get().byteStreamInject(m_endpoint, data, "link");
+        Control::get().settleDelivery();
     }
     return late;
 }
