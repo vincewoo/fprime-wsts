@@ -152,14 +152,20 @@ def test_a_threshold_with_hysteresis_closes_and_opens_once():
 
 class PlantElement(FakeElement):
     """An element in lockstep that also answers what a coupling asks: pins, models and
-    registers to read, and batches of actions to apply"""
+    registers to read, and batches of actions to apply. With `in_grant` (as an element of
+    this toolkit), a grant also applies actions before its tick and answers queries after it."""
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, in_grant=True, **kwargs):
         super().__init__(*args, **kwargs)
+        self.in_grant = in_grant
         self.pins = {"heaterPin": False}
         self.models = {("tempSensor", "text"): "$TEMP,21.5\n", ("fpga", "reg.0x0C"): "215"}
-        self.batches = []  # (tick, [actions])
-        self.reads = []
+        self.batches = []  # (tick, [actions]): actions applied between that tick and the next
+        self.batch_requests = 0
+        self.reads = []  # (tick, op): read after that tick
+
+    def status(self):
+        return {**super().status(), **({"exchange_in_grant": True} if self.in_grant else {})}
 
     def _serve(self, connection):
         for line in connection.makefile("r"):
@@ -177,18 +183,30 @@ class PlantElement(FakeElement):
         elif op == "reg_get":
             response["value"] = "0x2a"
         elif op == "batch":
-            actions = [json.loads(text) for text in message["actions"].split("\n")]
-            self.batches.append((self.tick, actions))
-            for action in actions:
-                if action["op"] == "model_set":
-                    self.models[(action["model"], action["key"])] = action["value"]
-            response["applied"] = len(actions)
-        elif op in ("status", "advance"):
+            self.batch_requests += 1
+            response["applied"] = self.apply(message["actions"])
+        elif op == "status":
             response.update(self.status())
-            if op == "advance":
-                self.tick += message["ticks"]
-                response.update(self.status(), done=True)
+        elif op == "advance":
+            if self.in_grant and message.get("actions"):
+                response["applied"] = self.apply(message["actions"])
+            self.tick += message["ticks"]
+            response.update(self.status(), done=True)
+            if self.in_grant:
+                for i, text in enumerate(message.get("queries", "").split("\n") if message.get("queries") else []):
+                    answer = self.respond({**json.loads(text), "id": 0})
+                    response[f"query.{i}"] = answer.get("level", answer.get("value"))
         return response
+
+    def apply(self, text):
+        actions = [json.loads(line) for line in text.split("\n")]
+        self.batches.append((self.tick, actions))
+        for action in actions:
+            if action["op"] == "model_set":
+                self.models[(action["model"], action["key"])] = action["value"]
+            elif action["op"] == "gpio_force":
+                self.pins[action["endpoint"]] = action["level"]
+        return len(actions)
 
 
 PLANT = textwrap.dedent('''
@@ -225,8 +243,9 @@ def spec(**extra):
     return parse_specs([entry], "wsts.yaml")
 
 
-def test_the_conductor_steps_a_plant_between_instants(plant_dir):
-    payload = PlantElement("payload", 50_000_000)
+@pytest.mark.parametrize("in_grant", [True, False], ids=["in-grant", "requests-of-its-own"])
+def test_the_conductor_steps_a_plant_between_instants(plant_dir, in_grant):
+    payload = PlantElement("payload", 50_000_000, in_grant=in_grant)
     description = {**one_element_system(payload), "directory": str(plant_dir), "log_dir": str(plant_dir / "logs")}
     with Conductor(description, request_timeout=2, dynamics=spec()) as conductor:
         conductor.run(instants=2)  # the heater off: the first exchange writes, the second has nothing new
@@ -246,7 +265,14 @@ def test_the_conductor_steps_a_plant_between_instants(plant_dir):
                      {"op": "model_set", "model": "fpga", "key": "reg.0x0C", "value": "215", "via": "heated"}]
     assert [action["value"] for action in payload.batches[1][1]] == ["$TEMP,21.6\n", "216"]
     assert payload.models[("tempSensor", "text")] == "$TEMP,21.8\n"
-    assert [tick for tick, op in payload.reads] == [0, 1, 2, 3, 4], "inputs read after each instant"
+    if in_grant:
+        # Read by each grant for the next exchange; anew at the start of each run (something
+        # else may have acted on the element in between, as the test did); written in grants
+        assert [tick for tick, op in payload.reads] == [0, 1, 2, 2, 3, 4, 5]
+        assert payload.batch_requests == 0
+    else:
+        assert [tick for tick, op in payload.reads] == [0, 1, 2, 3, 4], "inputs read after each instant"
+        assert payload.batch_requests == 4
     lines = [json.loads(line) for line in (plant_dir / "logs" / "dynamics-heated.jsonl").read_text().splitlines()]
     assert [line["t"] for line in lines] == pytest.approx([0.05, 0.1, 0.15, 0.2, 0.25])
     assert lines[-1]["in"] == {"heater": 1.0} and lines[-1]["out"]["T"] == pytest.approx(21.8)
@@ -261,6 +287,58 @@ def test_a_plant_with_a_step_of_its_own_exchanges_every_few_instants(plant_dir):
         calls = conductor.couplings[0].plant.calls
     assert [call[:2] for call in calls] == [(0.0, 0.2), (0.2, 0.2)], "at whole steps from where it started"
     assert [tick for tick, _ in payload.reads] == [3, 7], "read after the instant before each step's end"
+
+
+def test_what_a_plant_writes_to_an_element_not_due_goes_at_once(plant_dir):
+    """Payload at 20 Hz, Cdh at 10 Hz: what the plant writes to Cdh rides in Cdh's grant at the
+    instants Cdh is due, and goes as a batch of its own at the others (then Cdh is read again)"""
+    payload = PlantElement("payload", 50_000_000)
+    cdh = PlantElement("cdh", 100_000_000)
+    payload.pins["heaterPin"] = True
+    [entry] = spec()
+    entry["outputs"]["T"] = [{"element": "payload", "model": "tempSensor", "key": "text", "format": "$TEMP,{:.1f}\n"},
+                             {"element": "cdh", "model": "tempSensor", "key": "text", "format": "$TEMP,{:.1f}\n"}]
+    entry["inputs"]["heater"]["element"] = "payload"
+    description = {"system": "Demo", "ground": "cdh", "links": [], "directory": str(plant_dir),
+                   "elements": [{"name": "cdh", "bridge": f"tcp:{cdh.port}"},
+                                {"name": "payload", "bridge": f"tcp:{payload.port}"}]}
+    with Conductor(description, request_timeout=2, dynamics=[entry]) as conductor:
+        conductor.run(instants=4)  # 0.05 s payload, 0.1 s both, 0.15 s payload, 0.2 s both
+    assert [(tick, [a["value"] for a in actions]) for tick, actions in cdh.batches] == [
+        (0, ["$TEMP,21.6\n"]), (0, ["$TEMP,21.7\n"]), (1, ["$TEMP,21.8\n"]), (1, ["$TEMP,21.9\n"])]
+    assert cdh.batch_requests == 2, "the instants Cdh is not due at"
+    assert payload.batch_requests == 0 and len(payload.batches) == 4
+    assert cdh.tick == 2 and payload.tick == 4
+
+
+READER = textwrap.dedent('''
+    class Reader:
+        def __init__(self):
+            self.calls = []
+        def step(self, t, dt, inputs):
+            self.calls.append(inputs["register"])
+            return {"seen": inputs["register"]}
+    def create(params):
+        return Reader()
+''')
+
+
+def test_a_plant_reads_what_a_plant_before_it_wrote_in_the_same_instant(plant_dir):
+    """As with requests of their own, the second plant reads after the first plant's writes"""
+    (plant_dir / "reader.py").write_text(READER)
+    payload = PlantElement("payload", 50_000_000)
+    payload.pins["heaterPin"] = True
+    [writer] = spec()
+    [reader] = parse_specs([{"name": "reader", "python": "reader.py",
+                             "inputs": {"register": {"model": "fpga", "key": "reg.0x0C"}},
+                             "outputs": {"seen": [{"model": "seen", "key": "value"}]}}], "wsts.yaml")
+    payload.models[("seen", "value")] = ""
+    with Conductor({**one_element_system(payload), "directory": str(plant_dir)}, request_timeout=2,
+                   dynamics=[writer, reader]) as conductor:
+        conductor.run(instants=3)
+        calls = conductor.couplings[1].plant.calls
+    assert calls == [216, 217, 218], "the FPGA register as the heated plant wrote it just before"
+    assert payload.batch_requests == 3, "the writer's actions applied before the reader reads"
 
 
 def test_a_conductor_without_dynamics_leaves_the_plants_out(plant_dir):
@@ -349,7 +427,8 @@ def test_a_restore_re_drives_the_plant_and_coupling_goes_on_from_there(plant_dir
         conductor.shadow_plants({"heated": first})
         conductor.advance_to({"payload": 6})
         assert restored.batches == [], "the journal writes what the plant gave; the re-driven plant writes nothing"
-        assert len(restored.reads) == 6, "but it reads its inputs as the original did"
+        assert [tick for tick, _ in restored.reads] == [0, 1, 2, 3, 4, 5, 6], \
+            "but it reads its inputs as the original did (the last for the exchange after the snapshot)"
         conductor.end_shadow()
         conductor.run(instants=3)
     # From the snapshot on, it writes what the original wrote, at the same ticks: its outputs

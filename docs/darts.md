@@ -5,7 +5,8 @@ F´ deployment that runs under fprime-wsts. The target is a rotorcraft project m
 JPL's HeliCAT-DARTS and Ingenuity. It builds on the plants of
 [Dynamics Simulators](dynamics.md) (phases 0 to 4, built). The choices under
 [What to decide](#what-to-decide) are open, and the answers decide the build order. The
-spike of R1 is done: [Phase 0: what the R1 spike showed](#phase-0-what-the-r1-spike-showed).
+spike of R1 is done: [Phase 0: what the R1 spike showed](#phase-0-what-the-r1-spike-showed). R1 is
+built, with the stamp it showed was needed ([Dynamics: the exchange in the grant](dynamics.md#the-exchange-in-the-grant)).
 
 ## The problem
 
@@ -64,7 +65,7 @@ run is journaled, replays exactly and records the same bytes twice. The plant ki
 | Limit today | Why it matters for DARTS |
 |---|---|
 | One exchange per lockstep instant, at most the flight tick rate | A 500 Hz control cycle needs a 500 Hz tick and an exchange every 2 ms |
-| About 0.8 ms of bridge requests per exchange (reads, a `batch`, a status read), plus a grant per element per instant | At 500 instants a second this is about real time ([measured](#phase-0-what-the-r1-spike-showed)) |
+| About 0.3 ms per exchange carried in the grant (R1, built), plus the grant itself and the element's work per tick | At 500 instants a second, near real time for a light element ([measured](#phase-0-what-the-r1-spike-showed)) |
 | One scalar per output per exchange | A 3200 Hz gyro gives 6 to 7 samples per 2 ms exchange |
 | Actions are JSON lines; bytes travel as hex or text | A 640x480 8-bit frame is 307,200 bytes, 30 times a second: 9.2 MB/s raw, twice that as hex |
 | Every action is a journal line | Samples and frames written inline would make journals very large |
@@ -271,7 +272,7 @@ What it means for the build (phase 2):
 |---|---|---|
 | 0. Draft and spike | This draft. A spike: a stand-in Dshell-style plant (an I/O step of whole integration steps, DVar-like names) coupled to the example, measuring wall time per instant, with and without R1 sketched outside the toolkit. *Done: [above](#phase-0-what-the-r1-spike-showed)* | The spike's numbers here |
 | 1. DARTS plant | A `darts` kind on route B (and A where it imports), DVar names, a run script template | Python tests against a stand-in (`python/tests/darts/`); a test against real DARTS when `WSTS_DARTS` names it, as `WSTS_42` does |
-| 2. Rate | R1: the exchange carried in the grant, with link messages sent during an action stamped at the next tick; R3 if a system needs it | C++ unit tests for `advance` and the stamp; Python conductor tests; e2e: a plant whose writes make flight software send on a link records the same bytes through R1 as through separate requests, with one element's grant delayed; an e2e speed check |
+| 2. Rate | R1: the exchange carried in the grant, with link messages sent during an action stamped at the next tick (*built*); R3 if a system needs it | C++ unit tests for `advance` and the stamp; Python conductor tests; e2e: a plant whose writes make flight software send on a link records the same bytes through R1 as through separate requests, with one element's grant delayed; an e2e speed check |
 | 3. Batched samples | List-valued outputs, `pack`, `Wsts::SampleFifo` | Core unit tests for the model; Python tests for the conversion; e2e: flight software drains every sample, two runs the same, a restore re-drives |
 | 4. Images | The frame store, `frame_set`, `Wsts::FrameSource`, one way into flight software | Core and Python tests; e2e with a small synthetic frame source |
 | 5. Link latency | `latency` on links in lockstep, seeded | Core unit tests for delivery; `test_lockstep.py`-style repeatability |

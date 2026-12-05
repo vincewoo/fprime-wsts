@@ -3910,6 +3910,161 @@ TEST_F(CoreTest, TheBridgeReadsModelsAndRegistersAndAppliesABatch) {
     bridge.stop();
 }
 
+// In lockstep what flight software sends while an action is applied, between two ticks, is
+// stamped with the time of the next tick, the one the action is recorded in: a receiver due at
+// that tick does not take it, its tick after does. Whichever process gets there first, the
+// same (docs/darts.md, phase 0).
+TEST_F(CoreTest, InLockstepWhatALinkSendsDuringAnActionArrivesAtTheTickAfterIt) {
+    Control& control = Control::get();
+    control.setLockstep(true);
+    Ticker ticker(10);  // 100 ms ticks
+    std::mutex mutex;
+    std::vector<std::pair<std::uint64_t, bool>> atB;  // (tick, level)
+    Bus::get().bindGpio("linkA", [](bool) {});
+    Bus::get().bindGpio("linkB", [&](bool level) {
+        std::lock_guard<std::mutex> lock(mutex);
+        atB.emplace_back(Control::get().tick(), level);
+    });
+    const std::string path = tempFile("gpio-stamp.sock");
+    Wsts::LinkGpio a;
+    Wsts::LinkGpio b;
+    ASSERT_TRUE(a.set("endpoint", "linkA") && a.set("link", "stamp") && a.set("role", "listen") && a.set("address", path));
+    ASSERT_TRUE(b.set("endpoint", "linkB") && b.set("link", "stamp") && b.set("role", "connect") && b.set("address", path));
+    Bus::get().attachGpio("linkA", &a);
+    Bus::get().attachGpio("linkB", &b);
+    a.start();
+    b.start();
+    ASSERT_TRUE(eventually([&]() { return a.up() && b.up(); }));
+    ASSERT_TRUE(control.grant(1));
+    ASSERT_TRUE(control.awaitGranted(std::chrono::milliseconds(2000)));
+    EXPECT_EQ(control.sendTimeNs(), control.elapsedNs()) << "no action under way";
+
+    {
+        Control::ActionGate gate;  // as an action from outside: between ticks 1 and 2
+        EXPECT_EQ(control.sendTimeNs(), 200000000u) << "the time of tick 2, which the action is recorded in";
+        EXPECT_EQ(Bus::get().gpioWrite("linkA", true), 0);
+    }
+    EXPECT_EQ(control.sendTimeNs(), 100000000u);
+    ASSERT_TRUE(eventually([&]() { return b.received() == 1; }));
+    // The conductor read A's count before the action: tick 2 does not wait for it, and does
+    // not take it although it is there
+    b.expect(0);
+    ASSERT_TRUE(control.grant(1));
+    ASSERT_TRUE(control.awaitGranted(std::chrono::milliseconds(2000)));
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        EXPECT_TRUE(atB.empty()) << "sent during the action: not before tick 2's time";
+    }
+    b.expect(1);
+    ASSERT_TRUE(control.grant(1));
+    ASSERT_TRUE(control.awaitGranted(std::chrono::milliseconds(2000)));
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        ASSERT_EQ(atB.size(), 1u);
+        EXPECT_EQ(atB[0], std::make_pair(std::uint64_t{3}, true)) << "at the tick after the action's";
+    }
+    // Sent in a tick, as before: at the receiver's next tick
+    a.expect(0);
+    EXPECT_EQ(Bus::get().gpioWrite("linkA", false), 0);  // stamped with tick 3's time
+    ASSERT_TRUE(eventually([&]() { return b.received() == 2; }));
+    b.expect(2);
+    ASSERT_TRUE(control.grant(1));
+    ASSERT_TRUE(control.awaitGranted(std::chrono::milliseconds(2000)));
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        ASSERT_EQ(atB.size(), 2u);
+        EXPECT_EQ(atB[1], std::make_pair(std::uint64_t{4}, false));
+    }
+    control.setLockstep(false);
+    a.stop();
+    b.stop();
+    Bus::get().detach("linkA");
+    Bus::get().detach("linkB");
+}
+
+// R1 (docs/darts.md): a plant's actions applied before the grant, as a batch, and its queries
+// answered after the tick, in one round trip
+TEST_F(CoreTest, TheBridgeCarriesAPlantsExchangeInAGrant) {
+    Control& control = Control::get();
+    Wsts::ScriptedByteStream sensor;
+    Wsts::RegisterFile block;
+    ASSERT_TRUE(block.set("reg.0x0C", "215"));
+    Bus::get().attachRegister("regs", &block);
+    Control::get().addModel("sensor", &sensor);
+    Control::get().addModel("block", &block);
+    Bus::get().bindGpio("pin", [](bool) {});
+    Wsts::Bridge& bridge = Wsts::Bridge::get();
+    ASSERT_TRUE(bridge.start("tcp:0"));
+    std::vector<JsonObj> recorded;
+    Control::get().setRecordTap([&recorded](const JsonObj& line) {
+        if (line.has("op")) {
+            recorded.push_back(line);
+        }
+    });
+    const int fd = connectBridge(bridge.port());
+    JsonObj answer = ask(fd, R"({"id": 0, "op": "status"})");
+    EXPECT_TRUE(answer.flag("exchange_in_grant")) << "the conductor asks separately an element that does not say so";
+    answer = ask(fd, R"({"id": 1, "op": "advance", "ticks": 1})");
+    EXPECT_FALSE(answer.flag("ok", true)) << "not in lockstep";
+    control.setLockstep(true);
+    Ticker ticker(10);
+    EXPECT_EQ(Bus::get().gpioWrite("pin", true), 0);  // what flight software drives
+
+    JsonObj exchange;
+    exchange.setNum("id", 2).set("op", "advance").setNum("ticks", 1)
+        .set("actions",
+             R"({"op": "model_set", "model": "sensor", "key": "text", "value": "$TEMP,30.00\n", "via": "thermal"})" "\n"
+             R"({"op": "model_set", "model": "block", "key": "reg.0x0C", "value": "300", "via": "thermal"})" "\n")
+        .set("queries",
+             R"({"op": "model_get", "model": "block", "key": "reg.0x0C"})" "\n"
+             R"({"op": "reg_get", "endpoint": "regs", "offset": "0xc"})" "\n"
+             R"({"op": "gpio_get", "endpoint": "pin"})" "\n");
+    answer = ask(fd, exchange.dump());
+    ASSERT_TRUE(answer.flag("ok")) << answer.str("error");
+    EXPECT_TRUE(answer.flag("done"));
+    EXPECT_EQ(answer.num("tick"), 1);
+    EXPECT_EQ(answer.num("applied"), 2);
+    EXPECT_EQ(answer.str("query.0"), "300") << "read after the actions and the tick";
+    EXPECT_EQ(answer.unum("query.1"), 300u);
+    EXPECT_TRUE(answer.flag("query.2"));
+    ASSERT_EQ(recorded.size(), 2u) << "each action recorded as if it had come alone; queries are not";
+    EXPECT_EQ(recorded[0].str("via"), "thermal");
+    EXPECT_EQ(recorded[0].num("tick"), 1) << "in the tick it was granted with";
+
+    // A plain grant says it could have taken actions: the conductor knows the element can
+    answer = ask(fd, R"({"id": 3, "op": "advance", "ticks": 1})");
+    ASSERT_TRUE(answer.flag("ok")) << answer.str("error");
+    EXPECT_EQ(answer.num("applied", -1), 0);
+    EXPECT_EQ(control.tick(), 2u);
+
+    // Checked before anything is applied or granted
+    answer = ask(fd, R"({"id": 4, "op": "advance", "ticks": 1, "queries": "{\"op\": \"gpio_force\", \"endpoint\": \"pin\"}"})");
+    EXPECT_FALSE(answer.flag("ok", true));
+    EXPECT_NE(answer.str("error").find("not a query"), std::string::npos) << answer.str("error");
+    answer = ask(fd, R"({"id": 5, "op": "advance", "ticks": 1, "actions": "{\"op\": \"step\", \"ticks\": 1}"})");
+    EXPECT_FALSE(answer.flag("ok", true));
+    EXPECT_NE(answer.str("error").find("cannot be batched"), std::string::npos) << answer.str("error");
+    // An action that fails: those before it stay applied, and no tick is granted
+    exchange.setNum("id", 6).set("actions",
+                                 R"({"op": "model_set", "model": "block", "key": "reg.0x0C", "value": "301"})" "\n"
+                                 R"({"op": "model_set", "model": "ghost", "key": "a", "value": "b"})" "\n");
+    answer = ask(fd, exchange.dump());
+    EXPECT_FALSE(answer.flag("ok", true));
+    EXPECT_EQ(answer.num("applied"), 1);
+    EXPECT_EQ(control.tick(), 2u) << "nothing granted";
+    EXPECT_EQ(recorded.size(), 3u);
+    // A query that fails is found after the tick: it is taken, and the error says so
+    exchange.setNum("id", 7).set("actions", "").set("queries", R"({"op": "model_get", "model": "ghost", "key": "a"})");
+    answer = ask(fd, exchange.dump());
+    EXPECT_FALSE(answer.flag("ok", true));
+    EXPECT_NE(answer.str("error").find("after the tick"), std::string::npos) << answer.str("error");
+    EXPECT_EQ(control.tick(), 3u);
+
+    control.setLockstep(false);
+    ::close(fd);
+    bridge.stop();
+}
+
 int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();

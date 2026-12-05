@@ -204,6 +204,12 @@ class Control : public BusObserver {
     std::uint64_t simTimeNs() const;
     //! Simulated time since start-up: the ticks taken so far times the tick period
     std::uint64_t elapsedNs() const;
+    //! The time a link stamps what it sends with: elapsedNs(), except in lockstep while an
+    //! action holds the gate (ActionGate), between two ticks. The action is recorded in the
+    //! next tick, and so is what flight software sends while handling it: a receiver due at
+    //! that tick does not take it, and its tick after does, whichever process gets there
+    //! first (docs/darts.md, phase 0)
+    std::uint64_t sendTimeNs() const;
     //! Where simulated time starts, in seconds since 1970 (default: 2000-01-01T00:00:00Z)
     void setEpoch(std::uint64_t seconds) { m_epochSeconds.store(seconds); }
     std::uint64_t epoch() const { return m_epochSeconds.load(); }
@@ -379,6 +385,7 @@ class Control : public BusObserver {
     std::condition_variable m_gate;
     bool m_tickOpen = false;       //!< a tick is being taken and has not finished
     bool m_actionOpen = false;     //!< an action from outside is being applied
+    std::atomic<bool> m_actionHeld{false};  //!< m_actionOpen, read without the mutex (sendTimeNs)
     std::uint32_t m_actionsWaiting = 0;
     std::uint64_t m_granted = 0;   //!< lockstep: ticks granted and not taken yet
     std::string m_stuck;

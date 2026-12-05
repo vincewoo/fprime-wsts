@@ -39,7 +39,7 @@ import json
 import math
 import sys
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Set
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from .bridge import BridgeError
 from .fpp import WstsError
@@ -482,9 +482,10 @@ class Output:
 # ---------------------------------------------------------------------------
 
 class Coupling:
-    """One plant, coupled to the elements it reads and writes. The conductor calls
-    `exchange(now, at)` between two instants: `now` is the system's time (that of the last
-    instant taken) and `at` that of the next."""
+    """One plant, coupled to the elements it reads and writes. Between two instants the
+    conductor gives it its inputs (`query` says how each is read; `read_inputs` reads them
+    now) and calls `step(at, inputs)`, which returns the actions to write before the instant
+    at `at` (Conductor._couple)."""
 
     def __init__(self, spec: dict, bridges: Dict[str, Any], base: Path, trace_dir: Optional[Path] = None,
                  default_element: Optional[str] = None):
@@ -584,36 +585,43 @@ class Coupling:
 
     # ---- An exchange ----
 
+    def query(self, name: str) -> Tuple[str, dict]:
+        """The element an input is read from, and the bridge query that reads it"""
+        mapping = self.inputs[name]
+        if "gpio" in mapping:
+            return mapping["element"], {"op": "gpio_get", "endpoint": mapping["gpio"]}
+        if "model" in mapping:
+            return mapping["element"], {"op": "model_get", "model": mapping["model"], "key": mapping["key"]}
+        return mapping["element"], {"op": "reg_get", "endpoint": mapping["register"], "offset": hex(mapping["offset"])}
+
+    def input_from(self, name: str, answer) -> Any:
+        """An input's value from what its query answered (`level` or `value`)"""
+        mapping = self.inputs[name]
+        if "register" in mapping:
+            answer = int(answer, 0) if isinstance(answer, str) else int(answer)
+        return input_value(mapping, answer)
+
     def read_inputs(self) -> Dict[str, Any]:
+        """Read the inputs now, with a query each (sent together)"""
         pending = {}
-        for name, mapping in self.inputs.items():
-            bridge = self.bridges[mapping["element"]]
-            if "gpio" in mapping:
-                pending[name] = (mapping, "level", bridge.submit("gpio_get", endpoint=mapping["gpio"]))
-            elif "model" in mapping:
-                pending[name] = (mapping, "value", bridge.submit("model_get", model=mapping["model"],
-                                                                 key=mapping["key"]))
-            else:
-                pending[name] = (mapping, "value", bridge.submit("reg_get", endpoint=mapping["register"],
-                                                                 offset=hex(mapping["offset"])))
+        for name in self.inputs:
+            element, query = self.query(name)
+            field = "level" if query["op"] == "gpio_get" else "value"
+            pending[name] = (element, field, self.bridges[element].submit(query.pop("op"), **query))
         values = {}
-        for name, (mapping, field, request) in pending.items():
+        for name, (element, field, request) in pending.items():
             try:
-                raw = request.result()[field]
+                values[name] = self.input_from(name, request.result()[field])
             except (BridgeError, WstsError) as error:
-                raise DynamicsError(f"plant '{self.name}': input '{name}' on element {mapping['element']}: "
-                                    f"{error}") from None
-            if "register" in mapping:
-                raw = int(raw, 0) if isinstance(raw, str) else int(raw)
-            values[name] = input_value(mapping, raw)
+                raise DynamicsError(f"plant '{self.name}': input '{name}' on element {element}: {error}") from None
         return values
 
-    def exchange(self, now_ns: int, at_ns: int) -> Set[str]:
-        """Read the inputs, step the plant to `at_ns`, write what changed. Returns the elements
-        written to (their link counts may have moved: the conductor reads them again)."""
+    def step(self, at_ns: int, inputs: Dict[str, Any]) -> Dict[str, List[dict]]:
+        """Step the plant to `at_ns` with these inputs, and trace it. Returns the actions that
+        give flight software what changed, by element, for the caller to write before the
+        instant at `at_ns` (in its grant, or as a `batch`). Nothing to write in shadow mode."""
         if not self.started:
-            self.start(now_ns)
-        inputs = self.read_inputs()
+            raise DynamicsError(f"plant '{self.name}' stepped before it was started")
         t = self.time_ns / 1e9
         dt = (at_ns - self.time_ns) / 1e9
         try:
@@ -645,21 +653,25 @@ class Coupling:
                 raise PlantMismatch(self.name, self.shadowed, expected, found)
             self.shadowed += 1
             batches = {}
-        pending = {element: self.bridges[element].submit("batch", actions="\n".join(
-            json.dumps(action, separators=(",", ":")) for action in actions)) for element, actions in batches.items()}
-        for element, request in pending.items():
-            try:
-                request.result()
-            except (BridgeError, WstsError) as error:
-                raise DynamicsError(f"plant '{self.name}': writing to element {element}: {error}") from None
-            self.actions += len(batches[element])
+        self.actions += sum(len(actions) for actions in batches.values())
         self.time_ns = at_ns
         self.exchanges += 1
         self.state = {"time": line["t"], "inputs": line["in"], "outputs": plain}
         if self._trace is not None:
             self._trace.write(json.dumps(line, separators=(",", ":")) + "\n")
             self._trace.flush()
-        return set(batches)
+        return batches
+
+
+def write_batches(bridges: Dict[str, Any], batches: Dict[str, List[dict]], plant: str) -> None:
+    """Write actions as one `batch` per element, sent together"""
+    pending = {element: bridges[element].submit("batch", actions="\n".join(
+        json.dumps(action, separators=(",", ":")) for action in actions)) for element, actions in batches.items() if actions}
+    for element, request in pending.items():
+        try:
+            request.result()
+        except (BridgeError, WstsError) as error:
+            raise DynamicsError(f"plant '{plant}': writing to element {element}: {error}") from None
 
 
 def _plain(value):
