@@ -2011,6 +2011,12 @@ def build_report(plan: Plan, model: fpp.Model, manifest: Manifest, libraries: Di
             "seam": "S1 topology",
             "chosen_by": sub.reason,
             "endpoint": sub.endpoint if sub.bind else None,
+            # What the endpoint carries (bytestream, i2c, spi, gpio, register; other for a
+            # tick source), so that a reader of the report knows what an endpoint left without
+            # a model gives flight software
+            "endpoint_kind": (("register" if sub.is_register_endpoint else "bytestream" if sub.bytestream_endpoint
+                               else "gpio" if sub.gpio_endpoint else sims.endpoint_kind(sub.surrogate.ports))
+                              if sub.bind else None),
             "options": sub.options,
             "base_id": sub.instance.base_id,
             "dictionary_items_removed": lost,

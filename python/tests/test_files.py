@@ -152,6 +152,9 @@ def test_the_sandbox_goes_from_the_manifest_to_the_run_and_survives_regeneration
     assert generate(MISSION, manifest, output, check=True).changed == []
     generate(MISSION, manifest, output)
     assert saved.read_bytes() == b"\x01\x02"
+    # Without a sandbox in the output, the directory is the generator's, as any other
+    plain = element_manifest("cdh", files=None)
+    assert "wsts-files/ram0/SensorSimPrmDb.dat" in generate(MISSION, plain, output, check=True).changed
 
 
 @needs_fpp
