@@ -27,8 +27,8 @@ from . import model_tlm
 from . import sim_tlm
 from . import registers
 from . import simulators as sims
-from .fpp import WstsError
-from .manifest import ALL_MODULES, DEFAULT_CATALOG, I2C_ANY_ADDRESS, SHIMS, TOOLKIT_ROOT, LinkEnd, Manifest, ModelSpec, Surrogate, load_catalog
+from .fpp import MissingFlightName, WstsError
+from .manifest import ALL_MODULES, DEFAULT_CATALOG, I2C_ANY_ADDRESS, SHIMS, TOOLKIT_ROOT, LinkEnd, Manifest, ModelSpec, Requirement, Surrogate, join_code, load_catalog
 
 SETUP_COMPONENT = "Wsts.SimSetup"
 CONTROL_COMPONENT = "Wsts.SimControl"
@@ -110,6 +110,8 @@ class Plan:
     setup_base_id: int = 0
     control_base_id: int = 0
     links: List[PlannedLink] = field(default_factory=list)
+    # Manifest entries left out because a flight name they depend on is not in the topology
+    skipped: List[dict] = field(default_factory=list)
     sim: sims.SimulatorPlan = field(default_factory=sims.SimulatorPlan)
     # Wsts.SimRegister written for flight components, by the name of the component it is for
     adapted: Dict[str, registers.AdaptedSurrogate] = field(default_factory=dict)
@@ -315,6 +317,203 @@ def waits_on_host(plan: Plan, model: fpp.Model, topology: fpp.Topology, owner, f
     return entries
 
 
+# ---- Flight names a manifest depends on and the topology lacks ----
+#
+# A manifest may be written for a flight branch that has instances this one lacks. Every entry
+# that depends on a missing flight name (an instance, or an endpoint that only exists through
+# one) is dropped, with what depends on it, and the drop is warned about and reported. Names the
+# simulation project owns (simulators, surrogates, models' classes) are never dropped: a missing
+# one is an error. `requires` and --strict make a miss an error again, with the message it had.
+
+
+def _close(name: str, names: Iterable[str]) -> str:
+    import difflib
+
+    candidates = sorted(set(names) | {n.rsplit(".", 1)[-1] for n in names})
+    close = difflib.get_close_matches(name, candidates, n=1, cutoff=0.75)
+    return f" (did you mean '{close[0]}'?)" if close and close[0] != name else ""
+
+
+def requirement_met(requirement: Requirement, model: fpp.Model, instances: List[str],
+                    topologies: Iterable[str] = ()) -> bool:
+    """Whether an instance of `instances` (or a subtopology of `topologies`) is the one named,
+    or, for a component, whether one of `instances` is of it"""
+    if requirement.kind == "component":
+        return any(model.instances[name].component == requirement.name for name in instances)
+    if resolve_instance(requirement.name, instances) is not None:
+        return True
+    return any(t == requirement.name or t.endswith("." + requirement.name) for t in topologies)
+
+
+def check_requires(manifest: Manifest, model: fpp.Model, topology: fpp.Topology) -> None:
+    """`requires`: flight names the manifest is not to be used without"""
+    for requirement in manifest.requires:
+        if not requirement_met(requirement, model, topology.instances):
+            if requirement.kind == "component":
+                raise WstsError(f"manifest requires an instance of component '{requirement.name}', and topology "
+                                f"{topology.name} has none")
+            raise WstsError(f"manifest requires instance '{requirement.name}', which is not in topology {topology.name}"
+                            f"{_close(requirement.name, topology.instances)}")
+
+
+def _record(drops: List[dict], key: str, name: str, missing: str, reason: str, because: Optional[str] = None) -> None:
+    drops.append({"key": key, "name": name, "missing": missing, "reason": reason,
+                  **({"because": because} if because else {})})
+
+
+def prune_flight_names(manifest: Manifest, topology: fpp.Topology, drops: Optional[List[dict]]) -> Manifest:
+    """Drop `keep` and `substitute` entries whose instance is not in the topology. With `drops`
+    None (strict) the first is an error, as it always was."""
+    def present(spec: str, key: str) -> bool:
+        if resolve_instance(spec, topology.instances) is not None:
+            return True
+        message = f"manifest names instance '{spec}', which is not in topology {topology.name}"
+        if drops is None:
+            raise WstsError(message)
+        _record(drops, key, spec, spec, message + _close(spec, topology.instances))
+        return False
+
+    keep = [spec for spec in manifest.keep if present(spec, "keep")]
+    substitutions = [entry for entry in manifest.substitutions if not entry.instance or present(entry.instance, "substitute")]
+    if len(keep) == len(manifest.keep) and len(substitutions) == len(manifest.substitutions):
+        return manifest
+    return dataclasses.replace(manifest, keep=keep, substitutions=substitutions)
+
+
+def _named_by(text: str, names: List[str], topologies: List[str]) -> bool:
+    """Whether the owner of `<owner>.<port>` (or an instance name) is one of `names` or `topologies`"""
+    try:
+        if resolve_instance(text, names) is not None:
+            return True
+    except WstsError:
+        return False
+    return any(t == text or t.endswith("." + text) for t in topologies)
+
+
+def drop_entry(manifest: Manifest, miss: MissingFlightName, model: fpp.Model, topology: fpp.Topology,
+               drops: List[dict]) -> Tuple[Manifest, bool]:
+    """The manifest without the entry `miss` names, and without what depends on it: a device's
+    simulator (the instance, or the subtopology that has it) with the connections, devices and
+    clocks of that simulator. Returns whether a simulator was dropped (its FPP is then read no
+    more, so the analysis is done again)."""
+    def without(items: list, entry) -> list:
+        return [item for item in items if item is not entry]
+
+    names = topology.instances
+    endpoint = miss.key in ("models", "devices")
+    reason = str(miss)
+    prefix = f"{miss.key}: {miss.name}: " if miss.key == "devices" else f"{miss.key} '{miss.name}': "
+    reason = reason[len(prefix):] if reason.startswith(prefix) else reason
+    reason += "" if endpoint else _close(miss.missing, names)
+    _record(drops, miss.key, miss.name, miss.missing, reason)
+    if miss.key == "models":
+        return dataclasses.replace(manifest, models=without(manifest.models, miss.entry)), False
+    if miss.key == "links":
+        return dataclasses.replace(manifest, links=without(manifest.links, miss.entry)), False
+    simulators = manifest.simulators
+    if miss.key == "simulators.connections":
+        return dataclasses.replace(manifest, simulators=dataclasses.replace(
+            simulators, connections=without(simulators.connections, miss.entry))), False
+    if miss.key != "devices":
+        raise miss
+    devices = without(manifest.devices, miss.entry)
+    # The simulator the device puts on the bus goes with it: it would simulate nothing
+    added = sims.collect_added(model, manifest, topology)
+    instance = resolve_instance(miss.entry.instance, [a.name for a in added.added])
+    source = next((a.source for a in added.added if a.name == instance), None)
+    if source is None:
+        return dataclasses.replace(manifest, devices=devices), False
+    because = f"devices '{miss.name}' was dropped"
+    if source == "manifest":
+        gone_topologies: List[str] = []
+        gone = [instance]
+        instances = [name for name in simulators.instances if name != instance]
+        topologies = list(simulators.topologies)
+        _record(drops, "simulators.instances", instance, miss.missing, f"the simulator of {miss.name}", because)
+    else:
+        gone_topologies = [source]
+        gone = [a.name for a in added.added if a.source == source]
+        instances = list(simulators.instances)
+        topologies = [name for name in simulators.topologies if name != source]
+        _record(drops, "simulators.topologies", source, miss.missing, f"the simulator of {miss.name}", because)
+    simulator = gone_topologies[0] if gone_topologies else instance
+    because = f"simulator {simulator} was dropped"
+    connections = []
+    for spec in simulators.connections:
+        owners = [spec.source.rpartition(".")[0], spec.target.rpartition(".")[0]]
+        if any(_named_by(owner, gone, gone_topologies) for owner in owners):
+            _record(drops, "simulators.connections", spec.text, miss.missing, f"it connects {simulator}", because)
+        else:
+            connections.append(spec)
+    kept_devices = []
+    for spec in devices:
+        if _named_by(spec.instance, gone, gone_topologies):
+            _record(drops, "devices", spec.instance, miss.missing, "its instance is part of the dropped simulator", because)
+        else:
+            kept_devices.append(spec)
+    clocks = []
+    for spec in manifest.clocks:
+        if _named_by(spec.instance, gone, gone_topologies):
+            _record(drops, "clocks", spec.instance, miss.missing, "its instance is part of the dropped simulator", because)
+        else:
+            clocks.append(spec)
+    headers = list(simulators.headers)
+    if not instances and not topologies:
+        # They are for the phase code of the simulator instances, and none is left
+        for header in headers:
+            _record(drops, "simulators.headers", header, miss.missing, "no simulator is left for it", because)
+        headers = []
+    return dataclasses.replace(
+        manifest, devices=kept_devices, clocks=clocks,
+        simulators=dataclasses.replace(simulators, instances=instances, topologies=topologies,
+                                       connections=connections, headers=headers)), True
+
+
+def prune_setup(manifest: Manifest, model: fpp.Model, topology: fpp.Topology, sim: sims.SimulatorPlan,
+                drops: Optional[List[dict]]) -> Manifest:
+    """Keep the pieces of `setup.code` whose `requires` are met by the topology or the simulators
+    added. With `drops` None (strict) a piece that is not is an error."""
+    snippets = manifest.setup.snippets
+    if not any(snippet.requires for snippet in snippets):
+        return manifest
+    instances = topology.instances + sim.names
+    kept = []
+    for snippet in snippets:
+        unmet = [r for r in snippet.requires if not requirement_met(r, model, instances, sim.topologies)]
+        if not unmet:
+            kept.append(snippet)
+            continue
+        first = snippet.code.strip().split("\n")[0].strip()
+        message = (f"setup.code: a piece requires {', '.join(str(r) for r in unmet)}, which "
+                   f"{'is' if len(unmet) == 1 else 'are'} not in topology {topology.name} or added by 'simulators'")
+        if drops is None:
+            raise WstsError(f"{message} (it starts: {first})")
+        _record(drops, "setup.code", first, unmet[0].name, message)
+    if len(kept) == len(snippets):
+        return manifest
+    return dataclasses.replace(manifest, setup=dataclasses.replace(
+        manifest.setup, code=join_code(snippet.code for snippet in kept), snippets=kept))
+
+
+def drop_warnings(drops: List[dict]) -> List[str]:
+    """One warning per entry dropped for a flight name, with what went with it"""
+    warnings = []
+    for index, drop in enumerate(drops):
+        if drop.get("because"):
+            continue
+        # What a drop takes with it is recorded right after it
+        followers = []
+        for other in drops[index + 1:]:
+            if not other.get("because"):
+                break
+            followers.append(other)
+        text = f"{drop['key']} '{drop['name']}' is left out: {drop['reason']}"
+        if followers:
+            text += ". Left out with it: " + ", ".join(f"{d['key']} '{d['name']}'" for d in followers)
+        warnings.append(text + ". (--strict makes this an error; `requires` in the manifest makes a name necessary)")
+    return warnings
+
+
 def adapt_register_surrogates(model: fpp.Model, manifest: Manifest, topology: fpp.Topology,
                               overlay: Path) -> Tuple[Manifest, Dict[str, registers.AdaptedSurrogate]]:
     """Where the manifest names Wsts.SimRegister for a component whose port types are its
@@ -500,8 +699,8 @@ def make_plan(model: fpp.Model, manifest: Manifest, catalog: List[Surrogate], to
         if found is None:
             hint = (f" (a gpio link may also end at a gpio endpoint the manifest declares under 'gpio_endpoints': "
                     f"{', '.join(manifest.gpio_endpoints)})" if end.kind == "gpio" and manifest.gpio_endpoints else "")
-            raise WstsError(f"link '{end.link}' ends at instance '{end.instance}', which is not in topology "
-                            f"{topology.name}{hint}")
+            raise MissingFlightName(f"link '{end.link}' ends at instance '{end.instance}', which is not in topology "
+                                    f"{topology.name}{hint}", "links", end, end.link, end.instance)
         if found in link_ends:
             raise WstsError(f"instance {found} is an end of both link '{link_ends[found].link}' and link '{end.link}'")
         link_ends[found] = end
@@ -735,13 +934,21 @@ def make_plan(model: fpp.Model, manifest: Manifest, catalog: List[Surrogate], to
         endpoints[sub.endpoint] = sub.instance.name
     for spec in manifest.models:
         if spec.kind != "none" and spec.endpoint not in endpoints:
-            raise WstsError(
-                f"model '{spec.name}' attaches to endpoint '{spec.endpoint}', which no surrogate is bound to."
-                f"{no_endpoint_hint(spec.endpoint)} Endpoints: {', '.join(sorted(endpoints)) or 'none'}"
-            )
+            message = (f"model '{spec.name}' attaches to endpoint '{spec.endpoint}', which no surrogate is bound to."
+                       f"{no_endpoint_hint(spec.endpoint)} Endpoints: {', '.join(sorted(endpoints)) or 'none'}")
+            if spec.endpoint in unbound:
+                raise WstsError(message)  # the simulation's own choice ('endpoint: none'), not a flight name
+            raise MissingFlightName(message, "models", spec, spec.name, spec.endpoint)
     for sub in plan.substitutions:
         end = link_ends.get(sub.instance.name)
         if end is None:
+            continue
+        if end.dropped:
+            # The far end is not in its element: the driver stays substituted, and nothing answers on its endpoint
+            plan.fidelity_notes.append(
+                f"{sub.instance.name} is the end of the system link '{end.link}', which was dropped: its other end "
+                f"{end.peer} is not in that element's topology. The surrogate {sub.surrogate.name} stands in for the "
+                f"driver, and nothing answers on endpoint '{sub.endpoint}', as if the other computer were off.")
             continue
         wanted, what = ({"gpioWrite", "gpioRead"}, "a GPIO driver (no gpioWrite and gpioRead ports)") \
             if end.kind == "gpio" else ({"send", "recv"}, "a byte stream driver (no send and recv ports)")
@@ -765,6 +972,8 @@ def make_plan(model: fpp.Model, manifest: Manifest, catalog: List[Surrogate], to
     # driven through the bus by a model or by setup code
     bound_endpoints = {sub.endpoint for sub in plan.substitutions if sub.bind}
     for endpoint, end in endpoint_ends.items():
+        if end.dropped:
+            continue
         if endpoint in bound_endpoints:
             raise WstsError(f"link '{end.link}': '{endpoint}' is listed under 'gpio_endpoints', but a surrogate is "
                             "bound to an endpoint of that name. Name the instance in the link instead")
@@ -2196,6 +2405,8 @@ def build_report(plan: Plan, model: fpp.Model, manifest: Manifest, libraries: Di
             "time from working here.",
         ],
         "warnings": plan.warnings,
+        # Written only when something was left out, so reports of manifests that lose nothing stay as they were
+        **({"skipped": plan.skipped} if plan.skipped else {}),
     }
 
 
@@ -2485,6 +2696,15 @@ def render_report(report: dict) -> str:
         lines += [f"- `{item}`" for item in items]
         lines.append("")
     lines += render_time(report["time"]) + [""]
+    if report.get("skipped"):
+        lines += ["## Left out: flight names this topology lacks", "",
+                  "These manifest entries depend on a flight name that is not in this topology, and are not part of "
+                  "the simulation. `fprime-wsts generate --strict` makes this an error.", "",
+                  "| Key | Entry | Missing | Why |", "|---|---|---|---|"]
+        lines += [f"| `{d['key']}` | `{d['name']}` | `{d['missing']}` | "
+                  + (d.get("because") or d["reason"]).replace("|", "\\|").replace("\n", " ") + " |"
+                  for d in report["skipped"]]
+        lines.append("")
     lines += ["## Fidelity notes", ""]
     lines += [f"- {note}" for note in report["fidelity_notes"]]
     if report.get("replaced_modules"):
@@ -2640,7 +2860,10 @@ class Result:
     notices: List[str] = field(default_factory=list)  # about this run, not about the output: not in the report
 
 
-def generate(project_root: Path, manifest: Manifest, output: Optional[Path] = None, check: bool = False) -> Result:
+def generate(project_root: Path, manifest: Manifest, output: Optional[Path] = None, check: bool = False,
+             strict: bool = False) -> Result:
+    """With `strict`, a flight name the manifest depends on and the topology lacks is an error; without it,
+    what depends on it is left out, with a warning, and listed under `skipped` in the report."""
     project_root = project_root.resolve()
     settings = fpp.read_settings(project_root)
     project_root = settings.project_root
@@ -2658,12 +2881,12 @@ def generate(project_root: Path, manifest: Manifest, output: Optional[Path] = No
     if check:
         with tempfile.TemporaryDirectory(prefix="wsts-check-") as scratch:
             target = Path(scratch) / "out"
-            result = _generate(project_root, settings, manifest, target, final_output=output)
+            result = _generate(project_root, settings, manifest, target, final_output=output, strict=strict)
             result.changed = _diff(target, output, sandbox_top(manifest.files_sandbox, output))
             result.output = output
             result.notices = notices
             return result
-    result = _generate(project_root, settings, manifest, output, final_output=output)
+    result = _generate(project_root, settings, manifest, output, final_output=output, strict=strict)
     result.notices = notices
     return result
 
@@ -2721,7 +2944,8 @@ def _diff(new: Path, old: Path, keep: Optional[str] = None) -> List[str]:
     return changed
 
 
-def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manifest, output: Path, final_output: Path) -> Result:
+def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manifest, output: Path, final_output: Path,
+              strict: bool = False) -> Result:
     deployment_dir = (project_root / manifest.deployment).resolve()
     top_dir = fpp.topology_directory(deployment_dir, manifest.topology_dir)
     if top_dir is None:
@@ -2838,47 +3062,76 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
         # Other deployments in the project may define the same names; only this one is read
         candidates = [c for c in candidates if c not in set(top_fpp)]
         located = fpp.locate_defs(work, candidates)
-        surrogate_files = sorted({
-            located[("component", name)]
-            for name in {s.name for s in catalog} | {SETUP_COMPONENT, CONTROL_COMPONENT} | {s.surrogate for s in manifest.substitutions}
-            if ("component", name) in located
-        })
-        # Instances and subtopologies the manifest adds are defined in the simulation
-        # project (or wherever the FPP tools find them): read their definitions too
-        simulator_files = sorted({
-            located[("instance", name)]
-            for name in manifest.simulators.instances + manifest.simulators.topologies
-            if ("instance", name) in located
-        })
-        sources = top_fpp + [f for f in surrogate_files + simulator_files if f not in top_fpp]
-        sources = list(dict.fromkeys(sources))
-        try:
-            model = fpp.analyze(work, fpp.depend(work, sources) + sources)
-        except WstsError as error:
-            if simulator_files and re.search(r"base ID \d+ for instance", str(error)):
-                # FPP checks IDs across every instance it reads
-                raise WstsError(
-                    f"{error}\n\nA simulator instance and another instance use the same IDs. Flight IDs do not "
-                    "move: give the simulator instance a base id that is free, in its definition in the "
-                    "simulation project."
-                ) from None
-            raise
+        # Entries that depend on flight names this topology lacks are dropped (--strict: an error).
+        # A dropped simulator's FPP is read no more, so the analysis is done again without it.
+        drops: Optional[List[dict]] = None if strict else []
+        while True:
+            surrogate_files = sorted({
+                located[("component", name)]
+                for name in {s.name for s in catalog} | {SETUP_COMPONENT, CONTROL_COMPONENT} | {s.surrogate for s in manifest.substitutions}
+                if ("component", name) in located
+            })
+            # Instances and subtopologies the manifest adds are defined in the simulation
+            # project (or wherever the FPP tools find them): read their definitions too
+            simulator_files = sorted({
+                located[("instance", name)]
+                for name in manifest.simulators.instances + manifest.simulators.topologies
+                if ("instance", name) in located
+            })
+            sources = top_fpp + [f for f in surrogate_files + simulator_files if f not in top_fpp]
+            sources = list(dict.fromkeys(sources))
+            try:
+                model = fpp.analyze(work, fpp.depend(work, sources) + sources)
+            except WstsError as error:
+                if simulator_files and re.search(r"base ID \d+ for instance", str(error)):
+                    # FPP checks IDs across every instance it reads
+                    raise WstsError(
+                        f"{error}\n\nA simulator instance and another instance use the same IDs. Flight IDs do not "
+                        "move: give the simulator instance a base id that is free, in its definition in the "
+                        "simulation project."
+                    ) from None
+                raise
 
-        local = [t for t in model.topologies.values() if t.file in top_fpp or t.file.parent == top_dir]
-        if manifest.topology:
-            local = [t for t in local if t.name == manifest.topology or t.base_name == manifest.topology]
-        else:
-            local = fpp.deployment_topologies(local)
-        if len(local) != 1:
-            names = ", ".join(t.name for t in local) or "none"
-            raise WstsError(f"expected exactly one topology in {top_dir}, found: {names}. Set 'topology' in the manifest.")
-        topology = local[0]
+            local = [t for t in model.topologies.values() if t.file in top_fpp or t.file.parent == top_dir]
+            if manifest.topology:
+                local = [t for t in local if t.name == manifest.topology or t.base_name == manifest.topology]
+            else:
+                local = fpp.deployment_topologies(local)
+            if len(local) != 1:
+                names = ", ".join(t.name for t in local) or "none"
+                raise WstsError(f"expected exactly one topology in {top_dir}, found: {names}. Set 'topology' in the manifest.")
+            topology = local[0]
 
-        # Wsts.SimRegister named for a component with port types of its own is written for it
-        manifest, adapted = adapt_register_surrogates(model, manifest, topology, output)
-        plan = make_plan(model, manifest, catalog, topology, roots, settings.framework_path, adapted,
-                         [*(manifest.resolve(d, project_root) for d in manifest.build_on_host), deployment_dir, top_dir])
-        plan.warnings[:0] = early_warnings
+            check_requires(manifest, model, topology)
+            manifest = prune_flight_names(manifest, topology, drops)
+            named_substitutions = manifest.substitutions
+            # Wsts.SimRegister named for a component with port types of its own is written for it
+            manifest, adapted = adapt_register_surrogates(model, manifest, topology, output)
+            reanalyse = False
+            while True:
+                try:
+                    plan = make_plan(model, manifest, catalog, topology, roots, settings.framework_path, adapted,
+                                     [*(manifest.resolve(d, project_root) for d in manifest.build_on_host),
+                                      deployment_dir, top_dir])
+                    break
+                except MissingFlightName as miss:
+                    if drops is None:
+                        raise WstsError(str(miss)) from None
+                    manifest, reanalyse = drop_entry(manifest, miss, model, topology, drops)
+                    if reanalyse:
+                        break
+            if not reanalyse:
+                break
+            # Analysed again, the model has no adapted surrogates: they are written again from the names given
+            manifest = dataclasses.replace(manifest, substitutions=named_substitutions)
+        manifest = prune_setup(manifest, model, topology, plan.sim, drops)
+        plan.skipped = drops or []
+        for drop in plan.skipped:
+            if drop["key"] in ("models", "simulators.topologies", "simulators.instances"):
+                plan.fidelity_notes.append(
+                    f"{drop['key']} '{drop['name']}' is not simulated: it depends on '{drop['missing']}', which is not in "
+                    f"topology {topology.name}. Flight software that would talk to it finds nothing there.")
+        plan.warnings[:0] = early_warnings + drop_warnings(plan.skipped)
         capacity: Dict[str, dict] = {}
         if plan.sim.added:
             tables = {}

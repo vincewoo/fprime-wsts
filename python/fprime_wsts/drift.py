@@ -201,6 +201,12 @@ def diff_reports(old: dict, new: dict) -> List[dict]:
                         lambda v: f"{v[0]} on {v[1]} ({v[2]})")
     changes += _compare("links", _keyed(old.get("links"), "link", ("endpoint", "peer")),
                         _keyed(new.get("links"), "link", ("endpoint", "peer")), lambda v: f"{v[0]} <-> {v[1]}")
+    changes += _compare("left out", _keyed(old.get("skipped"), "name", ("key", "missing")),
+                        _keyed(new.get("skipped"), "name", ("key", "missing")),
+                        lambda v: f"{v[0]}, {v[1]} not in the flight topology",
+                        decide_added=lambda k, v: (f"flight no longer has '{v[1]}': the manifest entry is left out. If "
+                                                   "flight should still have it, name it under `requires`"),
+                        decide_removed=lambda k, v: f"flight has '{v[1]}' again: the entry is simulated again")
     changes += _compare("register blocks",
                         _keyed(old.get("register_blocks"), "instance", ("endpoint", "flight_component", "model")),
                         _keyed(new.get("register_blocks"), "instance", ("endpoint", "flight_component", "model")),
@@ -282,7 +288,7 @@ def diff_reports(old: dict, new: dict) -> List[dict]:
                         _keyed(new.get("host_requirements", {}).get("modules"), "module", ("instances",)),
                         lambda v: "", decide_added=lambda k, v: "run check-host before building")
     covered = {"topology", "flight_toolchain", "bridge", "substitutions", "kept_hardware_instances", "models",
-               "links", "register_blocks", "simulators", "project_modules", "libraries", "stub_variants",
+               "links", "skipped", "register_blocks", "simulators", "project_modules", "libraries", "stub_variants",
                "testing_variants", "dictionary", "time", "capacity", "warnings", "fidelity_notes",
                "host_requirements", "_dir"}
     for key in sorted((set(old) | set(new)) - covered):
@@ -501,12 +507,15 @@ def drift(target: Path, executable: Optional[List[str]] = None) -> dict:
         projects.setdefault(str(project), project)
     result["flight"] = [flight_state(p, since) for p in projects.values()]
     result["toolkit"] = toolkit_state(sim_root)
-    if not checked.get("generates") and output is not None:
+    # Generation fails on a name flight no longer has, or (by default) leaves out what depends on it
+    left_out = " ".join(drop.get("reason", "") for report in (checked.get("reports") or {}).values()
+                        for drop in report.get("skipped", []))
+    if (not checked.get("generates") or left_out) and output is not None:
         try:
             old = load_reports(output)
         except WstsError:
             old = {}
-        hints = suggest_instances(checked.get("error", ""), old, projects.values())
+        hints = suggest_instances(checked.get("error", "") + " " + left_out, old, projects.values())
         if hints:
             result["generation"]["hints"] = hints
     return result
@@ -526,6 +535,9 @@ def render(d: dict) -> str:
         out += [f"- `{k}`: {n}" for k, n in g["files_changed"].items()] + [""]
     for note in g.get("notes", []):
         out.append(f"> {note}")
+    if g.get("generates") and g.get("hints"):
+        out += ["Manifest entries are left out for flight names this topology lacks:", ""]
+        out += [f"- {hint}" for hint in g["hints"]] + [""]
     for name, element in (d.get("elements") or {}).items():
         label = name or "deployment"
         if element.get("change"):

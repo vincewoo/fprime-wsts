@@ -6,7 +6,13 @@ without it, tests attach to a simulation that is already running.
 
 For a system of several elements give `--wsts-system <dir>` instead and use the
 `wsts_system` fixture: the GDS then runs on the ground element with the merged dictionary.
+
+`@pytest.mark.wsts_requires("sensorUartDriver", ...)` skips a test when `generate` left out
+what depends on one of the names (the flight branch lacks it), or something by that name
+(a simulator, a model, a link): see `skipped` in the report.
 """
+
+import json
 
 from pathlib import Path
 
@@ -35,6 +41,9 @@ def pytest_addoption(parser):
 def pytest_configure(config):
     """With --wsts-auto-ports the GDS started here and fprime-gds's test API (its
     `fprime_test_api` fixture, which reads these options) meet on sockets of this session"""
+    config.addinivalue_line(
+        "markers", "wsts_requires(*names): skip the test when the simulation left out what depends on one of these "
+                   "flight names, or something by that name (fprime-wsts generate: 'skipped' in the report)")
     _check_toolkit(config)
     config._wsts_zmq = None
     if config.getoption("--wsts-auto-ports") and config.getoption("--wsts-gds"):
@@ -73,6 +82,65 @@ def pytest_unconfigure(config):
 
     for url in getattr(config, "_wsts_zmq", None) or []:
         shutil.rmtree(Path(url[len("ipc://"):]).parent, ignore_errors=True)
+
+
+def skipped_entries(directory: Path) -> list:
+    """What `generate` left out of a generated deployment or system: the `skipped` entries of each
+    report (with `element` for a system) and the links a system left out (`key: links`)"""
+    directory = Path(directory)
+    report = directory / "wsts-report.json"
+    if report.is_file():
+        return list(json.loads(report.read_text()).get("skipped", []))
+    description = directory / "wsts-system.json"
+    if not description.is_file():
+        return []
+    system = json.loads(description.read_text())
+    found = [{"key": "links", "name": link["name"], "missing": link["missing"], "element": None}
+             for link in system.get("skipped_links", [])]
+    for element in system.get("elements", []):
+        report = directory / element["directory"] / "wsts-report.json"
+        if report.is_file():
+            found += [{**entry, "element": element["name"]}
+                      for entry in json.loads(report.read_text()).get("skipped", [])]
+    return found
+
+
+def skipped_for(names, entries: list) -> list:
+    """The entries that a test needing `names` cannot do without: one whose missing flight name
+    is among them, or one named by them"""
+    def short(name: str) -> str:
+        return str(name).rsplit(".", 1)[-1]
+
+    wanted = {str(name) for name in names} | {short(name) for name in names}
+    return [entry for entry in entries
+            if {str(entry.get("missing")), short(entry.get("missing", "")), str(entry.get("name"))} & wanted]
+
+
+def _session_directory(config) -> Path:
+    directory = config.getoption("--wsts-deployment") or config.getoption("--wsts-system")
+    return Path(directory) if directory else None
+
+
+def pytest_runtest_setup(item):
+    marker = item.get_closest_marker("wsts_requires")
+    if marker is None:
+        return
+    directory = _session_directory(item.config)
+    if directory is None:
+        return  # attached to a simulation started elsewhere: nothing to read
+    hits = skipped_for(marker.args, skipped_entries(directory))
+    if hits:
+        hit = hits[0]
+        pytest.skip(f"the simulation left out {hit['key']} '{hit['name']}': {hit['missing']} is not in the flight "
+                    "topology")
+
+
+@pytest.fixture(scope="session")
+def wsts_skipped(request) -> list:
+    """What `generate` left out of the simulation under test because the flight topology lacks a
+    name it depends on (empty when nothing was, or when no directory is given)"""
+    directory = _session_directory(request.config)
+    return skipped_entries(directory) if directory else []
 
 
 @pytest.fixture(scope="session")

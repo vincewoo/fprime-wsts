@@ -29,14 +29,16 @@ Each fix belongs in one of three places:
 | `deployment X has no main()` | The target OS starts it | Add [`main:`](manifest.md#start-a-deployment-that-has-no-main) |
 | `expected exactly one topology in …` | `Top/` defines several | `topology: <Module.Name>` |
 | `… has no Top directory, and no single directory …` | `deployment` is not the deployment's directory, or its topology is in a directory the generator cannot pick | Fix `deployment:` (relative to the flight project) and `project:` (relative to the manifest), or name the directory with `topology_dir:` |
-| `manifest names instance 'x', which is not in topology` | Typo, or a name from another deployment | Qualified names (`SensorLink.uart`) always work |
+| `manifest names instance 'x', which is not in topology` (only with `--strict`; otherwise a warning that leaves the entry out) | Typo, a name from another deployment, or a flight branch without it | Qualified names (`SensorLink.uart`) always work. For a branch without it, generate without `--strict`: [several flight branches](manifest.md#one-manifest-for-several-flight-branches) |
+| `manifest requires instance 'x', which is not in topology` | `requires` names an instance this flight branch lacks | This manifest is not for this branch; or take it out of `requires` to leave out what depends on it |
+| `devices: D: no surrogate is bound to endpoint 'e'`, `simulators.connections '…': 'x' is neither an instance …`, `link 'l' ends at instance 'x', which is not in topology` (only with `--strict`) | The flight instance behind it is not in this topology | As above: without `--strict` the entry (and what depends on it) is left out |
 | `instance name 'x' is ambiguous` | Two subtopologies have one | Use the qualified name |
 | `instance X (C) cannot build on Linux […] and no surrogate is mapped` | A platform-restricted component outside the catalog | `substitute` with one of the surrogates the message lists, or a project surrogate; or, for flight logic that only a test harness kept off the host, `cmake.build_on_host: [<module dir>]` |
 | `S cannot replace X (C): connected ports it does not serve` | The surrogate's ports differ | `ports: {flightName: surrogateName}`, an empty value to drop a connection, or a mirror surrogate |
 | `Wsts.SimRegister cannot stand in for X: …` | A command or other port on the register interface | `ports: {<port>: }` to drop it, or a mirror surrogate |
 | `surrogate component … was not found` | A project surrogate the analysis cannot see | Is it in the simulation project, named in `catalogs:` or `substitute`, and added by `library.cmake`? FPP names are `Module.Component` |
 | `endpoint 'e' is used by both A and B` | Two instances share a base name | `endpoint:` on one |
-| `model 'm' attaches to endpoint 'e', which no surrogate is bound to` | Wrong endpoint name | The message lists the endpoints |
+| `model 'm' attaches to endpoint 'e', which no surrogate is bound to` | `endpoint: none` on the instance's `substitute` entry; or (only with `--strict`) a wrong endpoint name or a flight branch without the instance | The message lists the endpoints |
 | `… registers CONFIGURATION_OVERRIDES directly` | The override call is in `library.cmake` | Move it to `config/CMakeLists.txt` and `add_fprime_subdirectory()` it |
 | `uses FPP files from the simulation project … but it has no library.cmake` | Simulation modules with no build | Add a `library.cmake` |
 | `simulator instances outside the 'ids' window …` | A simulator's base ID is above the share of IDs that flight software routes to this deployment | Give the simulator a base ID inside the window, above the flight instances' highest ID (the message gives it), or widen `ids` if flight really routes more here |

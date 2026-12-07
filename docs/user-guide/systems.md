@@ -75,6 +75,12 @@ ends cannot be under `keep`, and cannot also have a device model. A link may als
 gpio link, end at a pin a model drives that the element's manifest lists under
 `gpio_endpoints`: see [Links](../systems.md) in the reference.
 
+A link with an end that is not in its element's topology (a flight branch without that
+driver) is left out, with a warning: the element without the end has nothing for it, and the
+other keeps its driver's surrogate with nothing on its endpoint, as if the other computer
+were off. `wsts-system.json` lists it under `skipped_links` and not under `links`, so a run
+does not wait for it to come up. `fprime-wsts generate --strict` makes it an error.
+
 **ID windows.** `ids` is the range of IDs that flight software routes to an element. Each
 element's `wstsControl` is placed inside its window, so its commands are routed to it
 like any other, and stay distinct in the merged dictionary. Without `ids`, each sits just

@@ -280,7 +280,7 @@ def test_every_instance_of_a_component_can_be_named(tmp_path):
 ])
 def test_errors(tmp_path, changes, message):
     with pytest.raises(WstsError, match=f"(?s){message}"):
-        generate(MISSION, payload(keep=["hubDriver"], **changes), tmp_path / "out")
+        generate(MISSION, payload(keep=["hubDriver"], **changes), tmp_path / "out", strict=True)
 
 
 @needs_fpp

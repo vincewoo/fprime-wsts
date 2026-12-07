@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Set, Tuple
 
 from . import fpp
-from .fpp import WstsError
+from .fpp import MissingFlightName, WstsError
 from .manifest import ClockSpec, ConnectionSpec, DeviceSpec, Manifest
 
 CYCLE_SOURCE = "Wsts.SimCycle"
@@ -284,10 +284,10 @@ class _Ends:
                     f"{', '.join(sorted(exported)) or 'none'}"
                 )
             return (*exported[port], f"{fpp_name(matches[0], self.topology)}.{fpp_name(port)}")
-        raise WstsError(
+        raise MissingFlightName(
             f"{where}: '{owner}' is neither an instance of the topology (flight or added by 'simulators') nor a "
-            "subtopology that exports ports. Use the qualified instance name."
-        )
+            "subtopology that exports ports. Use the qualified instance name.",
+            "simulators.connections", spec, spec.text, owner)
 
 
 def plan_connections(sim: SimulatorPlan, model: fpp.Model, manifest: Manifest, topology: fpp.Topology,
@@ -485,10 +485,10 @@ def plan_devices(sim: SimulatorPlan, model: fpp.Model, manifest: Manifest, topol
                 f"instance of {' or '.join(sorted(DEVICE_ADAPTERS))} and name that instance here."
             )
         if spec.endpoint not in endpoints:
-            raise WstsError(
+            raise MissingFlightName(
                 f"{where}: no surrogate is bound to endpoint '{spec.endpoint}'. Endpoints: "
-                f"{', '.join(sorted(endpoints)) or 'none'}"
-            )
+                f"{', '.join(sorted(endpoints)) or 'none'}",
+                "devices", spec, spec.instance, spec.endpoint)
         bound, endpoint_is = endpoints[spec.endpoint]
         if kind != endpoint_is:
             if endpoint_is == "other":

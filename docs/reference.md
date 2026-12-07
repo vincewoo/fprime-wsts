@@ -83,6 +83,9 @@ topology_dir: Payload            # the directory of the topology, relative to th
 output: wsts/Payload              # default: wsts/<deployment> in the simulation project, else in the flight project
 
 keep: [comDriver]                # instances never substituted (see "Instance names")
+requires: [sensorMgr]            # flight names that must be in the topology; a missing one is an error. Other
+                                 # flight names that are missing only leave out what depends on them (--strict:
+                                 # an error). An instance, or {component: Vendor.SensorMgr}
 gpio_endpoints: [ppsOut]         # GPIO endpoints with no surrogate: a model or `setup` code drives them through the
                                  # bus, and a gpio link of a system may end at one (see "Links" in systems.md)
 substitute:                      # explicit choices; override the catalog
@@ -178,7 +181,8 @@ main:
   stop: stop()
 setup:                           # C++ run by the generated set-up once the surrogates are bound and the
   headers: [Proj/Dma/Dma.hpp]    # models attached, before the runtime starts. Or just `setup: |` with the text
-  code: |
+  code: |                        # or a list of pieces: text, or {code, requires: [...]}, kept only when every
+                                 # name it requires is in the topology or a simulator that is not left out
     Wsts::Dma::addRegion(Proj::Dma::hostBase(), Proj::Dma::physicalBase(), Proj::Dma::size());
 cmake:
   extra_subdirectories: [Lib/Math]   # modules with no FPP model that components depend on
@@ -223,6 +227,13 @@ an instance (`keep`, `substitute: - instance:`, the ends of a system's `links`) 
 - the qualified name, which always works: `SensorLink.uart`;
 - the base name, or any trailing part of the qualified name, when exactly one instance
   ends with it: `uart`. A name that fits several instances is an error that lists them.
+
+A flight name that is not in the topology leaves out what depends on it (a `keep` or
+`substitute` entry, a model or device on its endpoint with the simulator the device serves, a
+connection, a link, a `setup.code` piece that `requires` it), with a warning and an entry
+under `skipped` in the report: `{key, name, missing, reason}`, and `because` on what went with
+another entry. Names under `requires` must be there; `generate --strict` makes every such
+name an error. See [several flight branches](user-guide/manifest.md#one-manifest-for-several-flight-branches).
 
 Catalog `replaces` entries match by component, so they apply to subtopology instances
 without being asked. The report, the dictionary differences and `wstsBind` calls use

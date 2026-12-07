@@ -245,9 +245,13 @@ def _element_manifests(system: SystemManifest) -> Dict[str, Manifest]:
 
 
 def generate_system(system: SystemManifest, output: Optional[Path] = None, check: bool = False,
-                    project: Optional[Path] = None) -> SystemResult:
+                    project: Optional[Path] = None, strict: bool = False) -> SystemResult:
     """Generate the simulated deployment of every element, and the description of the
-    system that `fprime-wsts run` starts from"""
+    system that `fprime-wsts run` starts from.
+
+    A link with an end that is not in its element's topology is left out (with `strict`, that
+    is an error): the element that lacks it has no end, and the other keeps its driver's
+    surrogate with nothing on its endpoint, as if the other computer were off."""
     if output is None:
         output = system.root / (system.output or f"wsts/{system.name}")
     given = output
@@ -260,15 +264,31 @@ def generate_system(system: SystemManifest, output: Optional[Path] = None, check
     # The elements are generated below the resolved path: said once, for the system
     if os.path.abspath(given) != str(output):
         result.notices.append(symlink_notice(given, output))
-    for element in system.elements:
+    def generate_element(element: ElementSpec) -> None:
         manifest = manifests[element.name]
         root = project or manifest.project_root() or find_project(element.manifest.parent)
         try:
-            generated = generate(root, manifest, output / element.name, check=check)
+            result.elements[element.name] = generate(root, manifest, output / element.name, check=check, strict=strict)
         except WstsError as error:
             raise WstsError(f"element '{element.name}': {error}") from None
-        result.elements[element.name] = generated
-        result.changed += [f"{element.name}/{name}" for name in generated.changed]
+
+    for element in system.elements:
+        generate_element(element)
+    # Links an element left out, its end not in its topology: the other end is generated again without the link
+    dropped: Dict[str, Tuple[str, str]] = {}  # link -> (element that lacks its end, the instance named)
+    for name, generated in result.elements.items():
+        for drop in generated.report.get("skipped", []):
+            if drop["key"] == "links":
+                dropped[drop["name"]] = (name, drop["missing"])
+    for element in system.elements:
+        ends = [end for end in manifests[element.name].links
+                if end.link in dropped and dropped[end.link][0] != element.name]
+        if ends:
+            for end in ends:
+                end.dropped = True
+            generate_element(element)
+    for name, generated in result.elements.items():
+        result.changed += [f"{name}/{changed}" for changed in generated.changed]
 
     # The merged dictionary identifies items by ID: two wstsControl instances with the same
     # base ID would become one. An element left out of it (gds: false) cannot collide.
@@ -295,7 +315,17 @@ def generate_system(system: SystemManifest, output: Optional[Path] = None, check
         from . import dynamics
 
         where = str(system.path) if system.path else "system manifest"
-        dynamics.check_targets(system.dynamics, where, {name: g.report for name, g in result.elements.items()})
+        try:
+            dynamics.check_targets(system.dynamics, where, {name: g.report for name, g in result.elements.items()})
+        except WstsError as error:
+            # A plant's target may be what was left out for a flight name an element lacks: say so
+            left_out = [f"{name}: {drop['key']} '{drop['name']}': {drop['reason']}"
+                        for name, generated in result.elements.items()
+                        for drop in generated.report.get("skipped", []) if not drop.get("because")]
+            if not left_out:
+                raise
+            raise WstsError(f"{error}\n\nLeft out for flight names the topology lacks (--strict makes these the "
+                            "errors):\n  " + "\n  ".join(left_out)) from None
         plants = dynamics.relocate(system.dynamics, lambda path: (system.root / path).resolve(),
                                    lambda path: os.path.relpath(path, output))
     result.description = {
@@ -329,8 +359,12 @@ def generate_system(system: SystemManifest, output: Optional[Path] = None, check
                     for side, (element, _) in (("a", link.a), ("b", link.b))
                 },
             }
-            for link in system.links
+            for link in system.links if link.name not in dropped
         ],
+        # Written only when a link was left out, so descriptions of systems without one stay as they were
+        **({"skipped_links": [{"name": name, "missing": f"{element}.{instance}"}
+                              for name, (element, instance) in dropped.items()]}
+           if dropped else {}),
         # Written only when there are plants, so descriptions of systems without them stay as they were
         **({"dynamics": plants} if plants else {}),
     }

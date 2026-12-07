@@ -31,6 +31,27 @@
       },
       "description": "Instances never substituted, e.g. the ground link (comDriver)"
     },
+    "requires": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "component": {
+                "type": "string"
+              }
+            },
+            "required": ["component"],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "description": "Flight names the manifest is not used without: a missing one is an error. Other flight names the topology lacks only leave out what depends on them (generate --strict makes those errors too). An instance name, or {component: <qualified name>}, met by any instance of it"
+    },
     "gpio_endpoints": {
       "type": "array",
       "items": {
@@ -430,7 +451,52 @@
           "type": "object",
           "properties": {
             "code": {
-              "type": "string"
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "oneOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "code": {
+                            "type": "string"
+                          },
+                          "requires": {
+                            "type": "array",
+                            "items": {
+                              "oneOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "component": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": ["component"],
+                                  "additionalProperties": false
+                                }
+                              ]
+                            }
+                          }
+                        },
+                        "required": ["code"],
+                        "additionalProperties": false
+                      }
+                    ]
+                  }
+                }
+              ],
+              "description": "C++ text, or a list of pieces: C++ text, or {code, requires}, left out when a name it requires is not in the topology"
             },
             "headers": {
               "type": "array",
