@@ -112,14 +112,51 @@ What to know:
   every time. That makes a recording something to compare against after a change.
 - The fixed order is not the flight scheduler's: tasks run in the order of their queues,
   whatever their priorities, and none preempts another.
-- A project's own time component still gives the host's clock unless its surrogate asks
-  the simulation (`Wsts::Control::flightTime`, as the example's
-  `SensorSim/SimTime/SimTime.cpp` does); `Svc.PosixTime`, `Svc.ChronoTime` and
-  `Svc.OsTime` are replaced for you. The report flags a surrogate that reads the host's clock.
+- A project's own time component still gives the host's clock if it reads a monotonic
+  clock or hardware, unless its surrogate asks the simulation (`Wsts::Control::flightTime`,
+  as the example's `SensorSim/SimTime/SimTime.cpp` does); the wall clock is simulated time
+  (see [Flight software's clock](#flight-softwares-clock)), and `Svc.PosixTime`,
+  `Svc.ChronoTime` and `Svc.OsTime` are replaced for you. The report flags a surrogate that
+  reads the host's clock.
 - A whole system is not stepped yet (`run --stepped` refuses one): step one element
   through its bridge.
 
 The design, and what is still to come, is in [Stepped time](../stepped-time.md).
+
+## Flight software's clock
+
+Flight software may set its wall clock: a time manager that takes the time from the ground
+or a GPS receiver calls `clock_settime`, `settimeofday` or `adjtime`, and VxWorks code
+calls `tickSet`. On the target that is its own clock. A simulated deployment never sets the
+workstation's clock, even when it runs as root:
+
+- Every simulated deployment is linked with wrappers of the C library's clock calls
+  (`Wsts/Os/HostClock.cpp`). Setting `CLOCK_REALTIME` succeeds, as on the target, and moves
+  an offset that the simulation keeps; the host's clock does not move.
+- Every reading of the wall clock (`clock_gettime(CLOCK_REALTIME)`, `gettimeofday`, `time`,
+  `timespec_get`, `std::chrono::system_clock`) gives flight software's clock: the host's
+  clock in real time, simulated time in stepped time, plus that offset. `Wsts.SimTime` and
+  `Os::RawTime` (of `CLOCK_REALTIME`, its default) give the same, so event and telemetry
+  time stamps jump as they would on the target. Monotonic clocks are not moved, on the
+  target either.
+- A wait until an absolute time of the wall clock (`sem_timedwait`,
+  `pthread_cond_timedwait`, `std::condition_variable::wait_until` of `system_clock`,
+  `clock_nanosleep` with `TIMER_ABSTIME`, …) lasts as long as it would have: a jump forward
+  does not end it at once, a jump back does not make it last a day.
+- `adjtime` and `adjtimex` steps move the clock at once; a slew is not reproduced.
+- The process gives up the privilege to set the host's clock (`CAP_SYS_TIME`) before
+  anything runs, so a call the wrappers do not reach (code in a shared library, a system
+  call of its own) fails with `EPERM` instead of moving the host's clock.
+- `Wsts.SimTime`'s `SetCurrentTime` command, and `set_epoch`, set an epoch of that component,
+  as `Svc.OsTime` does: its time stamps are kept from there, and the wall clock is not moved.
+- `status()["clock_offset_ns"]` is how far flight software has moved its clock, and each
+  move is a WSTS log event. The VxWorks shim's `tickSet` changes what `tickGet` reports from
+  then on; delays and time-outs, counted from when they start, are not moved.
+- The report's Time section lists the code that sets the clock (`time.sets_clock`).
+
+Simulated time, the ticks, links, signals and the conductor of a system keep their own time:
+none of them is moved. Wrapping needs Linux, glibc 2.30 or later and a GNU-compatible linker,
+and reaches what is linked statically into the executable (the default for F´ modules).
 
 ## Faults
 

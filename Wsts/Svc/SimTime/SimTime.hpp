@@ -5,6 +5,7 @@
 #ifndef WSTS_SIM_TIME_HPP
 #define WSTS_SIM_TIME_HPP
 
+#include <Os/Mutex.hpp>
 #include <Os/RawTime.hpp>
 #include <Wsts/Svc/SimTime/SimTimeComponentAc.hpp>
 
@@ -16,8 +17,9 @@ class SimTime final : public SimTimeComponentBase {
     ~SimTime() = default;
 
     //! Stand-in for Svc.OsTime's set_epoch(), which a flight topology's set-up code calls
-    //! directly. The epoch is recorded and otherwise ignored: SimTime stays the time
-    //! authority, the host's clock in real time and simulated time in stepped time
+    //! directly. From then on time is the epoch plus the raw time elapsed since `os_time`, as
+    //! Svc.OsTime gives it. The raw time is flight software's wall clock (Wsts::SimRawTime):
+    //! simulated time in stepped time, so two runs stamp alike
     void set_epoch(const Fw::Time& fw_time, const Os::RawTime& os_time);
 
   private:
@@ -25,7 +27,10 @@ class SimTime final : public SimTimeComponentBase {
     void setEpoch_handler(FwIndexType portNum, const Fw::Time& fw_time, const Os::RawTime& os_time) override;
     void SetCurrentTime_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, U32 seconds_now) override;
 
-    Fw::Time m_epoch;
+    Os::Mutex m_epochLock;
+    Fw::Time m_epoch;        //!< the time at m_epochRaw
+    Os::RawTime m_epochRaw;
+    bool m_epochValid;       //!< an epoch was set: time is kept from it, as Svc.OsTime does
 };
 
 }  // namespace Wsts

@@ -348,9 +348,10 @@ the same from its trial generation, before a manifest is written. The code is in
 | | |
 |---|---|
 | What is read | The kept components of the topology (flight project and flight libraries), the simulation project's surrogates and its simulators: the C and C++ files their module's `CMakeLists.txt` names, in the variant the build takes (`cmake.stub_variants`), or every such file of the directory when it names none. Comments and string literals are left out. Text only: the report is the same on every machine |
-| What is not | The framework's components go through the OSAL; the few that do not are known by name (socket, serial and GPIO drivers, `Svc.PosixTime`, `Svc.ChronoTime`, `Svc.OsTime`, `Svc.LinuxTimer`, `Svc.SystemResources`) and listed with what they do when they are kept. The toolkit's own components are not read |
+| What is not | The framework's components go through the OSAL; the few that do not are known by name (socket, serial and GPIO drivers, `Svc.LinuxTimer`, `Svc.SystemResources`) and listed with what they do when they are kept. `Svc.PosixTime`, `Svc.ChronoTime` and `Svc.OsTime` read the wall clock, which is simulated time. The toolkit's own components are not read |
 | Sleeps on the wall clock | `sleep`, `usleep`, `nanosleep`, `std::this_thread::sleep_for`, `taskDelay`, `Os::Task::delay`: *slower*, the result the same |
-| Reads the host's clock | `clock_gettime`, `gettimeofday`, `time(NULL)`, `std::chrono` clocks: *not repeatable* |
+| Reads the host's clock | `clock_gettime` of a clock other than `CLOCK_REALTIME` or `CLOCK_TAI`, `std::chrono::steady_clock`, `ftime`: *not repeatable*. The wall clock (`CLOCK_REALTIME`, `gettimeofday`, `time`, `std::chrono::system_clock`) is flight software's own, simulated time in stepped time, and is not listed |
+| Sets the clock | `clock_settime`, `settimeofday`, `adjtime`, `adjtimex`, `tickSet`: listed apart (`time.sets_clock`), as they cost stepped time nothing: they move flight software's clock, never the host's |
 | Reads the state of the host | `Svc.SystemResources`: *not repeatable* |
 | Waits on a device or socket | `select`, `poll`, `recv` and the like: *not repeatable* (what arrives is outside input) |
 | Starts a thread outside `Os::Task` | `pthread_create`, `std::thread`, `std::async`, `taskSpawn`: *not repeatable* (its work is not counted and does not take the turn) |

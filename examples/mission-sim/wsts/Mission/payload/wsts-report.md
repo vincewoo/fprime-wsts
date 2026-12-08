@@ -54,7 +54,7 @@ F´ components that the simulation adds to the topology. They are not in the fli
 **Capacity used by the simulated topology:**
 
 - Command registration ports: 10 of 30 (`CmdDispatcherComponentCommandPorts`)
-- Opcodes: 33 of 80 (`CMD_DISPATCHER_DISPATCH_TABLE_SIZE` in `../../../config/CommandDispatcherImplCfg.hpp`)
+- Opcodes: 34 of 80 (`CMD_DISPATCHER_DISPATCH_TABLE_SIZE` in `../../../config/CommandDispatcherImplCfg.hpp`)
 - Parameters: 0 of 25 (`PRMDB_NUM_DB_ENTRIES` in `../../../../../lib/fprime/default/config/PrmDbImplCfg.hpp`)
 
 ## Register blocks
@@ -248,10 +248,17 @@ Register interface components replaced at their ports: the flight drivers above 
 - Tick source: `Payload.linuxTimer`
 - Epoch of simulated time: 2000-01-01T00:00:00Z
 - Time source: `Payload.posixTime` (`Svc.PosixTime`), replaced by `Wsts.SimTime`: the host's clock in real time, simulated time in stepped time
+- Wall clock: flight software's own. What flight software sets (`clock_settime`, `settimeofday`, `adjtime`, a time component's `SetCurrentTime`) moves its clock, never the host's
 
 **Code that waits on the host** (read from the sources of the components this deployment builds; what each costs in stepped time):
 
 Nothing in the sources of the components this deployment builds waits on the host, as far as their text shows: stepped time should work, and two stepped runs record the same bytes.
+
+**Code that sets the clock** (read from the same sources). In a simulated deployment it sets flight software's own wall clock, never the host's: every reading of the wall clock, the time stamps of `Wsts.SimTime` and `Os::RawTime` move with it, and the host's clock is not touched (the process also gives up the privilege to set it). `status` shows how far it was moved (`clock_offset_ns`).
+
+| Instances | Component | Module | Calls |
+|---|---|---|---|
+| `Payload.instrument` | `Components.Instrument` (flight code) | `../../../../mission/Components/Instrument` | `clock_settime` at `../../../../mission/Components/Instrument/Instrument.cpp:27` |
 
 ## Fidelity notes
 

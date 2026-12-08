@@ -202,6 +202,17 @@ version, unset `JAVA_HOME` so the bundled JRE is used.
   `Wsts_Os_Task` and the shim): for any other thread the piece ends at once. Never touch the
   turn (`Activity::enter`, `awaitTurn`, `poke`) with the kernel's mutex held: the turn asks
   waiters whether they are ready under its own mutex, and they take the kernel's.
+- Flight software's wall clock (`Wsts/Os/HostClock.cpp`, `docs/user-guide/control.md`): a
+  deployment links `Wsts_Os_HostClock` whole, whose `INTERFACE` link options `--wrap` the C
+  library's clock calls and `std::chrono::system_clock::now`. Setting `CLOCK_REALTIME` moves
+  `Control`'s offset (`setFlightTimeNs`, `shiftFlightTime`), never the host's clock, and
+  `Control::flightTimeNs()` (the host's clock or simulated time, plus the offset) is what every
+  reading gives; absolute time-outs go through `Control::hostDeadlineNs`. The process drops
+  `CAP_SYS_TIME` before `main`. Simulated time, `elapsedNs()` and links are never moved by the
+  offset. `--wrap` renames every reference in the link, toolkit code included: simulation code
+  that needs the host's own clock calls `Control::hostRealtimeNs()` (or a monotonic clock), and a
+  new wrapper goes in the list of `Wsts/Os/CMakeLists.txt` too. `Wsts.SimTime`'s
+  `SetCurrentTime`/`set_epoch` keep an epoch of the component, as `Svc.OsTime` does.
 - A simulation project pins the toolkit as a git submodule, `lib/fprime-wsts` (`toolkit.py`,
   added by `init` and `survey.py --starter-dir`). The generator writes paths relative to the
   toolkit that runs (`TOOLKIT_ROOT`), so `cli.main` hands a command on such a project to the

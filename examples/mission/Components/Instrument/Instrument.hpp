@@ -13,6 +13,7 @@ class Instrument final : public InstrumentComponentBase {
   private:
     void run_handler(FwIndexType portNum, U32 context) override;
     void TAKE_SAMPLE_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, U8 gain) override;
+    void SYNC_CLOCK_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, U32 seconds) override;
 
     U32 m_samples;
     U32 m_uptime;

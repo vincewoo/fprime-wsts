@@ -46,7 +46,7 @@ by it stays out of the simulated build, as before.
 | `msgQLib.h` | `msgQCreate`, `msgQSend`, `msgQReceive`, `msgQNumMsgs`, `msgQDelete`; `MSG_Q_FIFO`, `MSG_Q_PRIORITY`, `MSG_PRI_NORMAL`, `MSG_PRI_URGENT` |
 | `wdLib.h` | `wdCreate`, `wdStart`, `wdCancel`, `wdDelete` |
 | `sysLib.h` | `sysClkRateGet`, `sysClkRateSet` |
-| `tickLib.h` | `tickGet`, `tick64Get` |
+| `tickLib.h` | `tickGet`, `tick64Get`, `tickSet`, `tick64Set` (the count `tickGet` reports from then on; delays and time-outs are not moved) |
 | `intLib.h` | `intContext`, `intLock`, `intUnlock` |
 | `logLib.h` | `logMsg` |
 | `errnoLib.h` | `errnoGet`, `errnoSet` |

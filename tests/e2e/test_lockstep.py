@@ -63,6 +63,41 @@ def test_a_command_crosses_the_hub_and_its_events_come_back_in_lockstep(gds, loc
     assert event.get_display_text().endswith("taken at gain 5")
 
 
+def test_flight_software_sets_its_clock_in_simulated_time(gds, lockstep):
+    """In stepped time Payload's wall clock is simulated time: SYNC_CLOCK (clock_settime) moves
+    it from there, to the microsecond, and the workstation's clock not at all"""
+    epoch = 946684800  # 2000-01-01T00:00:00Z: the example sets no other epoch
+
+    def sync(seconds):
+        gds.send_command("Payload.instrument.SYNC_CLOCK", [seconds])
+        for _ in range(50):
+            lockstep.step(seconds=0.2)
+            if events_seen(gds, "ClockSynced"):
+                break
+        return gds.assert_event("Payload.instrument.ClockSynced", [seconds], timeout=T).get_time()
+
+    lockstep.step(seconds=0.5)
+    host = time.time()
+    target = 1893456000  # 2030-01-01
+    try:
+        stamp = sync(target)
+        assert (stamp.seconds, stamp.useconds) == (target, 0), "set in a tick, in which simulated time stands still"
+        assert abs(time.time() - host) < 60, "the workstation's clock did not move"
+        gds.clear_histories()
+        lockstep.step(seconds=1.0)
+        gds.send_command("Payload.instrument.TAKE_SAMPLE", [6])
+        for _ in range(50):
+            lockstep.step(seconds=0.2)
+            if events_seen(gds, "SampleTaken"):
+                break
+        later = gds.assert_event("Payload.instrument.SampleTaken", [None, 6], timeout=T).get_time()
+        assert target + 1 <= later.seconds < target + 30, "it runs on from there in simulated time"
+    finally:
+        status = lockstep["payload"].status()
+        sync(int(epoch + element_seconds(status)))  # back to where it was, within a second
+    assert abs(lockstep["payload"].status()["clock_offset_ns"]) < 2e9
+
+
 def test_a_burst_over_the_hub_is_taken_message_by_message(gds, lockstep):
     """What another element sent between two ticks is delivered at the tick, one message after
     the other, and flight software finishes each before the next comes, as it would on the

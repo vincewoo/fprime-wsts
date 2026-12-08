@@ -9,7 +9,13 @@
 
 #include <algorithm>
 #include <chrono>
+#include <climits>
+#include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+
+#include <sys/syscall.h>
+#include <unistd.h>
 
 namespace Wsts {
 
@@ -57,6 +63,7 @@ JsonObj SimStatus::toJson() const {
     obj.setNum("work", static_cast<std::int64_t>(work)).setNum("busy_ticks", static_cast<std::int64_t>(busyTicks));
     obj.setNum("late_ticks", static_cast<std::int64_t>(lateTicks));
     obj.setBool("stepped", stepped).setReal("sim_seconds", simSeconds);
+    obj.setNum("clock_offset_ns", clockOffsetNs);
     obj.setBool("lockstep", lockstep).setBool("settled", settled);
     obj.setNum("tick_period_ns", static_cast<std::int64_t>(tickPeriodNs));
     if (!stuck.empty()) {
@@ -160,6 +167,7 @@ void Control::reset() {
     m_steppedRate.store(0.0);
     m_stepLimitMs.store(10000);
     m_epochSeconds.store(DEFAULT_EPOCH);
+    m_clockOffsetNs.store(0);
     {
         std::lock_guard<std::mutex> lock(m_gateMutex);
         m_tickOpen = false;
@@ -346,14 +354,74 @@ void Control::removeInbound(Inbound* inbound) {
     m_inbound.erase(std::remove(m_inbound.begin(), m_inbound.end(), inbound), m_inbound.end());
 }
 
-void Control::flightTime(std::uint32_t& seconds, std::uint32_t& microseconds) const {
-    std::uint64_t nanoseconds = 0;
-    if (m_stepped.load()) {
-        nanoseconds = this->simTimeNs();
-    } else {
-        nanoseconds = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count());
+namespace {
+
+int realtimeBySystemCall(clockid_t clock, struct timespec* time) {
+    return static_cast<int>(::syscall(SYS_clock_gettime, clock, time));
+}
+
+std::atomic<Control::HostClockReader> g_hostClockReader{&realtimeBySystemCall};
+
+std::uint64_t addSigned(std::uint64_t base, std::int64_t delta) {
+    if (delta < 0) {
+        const std::uint64_t back = static_cast<std::uint64_t>(-(delta + 1)) + 1u;
+        return back > base ? 0 : base - back;
     }
+    return base + static_cast<std::uint64_t>(delta);
+}
+
+}  // namespace
+
+void Control::setHostClockReader(HostClockReader reader) {
+    g_hostClockReader.store(reader != nullptr ? reader : &realtimeBySystemCall);
+}
+
+std::uint64_t Control::hostRealtimeNs() {
+    struct timespec now = {0, 0};
+    if (g_hostClockReader.load()(CLOCK_REALTIME, &now) != 0 || now.tv_sec < 0) {
+        return 0;
+    }
+    return static_cast<std::uint64_t>(now.tv_sec) * 1000000000ull + static_cast<std::uint64_t>(now.tv_nsec);
+}
+
+std::uint64_t Control::flightTimeNs() const {
+    const std::uint64_t base = m_stepped.load() ? this->simTimeNs() : hostRealtimeNs();
+    return addSigned(base, m_clockOffsetNs.load());
+}
+
+void Control::setFlightTimeNs(std::uint64_t nanoseconds) {
+    const std::uint64_t now = this->flightTimeNs();
+    const std::int64_t delta = nanoseconds >= now ? static_cast<std::int64_t>(nanoseconds - now)
+                                                  : -static_cast<std::int64_t>(now - nanoseconds);
+    this->shiftFlightTime(delta);
+}
+
+void Control::shiftFlightTime(std::int64_t deltaNs) {
+    if (deltaNs == 0) {
+        return;
+    }
+    const std::int64_t offset = m_clockOffsetNs.fetch_add(deltaNs) + deltaNs;
+    char text[160];
+    std::snprintf(text, sizeof text,
+                  "flight software set its clock by %+.6f s (now %+.6f s from the simulation's); the host's is untouched",
+                  static_cast<double>(deltaNs) / 1e9, static_cast<double>(offset) / 1e9);
+    this->post(SimEvent::LOG, "", text);
+}
+
+std::uint64_t Control::hostDeadlineNs(std::uint64_t flightNs) const {
+    if (!m_stepped.load()) {
+        // The same clock, moved: exact, whatever the time of the call
+        const std::int64_t offset = m_clockOffsetNs.load();
+        return addSigned(flightNs, offset == INT64_MIN ? INT64_MAX : -offset);
+    }
+    // Simulated time: what is left of the wait, from now on the host's clock
+    const std::uint64_t now = this->flightTimeNs();
+    const std::uint64_t host = hostRealtimeNs();
+    return flightNs >= now ? host + (flightNs - now) : host;
+}
+
+void Control::flightTime(std::uint32_t& seconds, std::uint32_t& microseconds) const {
+    const std::uint64_t nanoseconds = this->flightTimeNs();
     seconds = static_cast<std::uint32_t>(nanoseconds / 1000000000ull);
     microseconds = static_cast<std::uint32_t>((nanoseconds % 1000000000ull) / 1000ull);
 }
@@ -906,6 +974,7 @@ SimStatus Control::status() {
     }
     status.tickPeriodNs = this->tickPeriodNs();
     status.simSeconds = static_cast<double>(status.tick) * static_cast<double>(status.tickPeriodNs) / 1e9;
+    status.clockOffsetNs = m_clockOffsetNs.load();
     status.stuck = this->stuck();
     status.rate = m_rate.load();
     if (m_stepped.load()) {

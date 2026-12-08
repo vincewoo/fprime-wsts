@@ -431,15 +431,31 @@ STATUS sysClkRateSet(int ticksPerSecond) {
     return Kernel::get().setClockRate(ticksPerSecond) ? OK : ERROR;
 }
 
+namespace {
+//! What tickSet() moved the count that tickGet() reports by (the kernel's own count is not moved)
+std::uint64_t g_tickOffset = 0;  // under the kernel's mutex; wraps as the count does
+}  // namespace
+
 _Vx_ticks64_t tick64Get(void) {
     Kernel& kernel = Kernel::get();
     kernel.ensureClock();
     std::lock_guard<std::mutex> lock(kernel.mutex());
-    return static_cast<_Vx_ticks64_t>(kernel.ticks());
+    return static_cast<_Vx_ticks64_t>(kernel.ticks() + g_tickOffset);
 }
 
 _Vx_ticks_t tickGet(void) {
     return static_cast<_Vx_ticks_t>(tick64Get());
+}
+
+void tick64Set(_Vx_ticks64_t ticks) {
+    Kernel& kernel = Kernel::get();
+    kernel.ensureClock();
+    std::lock_guard<std::mutex> lock(kernel.mutex());
+    g_tickOffset = static_cast<std::uint64_t>(ticks) - kernel.ticks();
+}
+
+void tickSet(_Vx_ticks_t ticks) {
+    tick64Set(static_cast<_Vx_ticks64_t>(ticks));
 }
 
 // ----------------------------------------------------------------------

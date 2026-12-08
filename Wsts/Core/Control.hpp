@@ -43,6 +43,8 @@
 #include <thread>
 #include <vector>
 
+#include <ctime>
+
 #include <Wsts/Core/Bus.hpp>
 
 namespace Wsts {
@@ -132,6 +134,7 @@ struct SimStatus {
     bool settled = false;        //!< stepped time: start-up has settled, the first tick may be taken
     std::uint64_t tickPeriodNs = 0; //!< simulated time one tick covers; 0 while not known
     double simSeconds = 0.0;     //!< simulated time: ticks times the tick period
+    std::int64_t clockOffsetNs = 0; //!< how far flight software has set its wall clock from where it would be
     std::string stuck;           //!< stepped time: where the work of a tick that did not finish is
     double rate = 1.0;
     std::uint32_t activeFaults = 0;
@@ -215,6 +218,36 @@ class Control : public BusObserver {
     std::uint64_t epoch() const { return m_epochSeconds.load(); }
     //! The time flight software is given: simulated time in stepped time, else the host's clock
     void flightTime(std::uint32_t& seconds, std::uint32_t& microseconds) const;
+
+    // ---- Flight software's wall clock (docs/user-guide/control.md, "Flight software's clock") ----
+    //
+    // Flight software may set its wall clock (`clock_settime`, `settimeofday`, a time
+    // component's command). On the target that is its own clock; on a workstation it would be
+    // the host's. A simulated deployment never sets the host's clock: it keeps an offset here
+    // instead, which every view of the wall clock flight software has takes into account
+    // (Wsts.SimTime, Os::RawTime and, through the wrappers of Wsts/Os/HostClock.cpp, the C
+    // library's clocks and std::chrono::system_clock). Simulated time and elapsedNs() are not
+    // moved by it: links, signals, pacing and the conductor keep their own time.
+
+    //! Flight software's wall clock in nanoseconds since 1970: simulated time in stepped time,
+    //! else the host's clock, plus the offset flight software has set it by
+    std::uint64_t flightTimeNs() const;
+    //! Set flight software's wall clock to `nanoseconds` since 1970, now: the offset moves by
+    //! the difference
+    void setFlightTimeNs(std::uint64_t nanoseconds);
+    //! Move flight software's wall clock by `deltaNs` (adjtime, ADJ_SETOFFSET)
+    void shiftFlightTime(std::int64_t deltaNs);
+    std::int64_t clockOffsetNs() const { return m_clockOffsetNs.load(); }
+    //! Where flight software's wall clock reaches `flightNs`, as a time of the host's
+    //! CLOCK_REALTIME: what an absolute time-out flight software computed from its clock is
+    //! waited for until (0 if that is before 1970 on the host)
+    std::uint64_t hostDeadlineNs(std::uint64_t flightNs) const;
+    //! The host's CLOCK_REALTIME in nanoseconds, never moved by flight software. Read through
+    //! the C library's clock_gettime() as it is before any wrapping (setHostClockReader), or
+    //! by the system call itself when nothing set one
+    static std::uint64_t hostRealtimeNs();
+    using HostClockReader = int (*)(clockid_t, struct timespec*);
+    static void setHostClockReader(HostClockReader reader);
     //! Longest a tick may take to finish in stepped time before it is reported and the
     //! simulation pauses (wall-clock milliseconds)
     void setStepLimit(std::uint32_t milliseconds) { m_stepLimitMs.store(milliseconds); }
@@ -381,6 +414,7 @@ class Control : public BusObserver {
     std::atomic<bool> m_startedUp{false};  //!< stepped time: the tasks were let go before the first tick
     std::atomic<bool> m_settled{false};    //!< ... and had settled
     std::atomic<std::uint64_t> m_epochSeconds{DEFAULT_EPOCH};
+    std::atomic<std::int64_t> m_clockOffsetNs{0};  //!< flight software's wall clock, set by it
     std::mutex m_gateMutex;  //!< the three below, and m_stuck
     std::condition_variable m_gate;
     bool m_tickOpen = false;       //!< a tick is being taken and has not finished

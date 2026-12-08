@@ -9,6 +9,7 @@
 #include "Fw/Time/TimeInterval.hpp"
 #include "Os/RawTime.hpp"
 #include "Wsts/Core/Control.hpp"
+#include "Wsts/Os/SimRawTime.hpp"
 
 using Wsts::Control;
 
@@ -38,5 +39,28 @@ TEST(SimRawTime, SteppedTimeStandsStillWithinATickAndMovesByThePeriod) {
     Fw::TimeInterval interval;
     ASSERT_EQ(host.getTimeInterval(after, interval), Os::RawTime::Status::OP_OK);
     EXPECT_GT(interval.getSeconds(), 1000000u) << "the host's clock is far from the simulated epoch plus 150 ms";
+    control.reset();
+}
+
+TEST(SimRawTime, TheWallClockIsMovedByWhatFlightSoftwareSetItTo) {
+    Control& control = Control::get();
+    control.reset();
+    Os::RawTime before;
+    ASSERT_EQ(before.now(), Os::RawTime::Status::OP_OK);
+    control.shiftFlightTime(-7200ll * 1000000000ll);  // two hours back
+    Os::RawTime after;
+    ASSERT_EQ(after.now(), Os::RawTime::Status::OP_OK);
+    Fw::TimeInterval interval;
+    ASSERT_EQ(after.getTimeInterval(before, interval), Os::RawTime::Status::OP_OK);
+    EXPECT_NEAR(static_cast<double>(interval.getSeconds()), 7200.0, 1.0) << "CLOCK_REALTIME, the default, jumped";
+#if WSTS_HAS_RAWTIME_SOURCE
+    Os::RawTime monotonic(Os::RawTimeSource::RAWTIME_MONOTONIC);
+    Os::RawTime later(Os::RawTimeSource::RAWTIME_MONOTONIC);
+    ASSERT_EQ(monotonic.now(), Os::RawTime::Status::OP_OK);
+    control.shiftFlightTime(7200ll * 1000000000ll);
+    ASSERT_EQ(later.now(), Os::RawTime::Status::OP_OK);
+    ASSERT_EQ(later.getTimeInterval(monotonic, interval), Os::RawTime::Status::OP_OK);
+    EXPECT_EQ(interval.getSeconds(), 0u) << "a monotonic clock is not set";
+#endif
     control.reset();
 }

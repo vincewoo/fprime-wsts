@@ -199,6 +199,21 @@ TEST_F(RealTime, ATimeoutIsCountedInSystemClockTicks) {
     semDelete(sem);
 }
 
+TEST_F(RealTime, TickSetMovesTheCountNotTheTimeOuts) {
+    const _Vx_ticks_t before = tickGet();
+    tickSet(1000000u);
+    const _Vx_ticks_t set = tickGet();
+    EXPECT_GE(set, 1000000u);
+    EXPECT_LE(set, 1000003u);
+    SEM_ID sem = semBCreate(SEM_Q_FIFO, SEM_EMPTY);
+    EXPECT_EQ(semTake(sem, 6), ERROR) << "a time-out of six ticks still lasts six ticks";
+    EXPECT_GE(tickGet() - set, 6u);
+    EXPECT_LE(tickGet() - set, 9u);
+    semDelete(sem);
+    tickSet(before + (tickGet() - set));  // back where the count would have been
+    EXPECT_LT(tickGet() - before, 100u);
+}
+
 TEST_F(RealTime, DeletingASemaphoreReleasesItsWaiters) {
     SEM_ID sem = semBCreate(SEM_Q_FIFO, SEM_EMPTY);
     std::atomic<int> error{0};

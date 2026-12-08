@@ -83,6 +83,7 @@ D=examples/mission-sim/wsts/CdhRadio; pytest tests/e2e-radio -p fprime_wsts.pyte
 | A standalone simulation project | `mission-sim/`, with `project: ../mission` in each element manifest | all |
 | Project surrogates in a catalog of their own | `Sim.SimLinuxGpio`, a mirror of `Drv.LinuxGpioDriver` (`wsts-catalog.yaml`) | `test_payload.py::test_mirror_surrogate_keeps_the_flight_dictionary` and the GPIO tests |
 | A surrogate with no bus endpoint | Cdh's time source replaced by `SensorSim.SimTime` (`endpoint: none`) | `test_cdh.py::test_time_comes_from_the_surrogate_without_an_endpoint` |
+| Flight software that sets its clock | `Payload.instrument.SYNC_CLOCK` calls `clock_settime`: Payload's clock and time stamps move, the workstation's do not | `test_payload.py::test_setting_the_clock_moves_flight_softwares_clock_not_the_hosts` |
 | Stock device models | `Wsts::ScriptedByteStream` (Payload's sensor) | `test_payload.py::test_flight_telemetry_comes_from_models` |
 | A project device model | `Sim::ImuModel` in `mission-sim/Models`, set in g | `test_payload.py::test_project_model_takes_engineering_units` |
 | A register interface component replaced, its driver kept | `fpgaRegs` (`SensorLib.RegisterInterface`, named in `payload.yaml`) becomes `Wsts.SimRegister`, written with that component's ports; `Components.FpgaMonitor` above it is flight code | `test_payload.py::test_flight_driver_reads_and_writes_the_register_block` |

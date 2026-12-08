@@ -255,6 +255,7 @@ def element_inventory(name: str, report: dict, traffic: Optional[Dict[str, dict]
         },
         "time": {k: time.get(k) for k in ("mode", "tick_source", "time_source")},
         "waits_on_host": time.get("waits_on_host", []),
+        "sets_clock": time.get("sets_clock", []),
         "capacity": report.get("capacity", {}),
         "warnings": report.get("warnings", []),
         "fidelity_notes": report.get("fidelity_notes", []),
