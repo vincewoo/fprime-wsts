@@ -1,0 +1,105 @@
+{
+  "generator": "fprime-wsts",
+  "system": "MultiDrop",
+  "ground": "host",
+  "elements": [
+    {
+      "name": "host",
+      "directory": "host",
+      "topology": "Host.Host",
+      "bridge": "tcp:50300",
+      "ids": null,
+      "control_base_id": 268476416
+    },
+    {
+      "name": "nodeA",
+      "directory": "nodeA",
+      "topology": "Board.Board",
+      "bridge": "tcp:50101",
+      "ids": null,
+      "control_base_id": null,
+      "gds": false
+    },
+    {
+      "name": "nodeB",
+      "directory": "nodeB",
+      "topology": "Board.Board",
+      "bridge": "tcp:50102",
+      "ids": null,
+      "control_base_id": null,
+      "gds": false
+    },
+    {
+      "name": "nodeC",
+      "directory": "nodeC",
+      "topology": "Board.Board",
+      "bridge": "tcp:50103",
+      "ids": null,
+      "control_base_id": null,
+      "gds": false
+    }
+  ],
+  "links": [
+    {
+      "name": "pwrbus.nodeA",
+      "kind": "bus",
+      "bus": "pwrbus",
+      "a": {
+        "element": "host",
+        "instance": "Host.busUart",
+        "endpoint": "busUart"
+      },
+      "b": {
+        "element": "nodeA",
+        "instance": "Board.busUart",
+        "endpoint": "busUart"
+      }
+    },
+    {
+      "name": "pwrbus.nodeB",
+      "kind": "bus",
+      "bus": "pwrbus",
+      "a": {
+        "element": "host",
+        "instance": "Host.busUart",
+        "endpoint": "busUart"
+      },
+      "b": {
+        "element": "nodeB",
+        "instance": "Board.busUart",
+        "endpoint": "busUart"
+      }
+    },
+    {
+      "name": "pwrbus.nodeC",
+      "kind": "bus",
+      "bus": "pwrbus",
+      "a": {
+        "element": "host",
+        "instance": "Host.busUart",
+        "endpoint": "busUart"
+      },
+      "b": {
+        "element": "nodeC",
+        "instance": "Board.busUart",
+        "endpoint": "busUart"
+      }
+    }
+  ],
+  "buses": [
+    {
+      "name": "pwrbus",
+      "wait": "all",
+      "master": {
+        "element": "host",
+        "instance": "Host.busUart",
+        "endpoint": "busUart"
+      },
+      "boards": [
+        "nodeA",
+        "nodeB",
+        "nodeC"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,328 @@
+{
+  "system": {
+    "name": "MultiDrop",
+    "element": "host",
+    "ids": null
+  },
+  "links": [
+    {
+      "link": "pwrbus",
+      "instance": "Host.busUart",
+      "endpoint": "busUart",
+      "role": "master",
+      "peer": "nodeA.busUart, nodeB.busUart, nodeC.busUart",
+      "kind": "bus",
+      "branches": [
+        "pwrbus.nodeA",
+        "pwrbus.nodeB",
+        "pwrbus.nodeC"
+      ]
+    }
+  ],
+  "generator": "fprime-wsts",
+  "topology": "Host.Host",
+  "flight_toolchain": "native",
+  "sim_toolchain": "native (Linux)",
+  "time": {
+    "mode": "real-time",
+    "tick_source": "Host.linuxTimer",
+    "time_source": {
+      "instance": "Host.posixTime",
+      "flight_component": "Svc.PosixTime",
+      "given_by": "Wsts.SimTime"
+    },
+    "waits_on_host": [
+      {
+        "role": "framework",
+        "components": [
+          "Drv.TcpClient"
+        ],
+        "instances": [
+          "Host.comDriver"
+        ],
+        "kinds": [
+          "waits_on_io"
+        ],
+        "effect": "not_repeatable",
+        "known": "a socket driver: its receive task waits in recv() between messages and sleeps on the wall clock (Os::Task::delay) while it reconnects"
+      }
+    ]
+  },
+  "substitutions": [
+    {
+      "instance": "Host.posixTime",
+      "flight_component": "Svc.PosixTime",
+      "surrogate": "Wsts.SimTime",
+      "seam": "S1 topology",
+      "chosen_by": "catalog",
+      "endpoint": null,
+      "endpoint_kind": null,
+      "options": "",
+      "base_id": 268447744,
+      "dictionary_items_removed": {
+        "commands": [],
+        "events": [],
+        "channels": [],
+        "params": []
+      }
+    },
+    {
+      "instance": "Host.linuxTimer",
+      "flight_component": "Svc.LinuxTimer",
+      "surrogate": "Wsts.SimTick",
+      "seam": "S1 topology",
+      "chosen_by": "catalog",
+      "endpoint": "linuxTimer",
+      "endpoint_kind": "other",
+      "options": "mode=block",
+      "base_id": 268451840,
+      "dictionary_items_removed": {
+        "commands": [],
+        "events": [],
+        "channels": [],
+        "params": []
+      }
+    },
+    {
+      "instance": "Host.busUart",
+      "flight_component": "Drv.PosixUartDriver",
+      "surrogate": "Wsts.SimByteStream",
+      "seam": "S1 topology",
+      "chosen_by": "catalog",
+      "endpoint": "busUart",
+      "endpoint_kind": "bytestream",
+      "options": "",
+      "base_id": 268460032,
+      "dictionary_items_removed": {
+        "commands": [],
+        "events": [
+          "BufferTooSmall",
+          "ConfigError",
+          "NoBuffers",
+          "OpenError",
+          "PortOpened",
+          "ReadError",
+          "WriteError"
+        ],
+        "channels": [
+          "BytesRecv",
+          "BytesSent"
+        ],
+        "params": []
+      }
+    }
+  ],
+  "kept_hardware_instances": [],
+  "models": [],
+  "control": {
+    "enabled": true,
+    "setup_base_id": 268472320,
+    "control_base_id": 268476416
+  },
+  "sim_telemetry": {
+    "instance": "wstsTlm",
+    "base_id": 268478464,
+    "endpoints": [
+      "busUart"
+    ],
+    "links": [
+      "pwrbus.nodeA",
+      "pwrbus.nodeB",
+      "pwrbus.nodeC"
+    ],
+    "timing": true,
+    "channels": 21
+  },
+  "bridge": "tcp:50300",
+  "dictionary": {
+    "identical_to_flight": false,
+    "flight_ids_unchanged": true,
+    "removed": {
+      "commands": [],
+      "events": [
+        "Host.busUart.BufferTooSmall",
+        "Host.busUart.ConfigError",
+        "Host.busUart.NoBuffers",
+        "Host.busUart.OpenError",
+        "Host.busUart.PortOpened",
+        "Host.busUart.ReadError",
+        "Host.busUart.WriteError"
+      ],
+      "channels": [
+        "Host.busUart.BytesRecv",
+        "Host.busUart.BytesSent"
+      ],
+      "params": []
+    },
+    "added": {
+      "commands": [
+        "Host.wstsControl.FAULT_CLEAR",
+        "Host.wstsControl.FAULT_SET",
+        "Host.wstsControl.GPIO_FORCE",
+        "Host.wstsControl.I2C_REG_SET",
+        "Host.wstsControl.INJECT_BYTES",
+        "Host.wstsControl.INJECT_PACKET",
+        "Host.wstsControl.INJECT_TEXT",
+        "Host.wstsControl.IRQ_RAISE",
+        "Host.wstsControl.MODEL_SET",
+        "Host.wstsControl.RECORD_START",
+        "Host.wstsControl.RECORD_STOP",
+        "Host.wstsControl.REG_SET",
+        "Host.wstsControl.SCENARIO_LOAD",
+        "Host.wstsControl.SCENARIO_START",
+        "Host.wstsControl.SCENARIO_STOP",
+        "Host.wstsControl.SIM_PAUSE",
+        "Host.wstsControl.SIM_RESUME",
+        "Host.wstsControl.SIM_SET_RATE",
+        "Host.wstsControl.SIM_SET_STEPPED",
+        "Host.wstsControl.SIM_STEP"
+      ],
+      "events": [
+        "Host.wstsControl.ActionFailed",
+        "Host.wstsControl.FaultArmed",
+        "Host.wstsControl.FaultExpired",
+        "Host.wstsControl.FaultTriggered",
+        "Host.wstsControl.FaultsCleared",
+        "Host.wstsControl.Injected",
+        "Host.wstsControl.RecordStarted",
+        "Host.wstsControl.RecordStopped",
+        "Host.wstsControl.ScenarioCompleted",
+        "Host.wstsControl.ScenarioError",
+        "Host.wstsControl.ScenarioLoaded",
+        "Host.wstsControl.ScenarioStarted",
+        "Host.wstsControl.ScenarioStopped",
+        "Host.wstsControl.SimLog",
+        "Host.wstsControl.SimPaused",
+        "Host.wstsControl.SimRateSet",
+        "Host.wstsControl.SimResumed",
+        "Host.wstsControl.UnansweredTraffic"
+      ],
+      "channels": [
+        "Host.wstsControl.ActiveFaults",
+        "Host.wstsControl.BusBytes",
+        "Host.wstsControl.BusErrors",
+        "Host.wstsControl.BusTransactions",
+        "Host.wstsControl.FaultHits",
+        "Host.wstsControl.Recording",
+        "Host.wstsControl.ScenarioRunState",
+        "Host.wstsControl.ScenarioStep",
+        "Host.wstsControl.ScenarioSteps",
+        "Host.wstsControl.SimRunState",
+        "Host.wstsControl.SimTicks",
+        "Host.wstsControl.SimTimeScale",
+        "Host.wstsTlm.busUart_FromFlight",
+        "Host.wstsTlm.busUart_ToFlight",
+        "Host.wstsTlm.busUart_BytesOut",
+        "Host.wstsTlm.busUart_BytesIn",
+        "Host.wstsTlm.busUart_Errors",
+        "Host.wstsTlm.busUart_Unanswered",
+        "Host.wstsTlm.busUart_RateOut",
+        "Host.wstsTlm.busUart_RateIn",
+        "Host.wstsTlm.SimSeconds",
+        "Host.wstsTlm.BusyTicks",
+        "Host.wstsTlm.LateTicks",
+        "Host.wstsTlm.Speed",
+        "Host.wstsTlm.pwrbus_nodeA_Sent",
+        "Host.wstsTlm.pwrbus_nodeA_Received",
+        "Host.wstsTlm.pwrbus_nodeA_Up",
+        "Host.wstsTlm.pwrbus_nodeB_Sent",
+        "Host.wstsTlm.pwrbus_nodeB_Received",
+        "Host.wstsTlm.pwrbus_nodeB_Up",
+        "Host.wstsTlm.pwrbus_nodeC_Sent",
+        "Host.wstsTlm.pwrbus_nodeC_Received",
+        "Host.wstsTlm.pwrbus_nodeC_Up"
+      ]
+    }
+  },
+  "libraries": {
+    "kept": [],
+    "dropped": []
+  },
+  "project_modules": [
+    "Components/BusMaster",
+    "Components/Frame"
+  ],
+  "reused_sources": {
+    "topology": [
+      "../../../../multidrop/Host/Top/HostTopology.cpp"
+    ],
+    "main": [
+      "../../../../multidrop/Host/Main.cpp"
+    ]
+  },
+  "fidelity_notes": [
+    "Host.posixTime is replaced by Wsts.SimTime, which has no bus endpoint: it talks to the flight components over their ports directly. Fault injection, recording, replay and the bridge do not reach that link.",
+    "Operating system: flight OSAL implementations are replaced by the Linux/POSIX ones. Task priorities are advisory and scheduling is not real-time, so timing and preemption order differ from the target.",
+    "Word size and byte order are those of the host; code that depends on the target's differs here.",
+    "Surrogates replace drivers at their port interface: driver internals (register access, interrupt handling, device files) are not exercised.",
+    "Time follows the host wall clock, scaled by the simulation rate, and runs are repeatable to tick granularity, not cycle-exact; in stepped time (time.mode, --stepped) a tick is taken when flight software has finished the last one and time is simulated. See 'Time' for what may keep stepped time from working here."
+  ],
+  "warnings": [],
+  "driver_headers": {
+    "directory": "wsts-include",
+    "components": [
+      {
+        "component": "Svc.PosixTime",
+        "surrogate": "Wsts.SimTime",
+        "headers": [
+          "Svc/PosixTime/PosixTime.hpp",
+          "Svc/PosixTime/PosixTimeComponentAc.hpp"
+        ]
+      },
+      {
+        "component": "Svc.LinuxTimer",
+        "surrogate": "Wsts.SimTick",
+        "headers": [
+          "Svc/LinuxTimer/LinuxTimer.hpp",
+          "Svc/LinuxTimer/LinuxTimerComponentAc.hpp"
+        ]
+      },
+      {
+        "component": "Drv.PosixUartDriver",
+        "surrogate": "Wsts.SimByteStream",
+        "headers": [
+          "Drv/PosixUartDriver/PosixUartDriver.hpp",
+          "Drv/PosixUartDriver/PosixUartDriverComponentAc.hpp"
+        ]
+      }
+    ]
+  },
+  "host_requirements": {
+    "flight_project": "../../../../multidrop",
+    "flight_toolchain": "native",
+    "modules": [
+      {
+        "module": "Components/BusMaster",
+        "instances": [
+          "Host.busMaster (MultiDrop.BusMaster)"
+        ]
+      },
+      {
+        "module": "Components/Frame",
+        "instances": []
+      }
+    ],
+    "system_headers": {
+      "getopt.h": [
+        {
+          "module": "Host",
+          "file": "../../../../multidrop/Host/Main.cpp",
+          "line": 4
+        }
+      ]
+    },
+    "libraries": {},
+    "packages": {},
+    "sdk_paths": [],
+    "search": {
+      "include_directories": [],
+      "link_directories": [],
+      "cxx_flags": []
+    },
+    "cache": {},
+    "sanitizers": [],
+    "ignore": []
+  },
+  "dropped_cmake_options": [],
+  "simulation_project": "../../.."
+}

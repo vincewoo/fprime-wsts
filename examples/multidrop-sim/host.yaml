@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=../../schemas/wsts.schema.json
+# The flight computer of the multi-drop example: master of the shared serial line.
+#
+# Its bus UART (Drv.PosixUartDriver) is replaced from the toolkit's catalog. In the system
+# (wsts-system.yaml) the bus link is the device on that endpoint.
+project: ../multidrop
+deployment: Host
+
+# The ground link: the GDS of `fprime-wsts run --gds` connects to it
+keep:
+  - comDriver
+
+# The frame and the board identifier are plain C++, with no FPP model for the generator to
+# find them by: both components depend on them
+cmake:
+  extra_subdirectories: [Components/Frame]
+
+bridge: tcp:50300

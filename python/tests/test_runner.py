@@ -401,7 +401,9 @@ def test_an_element_left_out_of_the_gds_dictionary_is_neither_merged_nor_compare
     (system / "wsts-system.json").write_text(json.dumps({"system": "S", "ground": "cdh", "links": [],
                                                          "elements": elements}))
     dictionary = runner.SystemSimulation(system).merge_dictionaries()
-    assert dictionary.name == "cdhDictionary.json", "the ground element's alone, as it is"
+    # The ground element's alone, as it is, at the path a merged one has
+    assert dictionary.name == "SDictionary.json"
+    assert dictionary.read_text() == next(system.rglob("cdhDictionary.json")).read_text()
     assert merged == [], "nothing to merge it with"
 
 

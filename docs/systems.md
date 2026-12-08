@@ -209,7 +209,58 @@ the peer and nothing reconnects.
 Both ends may send, as with a stream link; `a`/`b` only decide which path is `.a.sock` and
 which is `.b.sock`. Faults and recording apply as on any byte stream endpoint.
 
-Links join byte streams, GPIO discretes and datagrams. A register block is not linked
+#### Bus links (multi-drop)
+
+`kind: bus` is a shared line with one master and several boards, as on RS-485: a flight
+computer framing packets with a board address, and small boards, each with its own flight
+software, that answer only their own address. `a` is the master's end, `b` the list of board
+ends, each in an element of its own:
+
+```yaml
+links:
+  - name: pwrbus
+    kind: bus
+    a: host.busUart                      # the master
+    b: [nodeA.uart, nodeB.uart, nodeC.uart]
+    wait: all                            # or any: when `run` and links_up() take the bus to be up
+```
+
+- **Every board hears the master; the master hears every board.** What flight software sends
+  on the master's endpoint is delivered on every board's endpoint, whole; each board filters
+  by address itself, as its flight code does. What a board sends reaches the master only:
+  boards do not hear one another.
+- **It is a stream link per board.** The bus is made of point-to-point links named
+  `<bus>.<board element>` (`pwrbus.nodeB`), each over its own socket
+  `<WSTS_LINK_DIR>/pwrbus.nodeB.sock`. A board's end is an ordinary `Wsts::LinkByteStream`
+  (role `connect`): it cannot tell that it is on a bus. The master's end is a
+  `Wsts::LinkBus`, the one device on its endpoint, which sends on every branch and delivers
+  what any branch receives. `wsts-system.json` lists each branch under `links` (with
+  `"kind": "bus"` and `"bus": "pwrbus"`) and the bus under `buses`, so the conductor,
+  `status` (`link.pwrbus.nodeB.sent`), the simulation's telemetry (`pwrbus_nodeB_Sent`),
+  scenarios and faults take each board as a link.
+- **A board that is absent, stopped or slow is silent.** Its branch drops what the master
+  sends in real time (counted in its dropped messages), as at a drop with no board on it, and
+  the master's flight software sees its own timeout handling. In lockstep the branch holds what
+  is sent for the board, as any link does.
+- **`wait`.** With `all` (the default) `fprime-wsts run` and `WstsSystem.links_up()` wait
+  for every board; with `any`, for the master and one board, so that a system can start with
+  boards missing.
+- **Faults.** `fault_set("pwrbus.nodeB", "drop")` acts at board B's own end and silences that
+  board alone (directions `host_to_board`, `board_to_host`, `both`). `fault_set("pwrbus", …)`
+  acts at the master's end, on every board (`host_to_boards`, `boards_to_host`, `both`).
+- **A missing end.** A board whose instance is not in its topology is left off the bus (the
+  master keeps the others); a master whose instance is missing leaves the bus out. Both are
+  listed under `skipped_links`, and `--strict` makes them errors.
+
+Not modelled: the line's baud rate (bytes arrive as fast as the sockets carry them), the
+drive-enable or direction pin of a half-duplex transceiver, and electrical effects. Two
+boards that answer at once are both delivered, whole, in the order their messages arrive;
+there is no collision. Each board is its own element and process; boards built from one
+flight deployment are still generated and built once per element, and can tell themselves
+apart by an environment variable (`fprime-wsts run --env nodeB.MULTIDROP=3`) or a `main.start`
+or `setup` snippet of their manifests.
+
+Links join byte streams (point to point, or a bus), GPIO discretes and datagrams. A register block is not linked
 between elements: a register interface component is replaced inside its own element, and the
 model behind it lives there (in-process, or attached through that element's bridge). Two
 computers that share a dual-port memory or an FPGA need one external model attached to both
@@ -382,7 +433,9 @@ system switched to lockstep first brings the element that is behind (its clock s
 later) to the other's time.
 
 A link is faulted at its `a` end: `a_to_b` is what that element sends, `b_to_a` what it
-receives, `both` cuts the link.
+receives, `both` cuts the link. A bus is faulted at its master (`host_to_boards`,
+`boards_to_host`), and one board of it, `<bus>.<board>`, at that board's end
+(`host_to_board`, `board_to_host`), which cuts off that board alone.
 
 For tests, `-p fprime_wsts.pytest_plugin --wsts-system <dir> --wsts-gds` starts the system
 for the session; the `wsts_system` fixture is a `WstsSystem`, and fprime-gds's

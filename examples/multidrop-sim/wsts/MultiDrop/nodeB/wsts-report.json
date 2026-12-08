@@ -1,0 +1,195 @@
+{
+  "system": {
+    "name": "MultiDrop",
+    "element": "nodeB",
+    "ids": null
+  },
+  "links": [
+    {
+      "link": "pwrbus.nodeB",
+      "instance": "Board.busUart",
+      "endpoint": "busUart",
+      "role": "connect",
+      "peer": "host.busUart",
+      "kind": "bus"
+    }
+  ],
+  "setup": {
+    "headers": [
+      "cstdlib",
+      "Components/Frame/BoardId.hpp"
+    ],
+    "lines": 3
+  },
+  "generator": "fprime-wsts",
+  "topology": "Board.Board",
+  "flight_toolchain": "native",
+  "sim_toolchain": "native (Linux)",
+  "time": {
+    "mode": "real-time",
+    "tick_source": "Board.linuxTimer",
+    "waits_on_host": []
+  },
+  "substitutions": [
+    {
+      "instance": "Board.linuxTimer",
+      "flight_component": "Svc.LinuxTimer",
+      "surrogate": "Wsts.SimTick",
+      "seam": "S1 topology",
+      "chosen_by": "catalog",
+      "endpoint": "linuxTimer",
+      "endpoint_kind": "other",
+      "options": "mode=block",
+      "base_id": 1073754112,
+      "dictionary_items_removed": {
+        "commands": [],
+        "events": [],
+        "channels": [],
+        "params": []
+      }
+    },
+    {
+      "instance": "Board.busUart",
+      "flight_component": "Drv.PosixUartDriver",
+      "surrogate": "Wsts.SimByteStream",
+      "seam": "S1 topology",
+      "chosen_by": "catalog",
+      "endpoint": "busUart",
+      "endpoint_kind": "bytestream",
+      "options": "",
+      "base_id": 1073758208,
+      "dictionary_items_removed": {
+        "commands": [],
+        "events": [
+          "BufferTooSmall",
+          "ConfigError",
+          "NoBuffers",
+          "OpenError",
+          "PortOpened",
+          "ReadError",
+          "WriteError"
+        ],
+        "channels": [
+          "BytesRecv",
+          "BytesSent"
+        ],
+        "params": []
+      }
+    }
+  ],
+  "kept_hardware_instances": [],
+  "models": [],
+  "control": {
+    "enabled": false,
+    "setup_base_id": 1073770496,
+    "control_base_id": null
+  },
+  "sim_telemetry": null,
+  "bridge": "tcp:50102",
+  "dictionary": {
+    "identical_to_flight": false,
+    "flight_ids_unchanged": true,
+    "removed": {
+      "commands": [],
+      "events": [
+        "Board.busUart.BufferTooSmall",
+        "Board.busUart.ConfigError",
+        "Board.busUart.NoBuffers",
+        "Board.busUart.OpenError",
+        "Board.busUart.PortOpened",
+        "Board.busUart.ReadError",
+        "Board.busUart.WriteError"
+      ],
+      "channels": [
+        "Board.busUart.BytesRecv",
+        "Board.busUart.BytesSent"
+      ],
+      "params": []
+    },
+    "added": {
+      "commands": [],
+      "events": [],
+      "channels": []
+    }
+  },
+  "libraries": {
+    "kept": [],
+    "dropped": []
+  },
+  "project_modules": [
+    "Components/BusResponder",
+    "Components/Frame"
+  ],
+  "reused_sources": {
+    "topology": [
+      "../../../../multidrop/Board/Top/BoardTopology.cpp"
+    ],
+    "main": [
+      "../../../../multidrop/Board/Main.cpp"
+    ]
+  },
+  "fidelity_notes": [
+    "Operating system: flight OSAL implementations are replaced by the Linux/POSIX ones. Task priorities are advisory and scheduling is not real-time, so timing and preemption order differ from the target.",
+    "Word size and byte order are those of the host; code that depends on the target's differs here.",
+    "Surrogates replace drivers at their port interface: driver internals (register access, interrupt handling, device files) are not exercised.",
+    "Time follows the host wall clock, scaled by the simulation rate, and runs are repeatable to tick granularity, not cycle-exact; in stepped time (time.mode, --stepped) a tick is taken when flight software has finished the last one and time is simulated. See 'Time' for what may keep stepped time from working here."
+  ],
+  "warnings": [],
+  "driver_headers": {
+    "directory": "wsts-include",
+    "components": [
+      {
+        "component": "Svc.LinuxTimer",
+        "surrogate": "Wsts.SimTick",
+        "headers": [
+          "Svc/LinuxTimer/LinuxTimer.hpp",
+          "Svc/LinuxTimer/LinuxTimerComponentAc.hpp"
+        ]
+      },
+      {
+        "component": "Drv.PosixUartDriver",
+        "surrogate": "Wsts.SimByteStream",
+        "headers": [
+          "Drv/PosixUartDriver/PosixUartDriver.hpp",
+          "Drv/PosixUartDriver/PosixUartDriverComponentAc.hpp"
+        ]
+      }
+    ]
+  },
+  "host_requirements": {
+    "flight_project": "../../../../multidrop",
+    "flight_toolchain": "native",
+    "modules": [
+      {
+        "module": "Components/BusResponder",
+        "instances": [
+          "Board.responder (MultiDrop.BusResponder)"
+        ]
+      },
+      {
+        "module": "Components/Frame",
+        "instances": []
+      }
+    ],
+    "system_headers": {},
+    "libraries": {},
+    "packages": {},
+    "sdk_paths": [],
+    "search": {
+      "include_directories": [],
+      "link_directories": [],
+      "cxx_flags": []
+    },
+    "cache": {},
+    "sanitizers": [],
+    "ignore": []
+  },
+  "dropped_cmake_options": [],
+  "simulation_project": "../../..",
+  "run": {
+    "env": {
+      "MULTIDROP": "2"
+    },
+    "env_paths": []
+  }
+}

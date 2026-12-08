@@ -985,6 +985,12 @@ class SystemSimulation:
             print(f"fprime-wsts: warning: {mismatch.splitlines()[0]}", file=sys.stderr)
         merged = dictionaries.pop(self.ground)
         self.log_dir.mkdir(parents=True, exist_ok=True)
+        if not dictionaries:
+            # Every other element is left out (gds: false): the ground's own dictionary, at the path a
+            # merged one has, so that what reads `<System>Dictionary.json` finds it either way
+            target = self.log_dir / f"{self.name}Dictionary.json"
+            shutil.copyfile(merged, target)
+            return target
         for index, (name, dictionary) in enumerate(dictionaries.items()):
             last = index == len(dictionaries) - 1
             target = self.log_dir / (f"{self.name}Dictionary.json" if last else f"{self.name}Dictionary.{index}.json")
@@ -1275,10 +1281,11 @@ def _run_system_cli(args) -> int:
     system.records.update(records)
     scenario = None
     if system_scenario:
+        from .bridge import fault_targets
         from .lockstep import SystemScenario
 
         description = system.description
-        scenario = SystemScenario.load(system_scenario, names, [link["name"] for link in description.get("links", [])])
+        scenario = SystemScenario.load(system_scenario, names, fault_targets(description))
     if lockstep:
         unbridged = [element["name"] for element in system.description["elements"] if element["bridge"] == "none"]
         if unbridged:

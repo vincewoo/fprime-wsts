@@ -113,7 +113,41 @@ D=examples/mission-sim/wsts/CdhRadio; pytest tests/e2e-radio -p fprime_wsts.pyte
 | The fidelity report | `mission-sim/wsts/Mission/<element>/wsts-report.md` | Python tests |
 | A ground link that is not a socket, carried to the GDS by a ground relay, with a model between | `cdh-radio.yaml` (`wsts/CdhRadio`, a deployment of its own): Cdh's `comDriver` replaced by `Wsts.SimByteStream` on `radio`, `Sim::Transceiver` (`mission-sim/Models`) the device there and the flight side of the relay's endpoint `radioGround` (`ground_relay: {endpoint, model}`) | `tests/e2e-radio/test_ground_relay.py` (commands and telemetry, a fault on the relay's endpoint, a GDS command journaled and restored) |
 
-What the example does not show is covered by the Python tests instead: a manifest kept
+## The second example: MultiDrop, a shared serial line
+
+A flight computer and three small boards on one half-duplex serial line (RS-485-like), each
+board running flight software of its own:
+
+```
+ground  <--TCP-->  Host  ==shared line==+== nodeA (address 1)
+                                        +== nodeB (address 2)
+                                        +== nodeC (address 3)
+```
+
+| Directory | Contents |
+|---|---|
+| [`multidrop/`](multidrop) | The flight project: `Host` (a framer, `MultiDrop.BusMaster`, that sends a request with a board's address and waits for the reply) and `Board` (`MultiDrop.BusResponder`, which answers its own address and ignores the rest; the address is the board identifier the factory programs) |
+| [`multidrop-sim/`](multidrop-sim) | The simulation project: `wsts-system.yaml` joins the host and three elements of the one board deployment with a `kind: bus` link; `board.yaml` writes each board's identifier from `MULTIDROP`, which the system manifest sets per element (`env`). `models/multidrop_relay.py` is the interim way, a Python run model, for a toolkit without bus links. Its `wsts/MultiDrop/` is generated and checked in |
+
+```bash
+fprime-wsts generate examples/multidrop-sim/wsts-system.yaml
+```
+
+```bash
+fprime-wsts build examples/multidrop-sim/wsts/MultiDrop
+```
+
+```bash
+fprime-wsts run examples/multidrop-sim/wsts/MultiDrop --gds-gui
+```
+
+Send `Host.busMaster.PING` with an address: the board at that address answers
+(`ReplyReceived`), an address nobody has times out (`ReplyTimeout`). `tests/e2e-multidrop`
+checks that only the addressed board answers, a board cut off by
+`fault_set("pwrbus.nodeB", "drop")` or stopped is silent while the others answer, and a
+fault on `pwrbus` reaches every board.
+
+What the examples do not show is covered by the Python tests instead: a manifest kept
 inside the flight project (`test_generate.py`), `control: none`, SPI, surrogates with other
 port names, `cmake.include_early`, statements of the flight root `CMakeLists.txt` that
 are reported and not carried over, modules that link SDK files, the assert that

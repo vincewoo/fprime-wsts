@@ -70,10 +70,32 @@ links:
 the catalog's surrogate if it has one, otherwise `Wsts.SimByteStream` (the report says
 "chosen by link"). What flight software sends on one end is delivered on the other. Link
 ends cannot be under `keep`, and cannot also have a device model. A link may also be a
-`kind: gpio` or `kind: datagram` link, end at a project surrogate with ports of its own shape
+`kind: gpio` or `kind: datagram` link, a `kind: bus` link (one master, several boards; see
+below), end at a project surrogate with ports of its own shape
 (`bytestream_endpoint: true` or `gpio_endpoint: true` on its `substitute` entry), or, for a
 gpio link, end at a pin a model drives that the element's manifest lists under
 `gpio_endpoints`: see [Links](../systems.md) in the reference.
+
+**A multi-drop line.** One master and several boards on a shared wire (RS-485 and the like)
+is a `kind: bus` link, with the boards as a list:
+
+```yaml
+links:
+  - name: pwrbus
+    kind: bus
+    a: host.busUart                      # the master
+    b: [nodeA.uart, nodeB.uart, nodeC.uart]  # one element each
+    wait: all                            # run waits for every board; `any`: for one of them
+```
+
+Every board hears what the master sends and filters by address itself; the master hears
+every board, and boards do not hear each other. A board that is absent or stopped is silent,
+so the master's flight code sees its real timeouts. Each board is a link of its own named
+`pwrbus.nodeA`, ..., which faults address (`system.fault_set("pwrbus.nodeB", "drop")`
+silences board B alone) and `status` counts. Baud rate, drive-enable timing and collisions
+are not modelled: see [Bus links](../systems.md#bus-links-multi-drop) in the reference, and
+[`examples/multidrop-sim`](https://github.com/vincewoo/fprime-wsts/tree/main/examples/multidrop-sim)
+for a host and three boards.
 
 A link with an end that is not in its element's topology (a flight branch without that
 driver) is left out, with a warning: the element without the end has nothing for it, and the
@@ -160,7 +182,8 @@ with WstsSystem("my-mission-sim/wsts/Mission") as system:
 ```
 
 A link is faulted at its `a` end: `a_to_b` is what that element sends, `b_to_a` what it
-receives, `both` cuts the link.
+receives, `both` cuts the link. A bus by its name is faulted at its master (`host_to_boards`,
+`boards_to_host`); `<bus>.<board>` at that board's end (`host_to_board`, `board_to_host`).
 
 In pytest, `--wsts-system <dir> --wsts-gds` starts the system for the session, and the
 `wsts_system` fixture is a `WstsSystem` (add `--wsts-stepped` to start the system in

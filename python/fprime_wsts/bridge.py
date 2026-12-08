@@ -134,15 +134,30 @@ def tick_times(response: dict) -> dict:
 
 def links_expected_up(description: dict) -> Dict[str, int]:
     """The link ends of each element that have a connection and so can come up. A datagram
-    link has none: it is started, and counted in `links`, but has nothing to wait for."""
+    link has none: it is started, and counted in `links`, but has nothing to wait for.
+
+    A bus (`buses`) is a link per board. With `wait: all` each counts as any link does; with
+    `wait: any` the bus is up once one board is connected: the master waits for one of its
+    branches, and a board for none (an absent board is a silent one)."""
     expected: Dict[str, int] = {}
+    any_of = {bus["name"]: bus for bus in description.get("buses", []) if bus.get("wait") == "any"}
     for link in description.get("links", []):
-        if link.get("kind", "bytestream") == "datagram":
+        if link.get("kind", "bytestream") == "datagram" or link.get("bus") in any_of:
             continue
         for side in ("a", "b"):
             element = link[side]["element"]
             expected[element] = expected.get(element, 0) + 1
+    for bus in any_of.values():
+        if bus.get("boards"):
+            element = bus["master"]["element"]
+            expected[element] = expected.get(element, 0) + 1
     return expected
+
+
+def fault_targets(description: dict) -> List[str]:
+    """What a fault or a system scenario's `link` may name: each link (a bus's per board) and each bus"""
+    return [link["name"] for link in description.get("links", [])] + \
+        [bus["name"] for bus in description.get("buses", [])]
 
 
 def links_expected_started(description: dict) -> Dict[str, int]:
@@ -716,6 +731,7 @@ class WstsSystem:
         self.name: str = system["system"]
         self.ground: str = system["ground"]
         self.links: Dict[str, dict] = {link["name"]: link for link in system.get("links", [])}
+        self.buses: Dict[str, dict] = {bus["name"]: bus for bus in system.get("buses", [])}
         self.elements: Dict[str, WstsBridge] = {}
         self._connect_timeout = connect_timeout
         self._request_timeout = request_timeout
@@ -758,7 +774,7 @@ class WstsSystem:
 
     def links_up(self) -> bool:
         """Every link end that has a connection is connected to its peer. A datagram link
-        has none, and is left out."""
+        has none, and is left out. A bus with `wait: any` is up once one board is connected."""
         expected = links_expected_up(self.description)
         return all(status.get("links_up", 0) >= expected.get(name, 0) for name, status in self.status().items())
 
@@ -835,7 +851,7 @@ class WstsSystem:
         from .lockstep import SystemScenario
 
         conductor = self.conductor()
-        scenario = SystemScenario.load(path, list(self.elements), list(self.links))
+        scenario = SystemScenario.load(path, list(self.elements), fault_targets(self.description))
         conductor.refresh()
         conductor.check()
         conductor.run(until_ns=conductor.time_ns + scenario.end_ns, scenario=scenario)
@@ -847,7 +863,28 @@ class WstsSystem:
         """(element, endpoint, fault direction) for a link name or "<element>.<endpoint>".
 
         A link is faulted at its `a` end, where "a_to_b" is what that element sends and
-        "b_to_a" is what it receives; "both" cuts the link in both directions."""
+        "b_to_a" is what it receives; "both" cuts the link in both directions.
+
+        A bus by its name is faulted at the master's end: "host_to_boards" (or "a_to_b") is what the
+        master sends, to every board, and "boards_to_host" (or "b_to_a") what it hears from any.
+        One board's link, "<bus>.<board>", is faulted at that board's end, so that only that board
+        is cut off: "host_to_board" (or "a_to_b") is what it hears, "board_to_host" (or "b_to_a")
+        what it sends."""
+        if target in self.buses:
+            directions = {"both": "both", "a_to_b": "to_device", "b_to_a": "to_flight",
+                          "host_to_boards": "to_device", "boards_to_host": "to_flight"}
+            if direction not in directions:
+                raise BridgeError(f"direction for a bus is one of {', '.join(directions)}, not '{direction}'")
+            end = self.buses[target]["master"]
+            return end["element"], end["endpoint"], directions[direction]
+        if target in self.links and self.links[target].get("bus"):
+            directions = {"both": "both", "a_to_b": "to_flight", "b_to_a": "to_device",
+                          "host_to_board": "to_flight", "board_to_host": "to_device"}
+            if direction not in directions:
+                raise BridgeError(f"direction for a board of a bus is one of {', '.join(directions)}, not "
+                                  f"'{direction}'")
+            end = self.links[target]["b"]
+            return end["element"], end["endpoint"], directions[direction]
         if target in self.links:
             directions = {"both": "both", "a_to_b": "to_device", "b_to_a": "to_flight"}
             if direction not in directions:
@@ -856,7 +893,7 @@ class WstsSystem:
             return end["element"], end["endpoint"], directions[direction]
         element, _, endpoint = target.partition(".")
         if element not in self.elements or not endpoint:
-            raise BridgeError(f"'{target}' is neither a link ({', '.join(self.links) or 'none'}) nor "
+            raise BridgeError(f"'{target}' is neither a link ({', '.join(fault_targets(self.description)) or 'none'}) nor "
                               f"<element>.<endpoint> with one of the elements {', '.join(self.elements)}")
         return element, endpoint, direction
 

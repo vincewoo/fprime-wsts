@@ -59,10 +59,86 @@ def test_gpio_link_kind_is_accepted():
     assert system.links[0].kind == "gpio"
 
 
+THREE_BOARDS = {
+    "system": "Line",
+    "elements": {"host": "h.yaml", "nodeA": "b.yaml", "nodeB": "b.yaml", "nodeC": "b.yaml"},
+    "links": [{"name": "pwrbus", "kind": "bus", "a": "host.busUart",
+               "b": ["nodeA.uart", "nodeB.uart", "nodeC.uart"]}],
+}
+
+
+def bus(**changes):
+    return {**THREE_BOARDS, "links": [{**THREE_BOARDS["links"][0], **changes}]}
+
+
+def test_bus_link_has_one_master_and_a_list_of_boards():
+    (link,) = parse_system(THREE_BOARDS).links
+    assert (link.kind, link.a, link.wait) == ("bus", ("host", "busUart"), "all")
+    assert link.boards == [("nodeA", "uart"), ("nodeB", "uart"), ("nodeC", "uart")]
+    assert link.ends == [("host", "busUart"), *link.boards]
+    assert link.branch("nodeB") == "pwrbus.nodeB"
+    assert parse_system(bus(wait="ANY")).links[0].wait == "any"
+    # One board may be given without a list
+    assert parse_system(bus(b="nodeA.uart")).links[0].boards == [("nodeA", "uart")]
+
+
+def test_each_element_of_a_bus_has_its_end(monkeypatch):
+    from types import SimpleNamespace
+
+    from fprime_wsts import system as module
+
+    monkeypatch.setattr(module, "load_manifest",
+                        lambda path: SimpleNamespace(links=[], bridge="none", id_window=None, run_env={}))
+    manifests = module._element_manifests(parse_system(THREE_BOARDS))
+    ends = {name: [(end.link, end.kind, end.instance, end.role, end.peer, end.branches) for end in manifest.links]
+            for name, manifest in manifests.items()}
+    assert ends["host"] == [("pwrbus", "bus", "busUart", "master", "nodeA.uart, nodeB.uart, nodeC.uart",
+                             ["nodeA", "nodeB", "nodeC"])]
+    assert ends["nodeB"] == [("pwrbus.nodeB", "bus", "uart", "connect", "host.busUart", [])]
+
+
+@pytest.mark.parametrize("data, message", [
+    (bus(b=[]), "lists its boards"),
+    (bus(b=["nodeA.uart", "nowhere.uart"]), r"'b\[1\]' must be <element>.<instance>"),
+    (bus(b=["nodeA.uart", "nodeA.other"]), "two ends in element 'nodeA'"),
+    (bus(b=["host.other"]), "two ends in element 'host'"),
+    (bus(wait="some"), "'wait' is one of all, any"),
+    ({**THREE_BOARDS, "links": [{"name": "hub", "a": "host.x", "b": ["nodeA.y"]}]}, "a list of ends is for a link of kind bus"),
+    ({**THREE_BOARDS, "links": [{"name": "hub", "a": "host.x", "b": "nodeA.y", "wait": "any"}]}, "'wait' is for a link of kind bus"),
+    ({**THREE_BOARDS, "links": [THREE_BOARDS["links"][0], {"name": "hub", "a": "nodeB.uart", "b": "host.y"}]},
+     "nodeB.uart is an end of both link 'pwrbus' and link 'hub'"),
+    # A typo in a board's end is caught before anything is generated
+    (bus(b=["nodeA.uart", "nodeb.uart"]), "with one of the elements"),
+])
+def test_bus_link_errors(data, message):
+    with pytest.raises(WstsError, match=message):
+        parse_system(data)
+
+
 def test_an_element_can_be_left_out_of_the_gds_dictionary():
     system = parse_system(changed(elements={"cdh": "c.yaml", "payload": {"manifest": "p.yaml", "gds": False}}))
     assert [(e.name, e.gds) for e in system.elements] == [("cdh", True), ("payload", False)]
     assert all(e.gds for e in parse_system(TWO).elements), "every element is in it by default"
+
+
+def test_an_element_has_an_environment_of_its_own(monkeypatch):
+    from types import SimpleNamespace
+
+    from fprime_wsts import system as module
+
+    data = changed(elements={"cdh": "c.yaml", "payload": {"manifest": "p.yaml", "env": {"ADDRESS": 2, "MODE": None}}})
+    system = parse_system(data)
+    assert [e.env for e in system.elements] == [{}, {"ADDRESS": "2", "MODE": ""}]
+    # Over the element manifest's run.env
+    monkeypatch.setattr(module, "load_manifest", lambda path: SimpleNamespace(
+        links=[], bridge="none", id_window=None, run_env={"ADDRESS": "1", "KEEP": "yes"}))
+    manifests = module._element_manifests(system)
+    assert manifests["payload"].run_env == {"ADDRESS": "2", "KEEP": "yes", "MODE": ""}
+    assert manifests["cdh"].run_env == {"ADDRESS": "1", "KEEP": "yes"}
+    with pytest.raises(WstsError, match="'1X' is not an environment variable name"):
+        parse_system(changed(elements={"cdh": {"manifest": "c.yaml", "env": {"1X": 1}}, "payload": "p.yaml"}))
+    with pytest.raises(WstsError, match="'env' maps environment variable names"):
+        parse_system(changed(elements={"cdh": {"manifest": "c.yaml", "env": ["A=1"]}, "payload": "p.yaml"}))
 
 
 def test_system_manifests_are_told_from_deployment_manifests():
@@ -454,6 +530,99 @@ def test_elements_must_not_share_wsts_ids(tmp_path):
     assert "gds" not in elements[0], "written only when left out, so other descriptions stay as they were"
 
 
+def bus_system(tmp_path, boards=("two", "three"), **link):
+    """A Payload element as the master of a bus, and Payload elements as its boards"""
+    elements = {"one": {"manifest": standalone(tmp_path, "one", "Payload"), "ids": [0x20000000, 0x2FFFFFFF]}}
+    for index, name in enumerate(boards):
+        elements[name] = {"manifest": standalone(tmp_path, name, "Payload"), "gds": False}
+    data = {
+        "system": "Line",
+        "elements": elements,
+        "links": [{"name": "pwrbus", "kind": "bus", "a": "one.sensorUart", "b": [f"{name}.sensorUart" for name in boards],
+                   **link}],
+    }
+    path = tmp_path / "wsts-system.yaml"
+    path.write_text(yaml.safe_dump(data))
+    return load_system(path)
+
+
+@needs_fpp
+def test_bus_link_generates_a_master_and_a_branch_per_board(tmp_path):
+    system = bus_system(tmp_path)
+    result = generate_system(system, tmp_path / "out")
+    one = (tmp_path / "out" / "one" / "Payload" / "Top" / "WstsSetup.cpp").read_text()
+    assert "#include <Wsts/Core/LinkBus.hpp>" in one
+    assert "Wsts::LinkBus link_pwrbus;" in one
+    assert 'Wsts::configureModel(&link_pwrbus, "role", "master")' in one
+    assert 'Wsts::configureModel(&link_pwrbus, "branches", "two,three")' in one
+    assert 'Wsts::Bus::get().attachByteStream("sensorUart", &link_pwrbus);' in one
+    assert one.index("Wsts::Runtime::start(config);") < one.index("link_pwrbus.start();")
+    for board in ("two", "three"):
+        setup = (tmp_path / "out" / board / "Payload" / "Top" / "WstsSetup.cpp").read_text()
+        # A board's end is an ordinary stream link: it cannot tell it is on a bus
+        assert "Wsts::LinkBus" not in setup
+        assert f"Wsts::LinkByteStream link_pwrbus_{board};" in setup
+        assert f'Wsts::configureModel(&link_pwrbus_{board}, "link", "pwrbus.{board}")' in setup
+        assert f'Wsts::configureModel(&link_pwrbus_{board}, "role", "connect")' in setup
+        uart = next(sub for sub in result.elements[board].report["substitutions"] if sub["endpoint"] == "sensorUart")
+        assert uart["chosen_by"] == "catalog"
+        assert result.elements[board].report["links"] == [{
+            "link": f"pwrbus.{board}", "instance": "Payload.sensorUart", "endpoint": "sensorUart", "role": "connect",
+            "peer": "one.sensorUart", "kind": "bus"}]
+    assert result.elements["one"].report["links"] == [{
+        "link": "pwrbus", "instance": "Payload.sensorUart", "endpoint": "sensorUart", "role": "master",
+        "peer": "two.sensorUart, three.sensorUart", "kind": "bus", "branches": ["pwrbus.two", "pwrbus.three"]}]
+    # The simulation's telemetry has a group per branch, under the names the branches register as
+    tlm = next((tmp_path / "out" / "one").rglob("SimTelemetry.fpp")).read_text()
+    assert "telemetry pwrbus_two_Sent: U64" in tlm and "telemetry pwrbus_three_Up: bool" in tlm
+
+    description = result.description
+    master = {"element": "one", "instance": "Payload.sensorUart", "endpoint": "sensorUart"}
+    assert description["links"] == [
+        {"name": f"pwrbus.{board}", "kind": "bus", "bus": "pwrbus", "a": master,
+         "b": {"element": board, "instance": "Payload.sensorUart", "endpoint": "sensorUart"}}
+        for board in ("two", "three")
+    ]
+    assert description["buses"] == [{"name": "pwrbus", "wait": "all", "master": master, "boards": ["two", "three"]}]
+    assert generate_system(system, tmp_path / "out", check=True).changed == []
+
+
+@needs_fpp
+def test_a_board_without_its_end_is_left_off_the_bus(tmp_path):
+    system = bus_system(tmp_path, boards=("two", "three"))
+    system.links[0].boards[1] = ("three", "noSuchUart")
+    result = generate_system(system, tmp_path / "out")
+    one = (tmp_path / "out" / "one" / "Payload" / "Top" / "WstsSetup.cpp").read_text()
+    assert 'Wsts::configureModel(&link_pwrbus, "branches", "two")' in one
+    assert [link["name"] for link in result.description["links"]] == ["pwrbus.two"]
+    assert result.description["buses"][0]["boards"] == ["two"]
+    assert result.description["skipped_links"] == [{"name": "pwrbus.three", "missing": "three.noSuchUart"}]
+    with pytest.raises(WstsError, match="link 'pwrbus.three' ends at instance 'noSuchUart'"):
+        generate_system(system, tmp_path / "strict", strict=True)
+
+
+@needs_fpp
+def test_a_bus_without_any_board_is_left_out(tmp_path):
+    system = bus_system(tmp_path, boards=("two",))
+    system.links[0].boards[0] = ("two", "noSuchUart")
+    result = generate_system(system, tmp_path / "out")
+    assert result.description["links"] == [] and "buses" not in result.description
+    assert [link["name"] for link in result.description["skipped_links"]] == ["pwrbus.two", "pwrbus"]
+    one = (tmp_path / "out" / "one" / "Payload" / "Top" / "WstsSetup.cpp").read_text()
+    assert "link_pwrbus" not in one, "the master's driver stays substituted, with nothing on its endpoint"
+
+
+@needs_fpp
+def test_a_bus_without_its_master_is_left_out(tmp_path):
+    system = bus_system(tmp_path)
+    system.links[0].a = ("one", "noSuchUart")
+    result = generate_system(system, tmp_path / "out")
+    assert result.description["links"] == [] and "buses" not in result.description
+    assert {link["name"] for link in result.description["skipped_links"]} == {"pwrbus", "pwrbus.two", "pwrbus.three"}
+    for board in ("two", "three"):
+        assert "link_pwrbus" not in (tmp_path / "out" / board / "Payload" / "Top" / "WstsSetup.cpp").read_text()
+
+
 # ----------------------------------------------------------------------
 # System client
 # ----------------------------------------------------------------------
@@ -511,6 +680,64 @@ def test_system_client_addresses_faults_by_link_or_element(system):
         client.fault_set("hub", "drop", direction="to_flight")
     with pytest.raises(BridgeError, match="neither a link"):
         client.fault_set("nowhere", "drop")
+
+
+@pytest.fixture
+def bus_client():
+    sims = {name: FakeSim() for name in ("host", "nodeA", "nodeB")}
+    master = {"element": "host", "instance": "busUart", "endpoint": "busUart"}
+    description = {
+        "system": "Line",
+        "ground": "host",
+        "elements": [{"name": name, "bridge": f"tcp:{sim.port}"} for name, sim in sims.items()],
+        "links": [{"name": f"pwrbus.{board}", "kind": "bus", "bus": "pwrbus", "a": master,
+                   "b": {"element": board, "instance": "uart", "endpoint": "uart"}} for board in ("nodeA", "nodeB")],
+        "buses": [{"name": "pwrbus", "wait": "all", "master": master, "boards": ["nodeA", "nodeB"]}],
+    }
+    with WstsSystem(description, request_timeout=2) as client:
+        yield client, sims
+
+
+def test_one_board_of_a_bus_is_faulted_at_its_own_end(bus_client):
+    client, sims = bus_client
+    client.fault_set("pwrbus.nodeB", "drop")
+    assert last(sims["nodeB"]) == {"op": "fault_set", "endpoint": "uart", "kind": "drop", "arg": 0, "count": 0,
+                                   "ticks": 0, "dir": "both"}
+    client.fault_set("pwrbus.nodeB", "drop", direction="board_to_host")
+    assert last(sims["nodeB"])["dir"] == "to_device"
+    client.fault_set("pwrbus.nodeA", "corrupt", arg=1, direction="host_to_board")
+    assert last(sims["nodeA"])["dir"] == "to_flight"
+    assert all(request["op"] != "fault_set" for request in sims["host"].requests), "the other boards are untouched"
+    # The bus by its name: at the master, for every board
+    client.fault_set("pwrbus", "drop", direction="boards_to_host")
+    assert last(sims["host"]) == {"op": "fault_set", "endpoint": "busUart", "kind": "drop", "arg": 0, "count": 0,
+                                  "ticks": 0, "dir": "to_flight"}
+    client.fault_set("pwrbus", "drop", direction="host_to_boards")
+    assert last(sims["host"])["dir"] == "to_device"
+    client.fault_clear("pwrbus.nodeB")
+    assert last(sims["nodeB"]) == {"op": "fault_clear", "endpoint": "uart"}
+    with pytest.raises(BridgeError, match="direction for a bus"):
+        client.fault_set("pwrbus", "drop", direction="board_to_host")
+    with pytest.raises(BridgeError, match="direction for a board of a bus"):
+        client.fault_set("pwrbus.nodeA", "drop", direction="to_flight")
+    with pytest.raises(BridgeError, match=r"neither a link \(pwrbus.nodeA, pwrbus.nodeB, pwrbus\)"):
+        client.fault_set("pwrbus.nodeC", "drop")
+
+
+def test_a_bus_is_up_when_its_boards_are_or_one_of_them():
+    from fprime_wsts.bridge import fault_targets, links_expected_up
+
+    master = {"element": "host", "endpoint": "busUart"}
+    description = {
+        "links": [{"name": f"pwrbus.{board}", "kind": "bus", "bus": "pwrbus", "a": master,
+                   "b": {"element": board, "endpoint": "uart"}} for board in ("nodeA", "nodeB", "nodeC")]
+        + [{"name": "hub", "kind": "bytestream", "a": {"element": "host"}, "b": {"element": "nodeA"}}],
+        "buses": [{"name": "pwrbus", "wait": "all", "master": master, "boards": ["nodeA", "nodeB", "nodeC"]}],
+    }
+    assert links_expected_up(description) == {"host": 4, "nodeA": 2, "nodeB": 1, "nodeC": 1}
+    description["buses"][0]["wait"] = "any"
+    assert links_expected_up(description) == {"host": 2, "nodeA": 1}, "one board for the bus, and the hub"
+    assert fault_targets(description) == ["pwrbus.nodeA", "pwrbus.nodeB", "pwrbus.nodeC", "hub", "pwrbus"]
 
 
 def test_merge_options_are_kept_once_and_checked():

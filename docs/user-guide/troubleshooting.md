@@ -32,6 +32,9 @@ Each fix belongs in one of three places:
 | `manifest names instance 'x', which is not in topology` (only with `--strict`; otherwise a warning that leaves the entry out) | Typo, a name from another deployment, or a flight branch without it | Qualified names (`SensorLink.uart`) always work. For a branch without it, generate without `--strict`: [several flight branches](manifest.md#one-manifest-for-several-flight-branches) |
 | `manifest requires instance 'x', which is not in topology` | `requires` names an instance this flight branch lacks | This manifest is not for this branch; or take it out of `requires` to leave out what depends on it |
 | `devices: D: no surrogate is bound to endpoint 'e'`, `simulators.connections '…': 'x' is neither an instance …`, `link 'l' ends at instance 'x', which is not in topology` (only with `--strict`) | The flight instance behind it is not in this topology | As above: without `--strict` the entry (and what depends on it) is left out |
+| `link 'l': 'b[1]' must be <element>.<instance>, with one of the elements …` | A board of a bus names an element the system does not have (often a typo) | Fix the board's end; each board of `kind: bus` is `<element>.<instance>` of an element under `elements` |
+| `bus 'l' has two ends in element 'e'` | The master and a board, or two boards, in one element | The master and each board are elements of their own (several boards from one deployment are several elements) |
+| `link 'l': 'b' is one end, …; a list of ends is for a link of kind bus` / `'wait' is for a link of kind bus` | A list of ends, or `wait`, on a point-to-point link | Add `kind: bus`, or give one end |
 | `instance name 'x' is ambiguous` | Two subtopologies have one | Use the qualified name |
 | `instance X (C) cannot build on Linux […] and no surrogate is mapped` | A platform-restricted component outside the catalog | `substitute` with one of the surrogates the message lists, or a project surrogate; or, for flight logic that only a test harness kept off the host, `cmake.build_on_host: [<module dir>]` |
 | `S cannot replace X (C): connected ports it does not serve` | The surrogate's ports differ | `ports: {flightName: surrogateName}`, an empty value to drop a connection, or a mirror surrogate |
@@ -94,6 +97,7 @@ Each fix belongs in one of three places:
 | `tick` stays at 0 | The tick source is not simulated (`generate` warned), or the run is paused |
 | `errors` > 0 in the final status | An endpoint without a model, or a model that rejects what flight sends. `--record run.jsonl` shows each transaction |
 | Links down in a system | One element did not start or did not open its link driver: check its `sim.log` |
+| A bus never comes up | `wait: all` waits for every board: a board that did not start keeps the run waiting. Check that board's `sim.log`, or use `wait: any` to start with boards missing |
 | `the elements were built from different states of the checkout` (from `run --gds`, or as a warning of `build`) | One element was built before a commit or a local change and another after, so their dictionaries carry different versions and the GDS cannot merge them: `fprime-wsts build <system> --fresh` |
 | Injected telemetry values are overwritten | A free-running model sends again before the once-a-second downlink: silence it first |
 | Events arrive late, even after `clear_histories()` | Expected for elements behind a hub |
