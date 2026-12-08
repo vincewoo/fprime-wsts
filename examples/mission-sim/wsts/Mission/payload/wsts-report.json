@@ -139,7 +139,26 @@
       "flight_component": "Svc.PosixTime",
       "given_by": "Wsts.SimTime"
     },
-    "waits_on_host": []
+    "waits_on_host": [],
+    "sets_clock": [
+      {
+        "role": "flight",
+        "components": [
+          "Components.Instrument"
+        ],
+        "instances": [
+          "Payload.instrument"
+        ],
+        "module": "../../../../mission/Components/Instrument",
+        "calls": [
+          {
+            "call": "clock_settime",
+            "file": "../../../../mission/Components/Instrument/Instrument.cpp",
+            "line": 27
+          }
+        ]
+      }
+    ]
   },
   "substitutions": [
     {
@@ -974,7 +993,7 @@
       "constant": "CmdDispatcherComponentCommandPorts"
     },
     "command_table": {
-      "used": 33,
+      "used": 34,
       "size": 80,
       "source": "../../../config/CommandDispatcherImplCfg.hpp"
     },

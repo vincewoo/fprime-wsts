@@ -281,6 +281,44 @@ def test_time_scale(payload):
     assert elapsed < 2.5
 
 
+def test_setting_the_clock_moves_flight_softwares_clock_not_the_hosts(gds, payload):
+    """The instrument's SYNC_CLOCK calls clock_settime(), as a time manager taking the time from
+    the ground does. In simulation it sets Payload's own wall clock: its time stamps jump, the
+    workstation's clock does not, even for a deployment run as root (docs/user-guide/control.md,
+    "Flight software's clock")"""
+    epoch = 946684800  # 2000-01-01T00:00:00Z: the example sets no other epoch of simulated time
+
+    def base():
+        """Where Payload's wall clock would be, had nothing set it"""
+        status = payload.status()
+        return epoch + status["sim_seconds"] if status["stepped"] else time.time()
+
+    def sync(seconds):
+        gds.send_command("Payload.instrument.SYNC_CLOCK", [seconds])
+        return gds.assert_event("Payload.instrument.ClockSynced", [seconds], timeout=T).get_time().seconds
+
+    host = time.time()
+    try:
+        ahead = int(base()) + 86400
+        stamped = sync(ahead)
+        assert abs(time.time() - host) < 60, "the workstation's clock did not jump"
+        assert ahead <= stamped < ahead + 60, "the event is stamped by Payload's clock, a day ahead"
+        assert abs(payload.status()["clock_offset_ns"] / 1e9 - 86400) < 60
+        gds.send_command("Payload.instrument.TAKE_SAMPLE", [3])
+        later = gds.assert_event("Payload.instrument.SampleTaken", [None, 3],
+                                 time_pred=lambda tag: tag.seconds >= ahead, timeout=T)
+        assert later is not None, "and everything Payload stamps after it"
+
+        back = int(base()) - 3600
+        stamped = sync(back)
+        assert back <= stamped < back + 60, "a jump back"
+        assert abs(payload.status()["clock_offset_ns"] / 1e9 + 3600) < 60
+        assert abs(time.time() - host) < 120
+    finally:
+        sync(int(round(base())))
+    assert abs(payload.status()["clock_offset_ns"]) < 2e9
+
+
 def test_scenario_file(gds, payload, wsts_system_simulation, quiet_sensor):
     # Command strings are short (FW_CMD_STRING_MAX_SIZE), so the operator names a file in
     # the element's files directory rather than a full path

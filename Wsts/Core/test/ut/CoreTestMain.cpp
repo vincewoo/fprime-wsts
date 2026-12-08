@@ -1309,6 +1309,45 @@ TEST_F(CoreTest, FlightSoftwareIsGivenSimulatedTimeInSteppedTime) {
     control.setStepped(false);
 }
 
+TEST_F(CoreTest, FlightSoftwareSetsItsOwnWallClockNeverTheHosts) {
+    Control& control = Control::get();
+    const std::uint64_t host = Control::hostRealtimeNs();
+    EXPECT_GT(host, 1700000000ull * 1000000000ull) << "the host's clock, read by the system call";
+    // Real time: a day ahead of the host, whatever the host's clock does meanwhile
+    const std::uint64_t day = 86400ull * 1000000000ull;
+    control.setFlightTimeNs(host + day);
+    EXPECT_NEAR(static_cast<double>(control.clockOffsetNs()), static_cast<double>(day), 1e8);
+    EXPECT_NEAR(static_cast<double>(control.flightTimeNs() - Control::hostRealtimeNs()), static_cast<double>(day), 1e8);
+    EXPECT_LT(Control::hostRealtimeNs() - host, 1000000000ull) << "the host's clock did not move";
+    // An absolute time-out of flight software's clock is the same instant of the host's
+    const std::uint64_t at = control.flightTimeNs() + 5;
+    EXPECT_EQ(control.hostDeadlineNs(at), at - static_cast<std::uint64_t>(control.clockOffsetNs()));
+    std::uint32_t seconds = 0;
+    std::uint32_t microseconds = 0;
+    control.flightTime(seconds, microseconds);
+    EXPECT_NEAR(static_cast<double>(seconds), static_cast<double>((host + day) / 1000000000ull), 2.0);
+    EXPECT_EQ(control.status().clockOffsetNs, control.clockOffsetNs());
+    // Stepped time: simulated time, moved by the same offset; a jump back is a jump back
+    control.reset();
+    control.setTickPeriod(50000000);
+    control.setStepped(true);
+    control.setFlightTimeNs(946684800ull * 1000000000ull - 3600ull * 1000000000ull);
+    EXPECT_EQ(control.clockOffsetNs(), -3600ll * 1000000000ll);
+    control.flightTime(seconds, microseconds);
+    EXPECT_EQ(seconds, 946684800u - 3600u);
+    control.shiftFlightTime(1500000000);
+    control.onTick();
+    EXPECT_EQ(control.flightTimeNs(), (946684800ull - 3600ull + 1ull) * 1000000000ull + 550000000ull);
+    EXPECT_EQ(control.simTimeNs(), 946684800ull * 1000000000ull + 50000000ull) << "simulated time is not moved";
+    EXPECT_EQ(control.elapsedNs(), 50000000ull);
+    // A time-out of 2 s from now on flight software's clock is 2 s from now on the host's
+    const std::uint64_t deadline = control.hostDeadlineNs(control.flightTimeNs() + 2000000000ull);
+    EXPECT_NEAR(static_cast<double>(deadline - Control::hostRealtimeNs()), 2e9, 1e8);
+    EXPECT_NEAR(static_cast<double>(Control::hostRealtimeNs()), static_cast<double>(host), 5e9);
+    control.reset();
+    EXPECT_EQ(control.clockOffsetNs(), 0);
+}
+
 TEST_F(CoreTest, StepRunsForSomeTicksAndPauses) {
     Control& control = Control::get();
     // A tick source takes a tick only while the simulation is not paused

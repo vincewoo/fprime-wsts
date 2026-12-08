@@ -272,6 +272,12 @@ def diff_reports(old: dict, new: dict) -> List[dict]:
                         {",".join(w.get("instances") or w.get("components") or []): ",".join(w.get("kinds", []))
                          for w in nt.get("waits_on_host", [])},
                         decide_added=lambda k, v: "matters in stepped time: see the report's Time section")
+    changes += _compare("sets the clock",
+                        {",".join(w.get("instances") or w.get("components") or []):
+                         ",".join(sorted({c["call"] for c in w.get("calls", [])})) for w in ot.get("sets_clock", [])},
+                        {",".join(w.get("instances") or w.get("components") or []):
+                         ",".join(sorted({c["call"] for c in w.get("calls", [])})) for w in nt.get("sets_clock", [])},
+                        decide_added=lambda k, v: "sets flight software's own clock, never the host's: nothing to do")
     for table in sorted(set(old.get("capacity", {})) | set(new.get("capacity", {}))):
         a, b = old.get("capacity", {}).get(table, {}), new.get("capacity", {}).get(table, {})
         if (a.get("used"), a.get("size")) != (b.get("used"), b.get("size")):

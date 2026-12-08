@@ -17,6 +17,11 @@ register_fprime_deployment(
     # sandbox of the run: `files.sandbox` in the manifest, or the files directory of the run
         Wsts_Os_File
 )
+# Flight software's wall clock, never the host's: what clock_settime() and its kin set moves
+# the simulation's clock instead (Wsts/Os/HostClock.cpp, whose link options wrap them)
+if (TARGET Wsts_Os_HostClock)
+    target_link_libraries(${FPRIME_CURRENT_MODULE} PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,Wsts_Os_HostClock>")
+endif()
 # The VxWorks API shim (`shims` in the manifest), whole: any module may call it, whatever the
 # order in which the static libraries are linked
 target_link_libraries(${FPRIME_CURRENT_MODULE} PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,Wsts_VxWorks>")

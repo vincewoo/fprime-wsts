@@ -236,3 +236,38 @@ register_fprime_ut(
     CHOOSES_IMPLEMENTATIONS
         Wsts_Os_File
 )
+
+# Wsts_Os_HostClock: flight software's wall clock, never the host's (HostClock.cpp). Linked
+# whole into a simulated deployment by the overlay; its link options wrap the C library's
+# clock calls (and libstdc++'s std::chrono::system_clock::now) for everything linked
+# statically into the executable. Linux with glibc 2.30 or later, and GNU ld, gold, lld or mold
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    register_fprime_module(
+            Wsts_Os_HostClock
+        SOURCES
+            "${CMAKE_CURRENT_LIST_DIR}/HostClock.cpp"
+        DEPENDS
+            Wsts_Core
+    )
+    set(WSTS_HOST_CLOCK_WRAPPED
+        clock_gettime gettimeofday time timespec_get _ZNSt6chrono3_V212system_clock3nowEv
+        clock_settime settimeofday adjtime adjtimex ntp_adjtime clock_adjtime
+        sem_timedwait sem_clockwait pthread_cond_timedwait pthread_cond_clockwait
+        pthread_mutex_timedlock pthread_mutex_clocklock pthread_rwlock_timedrdlock
+        pthread_rwlock_timedwrlock clock_nanosleep
+    )
+    list(TRANSFORM WSTS_HOST_CLOCK_WRAPPED PREPEND "--wrap=")
+    list(JOIN WSTS_HOST_CLOCK_WRAPPED "," WSTS_HOST_CLOCK_WRAP_OPTIONS)
+    target_link_options(Wsts_Os_HostClock INTERFACE "LINKER:${WSTS_HOST_CLOCK_WRAP_OPTIONS}")
+
+    # The wrappers in a test of their own, linked as a deployment is
+    register_fprime_ut(
+            Wsts_Os_HostClock_ut
+        SOURCES
+            "${CMAKE_CURRENT_LIST_DIR}/test/ut/HostClockTests.cpp"
+        DEPENDS
+            STest
+            Wsts_Core
+            Wsts_Os_HostClock
+    )
+endif()

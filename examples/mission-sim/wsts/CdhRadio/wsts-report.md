@@ -201,6 +201,7 @@ F´ components that the simulation adds to the topology. They are not in the fli
 - Tick source: `Cdh.vxTimer`
 - Epoch of simulated time: 2000-01-01T00:00:00Z
 - Time source: `Cdh.chronoTime` (`Svc.ChronoTime`), replaced by `SensorSim.SimTime`: simulated time in stepped time only if it asks `Wsts::Control::flightTime()` (code that waits on the host, below, lists it if it reads the host's clock)
+- Wall clock: flight software's own. What flight software sets (`clock_settime`, `settimeofday`, `adjtime`, a time component's `SetCurrentTime`) moves its clock, never the host's
 
 **Code that waits on the host** (read from the sources of the components this deployment builds; what each costs in stepped time):
 

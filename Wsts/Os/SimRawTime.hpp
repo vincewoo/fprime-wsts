@@ -5,7 +5,9 @@
 // Chosen by a simulated deployment in place of Os_RawTime_Posix (CHOOSES_IMPLEMENTATIONS
 // Wsts_Os_RawTime). In real time it is that implementation. In stepped time now() gives
 // simulated time, which stands still within a tick: a rate group that times its cycle
-// measures zero, in every run, instead of how busy the host happened to be.
+// measures zero, in every run, instead of how busy the host happened to be. A raw time of
+// CLOCK_REALTIME (the default) reads flight software's wall clock in either mode
+// (Control::flightTimeNs): moved by what flight software set it to, never by the host's.
 // ======================================================================
 #ifndef WSTS_OS_SIMRAWTIME_HPP
 #define WSTS_OS_SIMRAWTIME_HPP

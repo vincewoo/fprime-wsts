@@ -36,8 +36,10 @@ KINDS: Dict[str, dict] = {
         "effect": "not_repeatable",
         "stepped": "What is computed from it (time stamps, time-outs, rates) follows the host, not the "
                    "simulated time flight software is given, and differs from run to run: two stepped runs "
-                   "no longer record the same bytes. Simulated time comes from `Os::RawTime` or the time "
-                   "port; simulation code can ask `Wsts::Control::flightTime()`.",
+                   "no longer record the same bytes. Simulated time comes from `Os::RawTime`, the time "
+                   "port or the wall clock (`CLOCK_REALTIME`, `gettimeofday`, `time`, "
+                   "`std::chrono::system_clock`, which a simulated deployment gives flight software's own "
+                   "clock); simulation code can ask `Wsts::Control::flightTime()`.",
     },
     "host_state": {
         "title": "reads the state of the host",
@@ -83,10 +85,13 @@ PATTERNS: Dict[str, List[re.Pattern]] = {
         re.compile(r"\b(taskDelay)\s*\("),
         re.compile(r"\b((?:Os::)?Task::delay)\s*\("),
     ],
+    # The wall clock (CLOCK_REALTIME, gettimeofday, time, std::chrono::system_clock and
+    # high_resolution_clock, its alias in libstdc++) is flight software's own in a simulated
+    # deployment (Wsts/Os/HostClock.cpp): simulated time in stepped time. Other clocks are the host's
     "host_clock": [
-        re.compile(_FREE + r"(clock_gettime|gettimeofday|tickGet|ftime)\s*\("),
-        re.compile(_FREE + r"((?:std::)?time)\s*\(\s*(?:NULL|nullptr|0|&\s*\w+)\s*\)"),
-        re.compile(r"\b((?:std::chrono::)?(?:system_clock|steady_clock|high_resolution_clock)\s*::\s*now)\b"),
+        re.compile(_FREE + r"(clock_gettime)\s*\((?!\s*(?:CLOCK_REALTIME(?:_COARSE|_ALARM)?|CLOCK_TAI)\b)"),
+        re.compile(_FREE + r"(tickGet|ftime)\s*\("),
+        re.compile(r"\b((?:std::chrono::)?steady_clock\s*::\s*now)\b"),
     ],
     "own_thread": [
         re.compile(r"\b(pthread_create|taskSpawn)\s*\("),
@@ -103,8 +108,15 @@ PATTERNS: Dict[str, List[re.Pattern]] = {
     ],
 }
 
+#: Calls that set the clock: in a simulated deployment they set flight software's own clock
+#: (Wsts/Os/HostClock.cpp, the VxWorks shim's tickSet), never the host's. Listed in the report
+#: as `time.sets_clock`, apart from what waits on the host: they cost stepped time nothing.
+SETS_CLOCK = re.compile(
+    _FREE + r"(clock_settime|settimeofday|stime|adjtime|adjtimex|ntp_adjtime|clock_adjtime|tickSet|tick64Set)\s*\(")
+
 #: Framework components that do not go through the OSAL for all they do: component ->
-#: (kind, what it does). Read from F Prime v4.4.2.
+#: (kind, what it does). Read from F Prime v4.4.2. Svc.PosixTime, Svc.ChronoTime and
+#: Svc.OsTime read the wall clock, flight software's own in a simulated deployment.
 FRAMEWORK: Dict[str, Tuple[str, str]] = {
     "Drv.TcpClient": ("waits_on_io", "a socket driver: its receive task waits in recv() between messages and "
                       "sleeps on the wall clock (Os::Task::delay) while it reconnects"),
@@ -113,9 +125,6 @@ FRAMEWORK: Dict[str, Tuple[str, str]] = {
     "Drv.Udp": ("waits_on_io", "a socket driver: its receive task waits in recv() between messages"),
     "Drv.PosixUartDriver": ("waits_on_io", "a serial driver: its receive task waits in read() on the device"),
     "Drv.LinuxGpioDriver": ("waits_on_io", "a GPIO driver: its interrupt task waits in poll() on the line"),
-    "Svc.PosixTime": ("host_clock", "time stamps from clock_gettime(), in either mode"),
-    "Svc.ChronoTime": ("host_clock", "time stamps from std::chrono::system_clock, in either mode"),
-    "Svc.OsTime": ("host_clock", "time stamps from OSAL RawTime, the host's clock, in either mode"),
     "Svc.LinuxTimer": ("sleeps", "ticks by the wall clock, and does not take its ticks from the stepper"),
     "Svc.SystemResources": ("host_state", "processor and memory use, read from the host"),
 }
@@ -148,8 +157,12 @@ class Entry:
     findings: List[Finding] = field(default_factory=list)
     known: Optional[Tuple[str, str]] = None  # for a framework component: FRAMEWORK's entry
 
+    def waits(self) -> List[Finding]:
+        """The findings that wait on the host (not those that set the clock)"""
+        return [f for f in self.findings if f.kind in KINDS]
+
     def kinds(self) -> List[str]:
-        found = {f.kind for f in self.findings} | ({self.known[0]} if self.known else set())
+        found = {f.kind for f in self.waits()} | ({self.known[0]} if self.known else set())
         return [kind for kind in KINDS if kind in found]
 
     def effect(self) -> str:
@@ -175,7 +188,10 @@ def scan_text(text: str, file: Path) -> List[Finding]:
                 line = bisect.bisect_right(starts, match.start(1))
                 call = re.sub(r"\s+", "", match.group(1))
                 found.append(Finding(kind, call, file, line))
-    found.sort(key=lambda f: (f.line, list(KINDS).index(f.kind), f.call))
+    for match in SETS_CLOCK.finditer(code):
+        found.append(Finding("sets_clock", match.group(1), file, bisect.bisect_right(starts, match.start(1))))
+    order = [*KINDS, "sets_clock"]
+    found.sort(key=lambda f: (f.line, order.index(f.kind), f.call))
     # One finding per call on a line
     unique: Dict[Tuple[int, str], Finding] = {}
     for finding in found:
@@ -216,7 +232,7 @@ def describe(entries: Iterable[Entry], rel: Callable[[Path], str]) -> List[dict]
     """The entries for the report, those with something to say only"""
     listed = []
     for entry in entries:
-        if not entry.findings and not entry.known:
+        if not entry.waits() and not entry.known:
             continue
         item = {
             "role": entry.role,
@@ -228,8 +244,8 @@ def describe(entries: Iterable[Entry], rel: Callable[[Path], str]) -> List[dict]
         }
         if entry.known:
             item["known"] = entry.known[1]
-        if entry.findings:
-            item["calls"] = [{"kind": f.kind, "call": f.call, "file": rel(f.file), "line": f.line} for f in entry.findings]
+        if entry.waits():
+            item["calls"] = [{"kind": f.kind, "call": f.call, "file": rel(f.file), "line": f.line} for f in entry.waits()]
         listed.append(item)
     order = {"flight": 0, "surrogate": 1, "simulator": 2, "framework": 3}
     listed.sort(key=lambda i: (-EFFECTS.index(i["effect"]), order[i["role"]], i["components"]))
@@ -299,4 +315,44 @@ def render(listed: List[dict]) -> List[str]:
         lines.append(f"| {instances} | {components} | {module} | {what} | {EFFECT_NAMES[item['effect']]} |")
     kinds = [kind for kind in KINDS if any(kind in item["kinds"] for item in listed)]
     lines += [""] + [f"- **{KINDS[kind]['title'].capitalize()}.** {KINDS[kind]['stepped']}" for kind in kinds]
+    return lines
+
+
+def describe_setters(entries: Iterable[Entry], rel: Callable[[Path], str]) -> List[dict]:
+    """The modules whose sources set the clock, for the report (`time.sets_clock`)"""
+    listed = []
+    for entry in entries:
+        calls = [f for f in entry.findings if f.kind == "sets_clock"]
+        if not calls:
+            continue
+        listed.append({
+            "role": entry.role,
+            "components": entry.components,
+            "instances": entry.instances,
+            **({"module": rel(entry.module)} if entry.module is not None else {}),
+            "calls": [{"call": f.call, "file": rel(f.file), "line": f.line} for f in calls],
+        })
+    order = {"flight": 0, "surrogate": 1, "simulator": 2, "framework": 3}
+    listed.sort(key=lambda i: (order[i["role"]], i["components"]))
+    return listed
+
+
+def render_setters(listed: List[dict]) -> List[str]:
+    """The part of the report's 'Time' section on code that sets the clock"""
+    if not listed:
+        return []
+    lines = ["**Code that sets the clock** (read from the same sources). In a simulated deployment it sets "
+             "flight software's own wall clock, never the host's: every reading of the wall clock, the time "
+             "stamps of `Wsts.SimTime` and `Os::RawTime` move with it, and the host's clock is not touched "
+             "(the process also gives up the privilege to set it). `status` shows how far it was moved "
+             "(`clock_offset_ns`).", "",
+             "| Instances | Component | Module | Calls |", "|---|---|---|---|"]
+    for item in listed:
+        calls = item["calls"]
+        what = "; ".join(f"`{c['call']}` at `{c['file']}:{c['line']}`" for c in calls[:4])
+        what += f"; {len(calls) - 4} more" if len(calls) > 4 else ""
+        instances = ", ".join(f"`{i}`" for i in item["instances"]) or "(none)"
+        components = ", ".join(f"`{c}`" for c in item["components"]) + f" ({ROLE_NAMES[item['role']]})"
+        module = f"`{item['module']}`" if item.get("module") else ""
+        lines.append(f"| {instances} | {components} | {module} | {what} |")
     return lines

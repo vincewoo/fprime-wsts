@@ -2569,7 +2569,12 @@ def render_time(time: dict) -> List[str]:
         lines.append(f"- Time source: `{source['instance']}` (`{source['flight_component']}`), {how}")
     else:
         lines.append("- Time source: none in the topology")
+    lines.append("- Wall clock: flight software's own. What flight software sets (`clock_settime`, `settimeofday`, "
+                 "`adjtime`, a time component's `SetCurrentTime`) moves its clock, never the host's")
     lines += [""] + hostwait.render(time.get("waits_on_host", []))
+    setters = hostwait.render_setters(time.get("sets_clock", []))
+    if setters:
+        lines += [""] + setters
     return lines
 
 
@@ -3746,6 +3751,11 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
         *(["# Flight topology code is compiled against the surrogates through this header",
            'target_compile_options(${FPRIME_CURRENT_MODULE} PRIVATE -include "${CMAKE_CURRENT_LIST_DIR}/WstsCompat.hpp")']
           if topology_in_deployment else []),
+        "# Flight software's wall clock, never the host's: what clock_settime() and its kin set moves",
+        "# the simulation's clock instead (Wsts/Os/HostClock.cpp, whose link options wrap them)",
+        "if (TARGET Wsts_Os_HostClock)",
+        '    target_link_libraries(${FPRIME_CURRENT_MODULE} PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,Wsts_Os_HostClock>")',
+        "endif()",
         *(["# The VxWorks API shim (`shims` in the manifest), whole: any module may call it, whatever the",
            "# order in which the static libraries are linked",
            'target_link_libraries(${FPRIME_CURRENT_MODULE} PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,Wsts_VxWorks>")']
@@ -3975,9 +3985,13 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
     if hosted_dirs:
         report["built_on_host"] = [rel(d) for d in hosted_dirs]
     # ---- Code that waits on the host: what may keep stepped time from working ----
-    waiting = hostwait.describe(
-        waits_on_host(plan, model, topology, owner, settings.framework_path, sim_roots, stub_dirs, manifest.shims), rel)
+    host_entries = waits_on_host(plan, model, topology, owner, settings.framework_path, sim_roots, stub_dirs,
+                                 manifest.shims)
+    waiting = hostwait.describe(host_entries, rel)
     report["time"]["waits_on_host"] = waiting
+    setters = hostwait.describe_setters(host_entries, rel)
+    if setters:
+        report["time"]["sets_clock"] = setters
     if manifest.time_mode == "stepped":
         plan.warnings += [hostwait.warning(item) for item in waiting if item["effect"] != "slower"]
     # ---- What the build takes from outside the project ----
