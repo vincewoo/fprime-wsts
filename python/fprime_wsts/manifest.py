@@ -264,6 +264,27 @@ class LinkEnd:
     role: str  # listen or connect
     peer: str  # the far end, "<element>.<instance>", for the report
     kind: str = "bytestream"  # what the link carries: bytestream, gpio or datagram
+    # The far end is not in its element's topology, so the link was dropped: this end's driver is
+    # still substituted, and nothing answers on its endpoint (as if the other computer were off)
+    dropped: bool = False
+
+
+@dataclass
+class Requirement:
+    """A flight name a manifest (`requires`) or a set-up snippet needs: an instance, or a
+    component some instance of the topology has"""
+    name: str
+    kind: str = "instance"  # instance or component
+
+    def __str__(self) -> str:
+        return self.name if self.kind == "instance" else f"component {self.name}"
+
+
+@dataclass
+class Snippet:
+    """One piece of `setup.code` given as a list: kept only when every requirement is met"""
+    code: str
+    requires: List[Requirement] = field(default_factory=list)
 
 
 @dataclass
@@ -272,6 +293,8 @@ class SetupSpec:
     before the runtime starts"""
     code: str = ""
     headers: List[str] = field(default_factory=list)
+    # `setup.code` written as a list: its pieces, in order (`code` is all of them joined)
+    snippets: List[Snippet] = field(default_factory=list)
 
     def __bool__(self) -> bool:
         return bool(self.code.strip() or self.headers)
@@ -379,6 +402,9 @@ class Manifest:
     # registers (models), each bus endpoint's traffic (bus), the run's timing (timing), each
     # system link (links). All on unless the manifest turns one off.
     telemetry: Dict[str, bool] = field(default_factory=lambda: {key: True for key in TELEMETRY_KEYS})
+    # Flight names that must exist (`requires`): a miss is an error, where other missing flight
+    # names only drop what depends on them
+    requires: List[Requirement] = field(default_factory=list)
 
     @property
     def sim_root(self) -> Optional[Path]:
@@ -409,7 +435,7 @@ KNOWN_KEYS = {
     "project", "deployment", "topology", "topology_dir", "output", "substitute", "keep", "models", "control", "bridge", "tick_hz",
     "catalogs", "sources", "main", "cmake", "libraries", "fpp_exclude", "defines", "simulators", "devices",
     "clocks", "run", "host", "setup", "time", "shims", "files", "ids", "gpio_endpoints", "telemetry", "dynamics",
-    "ground_relay",
+    "ground_relay", "requires",
 }
 #: Operating system APIs the toolkit implements for project code that calls them (`shims`)
 SHIMS = {"vxworks": "Wsts/VxWorks"}
@@ -423,6 +449,8 @@ TELEMETRY_KEYS = {"models", "bus", "timing", "links"}
 #: How a manifest may write the two ways simulated time advances, and how the report does
 TIME_MODES = {"realtime": "real-time", "real-time": "real-time", "stepped": "stepped"}
 SETUP_KEYS = {"code", "headers"}
+#: Keys of a piece of `setup.code` given as a list
+SNIPPET_KEYS = {"code", "requires"}
 HOST_KEYS = {"ignore"}
 #: Key of `Manifest.cxx_flags` for flags that apply to every module
 ALL_MODULES = ""
@@ -582,6 +610,52 @@ def _cxx_flags(value, where: str) -> Dict[str, List[str]]:
     return {ALL_MODULES: flags(value, "cmake.cxx_flags")}
 
 
+def requirements(value, where: str) -> List[Requirement]:
+    """`requires`: instance names, or `{component: <qualified component>}`"""
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        value = [value]
+    found: List[Requirement] = []
+    for item in value:
+        if isinstance(item, str) and item.strip():
+            found.append(Requirement(item.strip().replace("$", "")))
+        elif isinstance(item, dict) and set(item) == {"component"} and isinstance(item["component"], str) \
+                and item["component"].strip():
+            found.append(Requirement(item["component"].strip().replace("$", ""), "component"))
+        else:
+            raise WstsError(f"{where}: each entry is an instance name, or {{component: <qualified component name>}} "
+                            f"(met by any instance of it), not {item!r}")
+    return found
+
+
+def join_code(pieces) -> str:
+    """Pieces of C++ one after the other, each starting on a line of its own"""
+    text = ""
+    for piece in pieces:
+        if text and not text.endswith("\n"):
+            text += "\n"
+        text += piece
+    return text
+
+
+def _snippets(entries: list, where: str) -> List[Snippet]:
+    """`setup.code` given as a list: C++ text, or `{code, requires}`"""
+    snippets = []
+    for entry in entries:
+        if isinstance(entry, str):
+            snippets.append(Snippet(entry))
+            continue
+        unknown = set(entry) - SNIPPET_KEYS if isinstance(entry, dict) else {"(neither C++ text nor a mapping)"}
+        if unknown:
+            raise WstsError(f"{where}: setup.code: unknown key(s): {unknown_keys(unknown, SNIPPET_KEYS)}. Each entry is "
+                            "C++ text, or a mapping with code and requires")
+        if not isinstance(entry.get("code"), str) or not entry["code"].strip():
+            raise WstsError(f"{where}: setup.code: an entry with 'requires' needs 'code', the C++ text it keeps or drops")
+        snippets.append(Snippet(entry["code"], requirements(entry.get("requires"), f"{where}: setup.code: requires")))
+    return snippets
+
+
 def load_manifest(path: Path) -> Manifest:
     if not path.is_file():
         raise WstsError(f"manifest not found: {path}")
@@ -651,6 +725,7 @@ def parse_manifest(data: dict, path: Optional[Path] = None) -> Manifest:
     manifest.topology_dir = str(data["topology_dir"]).strip("/") if data.get("topology_dir") else None
     manifest.output = data.get("output")
     manifest.keep = [str(k) for k in data.get("keep", [])]
+    manifest.requires = requirements(data.get("requires"), f"{where}: requires")
     gpio_endpoints = data.get("gpio_endpoints") or []
     if not isinstance(gpio_endpoints, list) or not all(isinstance(name, str) and name for name in gpio_endpoints):
         raise WstsError(f"{where}: gpio_endpoints must be a list of endpoint names")
@@ -813,7 +888,13 @@ def parse_manifest(data: dict, path: Optional[Path] = None) -> Manifest:
     headers = setup.get("headers") or []
     if not isinstance(headers, list) or not all(isinstance(h, str) and h.strip() for h in headers):
         raise WstsError(f"{where}: setup.headers must be a list of header names, as they are written in #include <...>")
-    manifest.setup = SetupSpec(code=str(setup.get("code") or ""), headers=[h.strip() for h in headers])
+    code = setup.get("code") or ""
+    if isinstance(code, list):
+        snippets = _snippets(code, where)
+        manifest.setup = SetupSpec(code=join_code(s.code for s in snippets), headers=[h.strip() for h in headers],
+                                   snippets=snippets)
+    else:
+        manifest.setup = SetupSpec(code=str(code), headers=[h.strip() for h in headers])
     if manifest.setup.headers and not manifest.setup.code.strip():
         raise WstsError(f"{where}: setup.headers is given without setup.code: the headers are for that code")
 

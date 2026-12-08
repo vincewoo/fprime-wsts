@@ -44,6 +44,7 @@ topology connects, with the same port type and direction.
 | `--output DIR` | Write the overlay somewhere other than `wsts/<Deployment>` |
 | `--project DIR` | The flight project, when the manifest has no `project:` |
 | `--check` | Write nothing; exit 1 if the output is out of date (for CI) |
+| `--strict` | Fail when a flight name the manifest depends on is not in the topology, instead of leaving out what depends on it ([several flight branches](manifest.md#one-manifest-for-several-flight-branches)) |
 | `--json` | Machine-readable summary |
 
 ## What it writes
@@ -122,6 +123,7 @@ Warnings do not stop generation, but several stop the build or the run later:
 | `flight root CMakeLists.txt: … not carried over (key: …)` | Put the statement under the key named, if the build needs it |
 | `BUILD_TESTING …` | Do not set it for the whole build; use `cmake.stub_variants` |
 | A platform library adds modules that may not configure on Linux | `cmake.exclude_subdirectories` for those that fail |
+| `devices 'X' is left out: …` (or `keep`, `models`, a link, …) | A flight name is not in this topology. Expected on a flight branch without it; otherwise a typo (the warning may say what was meant). [Several flight branches](manifest.md#one-manifest-for-several-flight-branches) |
 
 Errors print as `fprime-wsts: error: …` with exit code 2, and nearly all of them say which
 key to add. [Troubleshooting](troubleshooting.md#generate) has the common ones.

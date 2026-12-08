@@ -106,6 +106,67 @@ may give:
 Instances of imported subtopologies are named by their own module (`SensorLink.uart`), not
 the deployment's. An ambiguous name is an error that lists the candidates.
 
+## One manifest for several flight branches
+
+A manifest written for one flight branch can be used on another that lacks some of the
+instances it names. When a flight name is not in the topology, `generate` leaves out what
+depends on it, warns, and lists what it left out under `skipped` in the report (and in a
+"Left out" section of `wsts-report.md`):
+
+| The manifest names | Left out when |
+|---|---|
+| an instance under `keep` or `substitute` | the instance is not in the topology |
+| a model (`models`) | its endpoint is not there: the instance it is named after is missing |
+| a device (`devices`) | its endpoint is not there. The simulator it puts on the bus goes with it: the subtopology it is part of, or the instance under `simulators.instances`, with the connections, devices and clocks of that simulator, and `simulators.headers` once no simulator is left |
+| a connection (`simulators.connections`) | its flight end is not in the topology |
+| a link of a [system](systems.md#the-system-manifest) | either end is not in its element |
+| a piece of `setup.code` | a name it `requires` is not there (below) |
+
+The result is what the manifest would give with those entries taken out by hand. Names the
+simulation project owns (simulators, surrogates, models' classes) are never left out: a
+missing one is an error, as before.
+
+A typo in a flight name is therefore a warning (with "did you mean"), not an error. Two ways
+to make a name necessary again:
+
+```yaml
+requires:                     # generation fails if one of these is not in the topology
+  - sensorMgr
+  - {component: Vendor.SensorUart}   # met by any instance of the component
+```
+
+and `fprime-wsts generate --strict`, which turns everything that would be left out into the
+error it was before: use it in the CI of the branch the manifest is written for.
+
+`setup.code` is C++, which the generator cannot read, so code that uses a simulator that may
+be left out says so. Write `setup.code` as a list of pieces; a piece with `requires` is kept
+only when every name it lists is a flight instance of the topology or a simulator that was not
+left out:
+
+```yaml
+setup:
+  headers: [Sim/Sched/Sched.hpp]
+  code:
+    - |
+      // Always run
+      Wsts::Dma::addRegion(...);
+    - requires: [sensorUartDriver, Sim.Sensor]
+      code: |
+        // The sensor simulator's scheduler follows the model timer
+        Sim::sensorSched.setTimeSource([]() { return model_timer.timeNs(); });
+```
+
+The pieces are joined in order, each on lines of its own; a list that keeps every piece gives
+the same code as the text written as one block.
+
+A test that needs what may be left out marks it, and is skipped on a branch without it
+([Testing](testing.md#fixtures)):
+
+```python
+@pytest.mark.wsts_requires("sensorUartDriver")
+def test_sensor_reading(fprime_test_api, wsts): ...
+```
+
 ## Substitute what the catalog does not know
 
 `substitute` makes explicit choices, and wins over the catalog:

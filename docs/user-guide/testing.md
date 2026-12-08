@@ -36,6 +36,12 @@ generated deployment (for a system, the merged one is written to
 | `wsts_system` | test | A `WstsSystem` for a system; `wsts_system["payload"]` is one element's bridge |
 | `wsts_restore` | test | `with wsts_restore(snapshot) as sim:` starts a run restored from a [snapshot](snapshots.md), on free ports with logs of its own, held at the snapshot's tick, and stops it after the block: a `WstsBridge`, or a `WstsSystem` for a system's snapshot. Several at once branch one snapshot |
 | `fprime_test_api` | session | fprime-gds's test API: `send_and_assert_command`, `assert_event`, `assert_telemetry`, … |
+| `wsts_skipped` | session | What `generate` left out of the simulation under test because the flight topology lacks a name it depends on (`skipped` of each report, and the links a system left out) |
+
+`@pytest.mark.wsts_requires("sensorUartDriver", ...)` skips a test when the simulation under
+test (`--wsts-deployment` or `--wsts-system`) left out what depends on one of the names, or
+something by that name (a simulator, a model, a link): for tests of a feature that some flight
+branches do not have ([several flight branches](manifest.md#one-manifest-for-several-flight-branches)).
 
 ## A closed-loop test
 

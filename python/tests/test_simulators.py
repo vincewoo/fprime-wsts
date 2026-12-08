@@ -31,8 +31,8 @@ def manifest_of(sim_project: Path = SIM, **changes):
     return parse_manifest(data, sim_project / ELEMENT)
 
 
-def run(sim_project: Path, out: Path, **changes):
-    return generate(FLIGHT, manifest_of(sim_project, **changes), out)
+def run(sim_project: Path, out: Path, strict: bool = False, **changes):
+    return generate(FLIGHT, manifest_of(sim_project, **changes), out, strict=strict)
 
 
 @pytest.fixture(scope="module")
@@ -347,7 +347,7 @@ def test_rate_group_out_of_ports(project, tmp_path):
 ])
 def test_device_errors(tmp_path, devices, models, message):
     with pytest.raises(WstsError, match=message):
-        run(SIM, tmp_path / "out", devices=devices, models=models)
+        run(SIM, tmp_path / "out", strict=True, devices=devices, models=models)
 
 
 def run_payload(out: Path, **changes):

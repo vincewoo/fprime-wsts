@@ -259,6 +259,14 @@ version, unset `JAVA_HOME` so the bundled JRE is used.
 - Generating keeps `build-*`, `wsts-logs/`, the host check's files and a `files.sandbox`
   inside the generated directory (`generate.sandbox_top`; a sandbox may not be named as
   something `generate` writes); `--check` skips them too.
+- A flight name a manifest depends on and the topology lacks leaves out what depends on it, not
+  an error (one manifest for several flight branches): `generate` raises `fpp.MissingFlightName`
+  with the entry where it used to raise, `_generate` drops the entry (`drop_entry`: a device takes
+  its simulator and that simulator's connections, devices and clocks with it) and plans again, and
+  the report lists it under `skipped`. A new check that rejects a missing flight name must raise
+  `MissingFlightName` with its entry; names the simulation project owns stay `WstsError`. `--strict`
+  and `requires` make the miss an error, with the message it always had. Leaving out must give
+  what the manifest gives with those entries taken out by hand (`tests/test_lenient.py`).
 - A new action goes in `Control::dispatch`, then `SimControl.fpp`/`.cpp`, `bridge.py`,
   `docs/reference.md`, and a test at each level.
 - The MCP server's tools answer with JSON, and a failure an agent can act on is

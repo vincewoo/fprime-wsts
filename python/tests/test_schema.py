@@ -43,6 +43,8 @@ def test_the_deployment_schema_has_the_keys_the_parser_accepts():
     assert set(properties["time"]["properties"]["mode"]["enum"]) <= set(manifest.TIME_MODES)
     assert set(properties["shims"]["items"]["enum"]) == set(manifest.SHIMS)
     assert keys(properties["setup"]["oneOf"][1]) == manifest.SETUP_KEYS
+    snippet = properties["setup"]["oneOf"][1]["properties"]["code"]["oneOf"][1]["items"]["oneOf"][1]
+    assert keys(snippet) == manifest.SNIPPET_KEYS
     assert set(properties["models"]["items"]["properties"]["kind"]["enum"]) == set(manifest.MODEL_KINDS)
     check_dynamics(properties["dynamics"], system=False)
 

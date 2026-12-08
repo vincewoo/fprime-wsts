@@ -130,8 +130,9 @@ def test_unmapped_restricted_component_is_an_error_with_candidates(tmp_path):
     ({"control": {"base_id": "0x20032000"}}, "overlaps"),
 ])
 def test_plan_errors(tmp_path, changes, message):
+    # strict: a flight name that is not there is an error, as it is without --strict only under `requires`
     with pytest.raises(WstsError, match=message):
-        generate(MISSION, payload_manifest(**changes), tmp_path / "out")
+        generate(MISSION, payload_manifest(**changes), tmp_path / "out", strict=True)
 
 
 @needs_fpp

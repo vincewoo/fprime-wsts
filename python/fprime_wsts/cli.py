@@ -23,7 +23,8 @@ def cmd_generate(args: argparse.Namespace, hint: bool = True) -> int:
     if is_system_manifest(manifest_path):
         system = load_system(manifest_path)
         result = generate_system(system, output, check=args.check,
-                                 project=Path(args.project).resolve() if args.project else None)
+                                 project=Path(args.project).resolve() if args.project else None,
+                                 strict=getattr(args, "strict", False))
         reports = {name: element.report for name, element in result.elements.items()}
         outputs = {name: element.output for name, element in result.elements.items()}
         notices = result.notices
@@ -38,6 +39,8 @@ def cmd_generate(args: argparse.Namespace, hint: bool = True) -> int:
             for link in result.description["links"]:
                 print(f"link {link['name']}: {link['a']['element']}.{link['a']['endpoint']} <-> "
                       f"{link['b']['element']}.{link['b']['endpoint']}")
+            for link in result.description.get("skipped_links", []):
+                print(f"link {link['name']}: left out, {link['missing']} is not in its element's topology")
         options = {name: report.get("configure_options", []) for name, report in reports.items()}
         if any(options.values()):
             by_hand = "cd {0}/<element> && fprime-util generate <options> && fprime-util build\n" + \
@@ -48,7 +51,7 @@ def cmd_generate(args: argparse.Namespace, hint: bool = True) -> int:
     else:
         manifest = load_manifest(manifest_path)
         project = _project_of(args, manifest, manifest_path)
-        result = generate(project, manifest, output, check=args.check)
+        result = generate(project, manifest, output, check=args.check, strict=getattr(args, "strict", False))
         notices = result.notices
         if args.json:
             print(json.dumps({"output": str(result.output), "changed": result.changed, "report": result.report}, indent=2))
@@ -170,6 +173,10 @@ def _print_report(report: dict) -> None:
         print(f"  {sub['instance']}: {sub['flight_component']} -> {sub['surrogate']} [{sub['chosen_by']}] {endpoint}")
     for warning in report["warnings"]:
         print(format_warning(warning))
+    if report.get("skipped"):
+        print(f"  left out ({len(report['skipped'])} manifest entries; --strict makes this an error):")
+        for drop in report["skipped"]:
+            print(f"    {drop['key']} '{drop['name']}' ({drop['missing']} missing)")
     dictionary = report["dictionary"]
     removed = sum(len(v) for v in dictionary["removed"].values())
     added = sum(len(v) for v in dictionary["added"].values())
@@ -459,6 +466,9 @@ def main(argv=None) -> int:
     generate.add_argument("--project", help="flight F Prime project root (default: the manifest's 'project', else found from the manifest location)")
     generate.add_argument("--output", help="output directory (default: manifest 'output', else wsts/<deployment> in the simulation project, or in the flight project)")
     generate.add_argument("--check", action="store_true", help="do not write; fail if the output is out of date")
+    generate.add_argument("--strict", action="store_true",
+                          help="fail when a flight name the manifest depends on is not in the topology, instead of "
+                               "leaving out what depends on it")
     generate.add_argument("--json", action="store_true", help="print the result as JSON")
     generate.set_defaults(handler=cmd_generate)
 

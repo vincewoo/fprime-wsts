@@ -24,6 +24,19 @@ class WstsError(Exception):
     """A problem the user can act on; reported without a traceback."""
 
 
+class MissingFlightName(WstsError):
+    """A manifest entry depends on a flight name the topology lacks: an instance, or an endpoint
+    that only exists through one. `generate` drops the entry (and what depends on it) and warns,
+    unless it is strict: then this is the error it always was, with the same message."""
+
+    def __init__(self, message: str, key: str, entry: object, name: str, missing: str):
+        super().__init__(message)
+        self.key = key  # the manifest key of the entry: models, devices, simulators.connections, links
+        self.entry = entry  # the parsed entry itself, dropped by identity
+        self.name = name  # what the entry is called, for the report
+        self.missing = missing  # the flight name that is not there
+
+
 # Directories that hold FPP which is not part of a flight build
 EXCLUDED_DIR_NAMES = {
     ".git",

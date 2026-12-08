@@ -231,7 +231,7 @@ def test_checked_in_example_is_current():
 ])
 def test_system_generation_errors(tmp_path, changes, message):
     with pytest.raises(WstsError, match=message):
-        generate_system(mission_system(tmp_path, **changes), tmp_path / "out")
+        generate_system(mission_system(tmp_path, **changes), tmp_path / "out", strict=True)
 
 
 def standalone(tmp_path, name, deployment, project=MISSION, **data):
@@ -361,7 +361,7 @@ def test_gpio_link_may_end_at_a_declared_endpoint_without_an_instance(tmp_path):
 def test_an_undeclared_endpoint_is_not_an_instance_and_the_error_says_what_is_declared(tmp_path):
     system = pulse_system(tmp_path, a="one.noSuchPulse")
     with pytest.raises(WstsError, match=r"ends at instance 'noSuchPulse', which is not in topology .*gpio_endpoints.*pulseOut"):
-        generate_system(system, tmp_path / "out")
+        generate_system(system, tmp_path / "out", strict=True)
 
 
 @needs_fpp
@@ -376,7 +376,7 @@ def test_a_declared_gpio_endpoint_is_for_gpio_links_only(tmp_path):
     system = pulse_system(tmp_path, links=[{"name": "pulse", "kind": "bytestream", "a": "one.pulseOut",
                                             "b": "two.Payload.sensorUart"}])
     with pytest.raises(WstsError, match="ends at instance 'pulseOut', which is not in topology"):
-        generate_system(system, tmp_path / "out")
+        generate_system(system, tmp_path / "out", strict=True)
 
 
 def test_a_declared_gpio_endpoint_is_the_end_of_one_link_only(tmp_path):

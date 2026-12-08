@@ -339,6 +339,14 @@ def _gaps(name: str, inv: dict, report: dict) -> List[dict]:
         if size and used / size >= 0.8:
             gaps.append(_gap(name, "medium", "capacity", table, f"{used} of {size} used",
                              f"raise it in the simulation's configuration ({use.get('source') or use.get('constant')})"))
+    for drop in report.get("skipped", []):
+        if drop.get("because"):
+            continue  # with what it depends on, which has a gap of its own
+        gaps.append(_gap(name, "low", "left out", f"{drop['key']} '{drop['name']}'",
+                         f"not simulated: '{drop['missing']}' is not in this flight topology, so the manifest entry "
+                         "(and what depends on it) was left out. Tests of it do not run on this branch",
+                         "nothing on this flight branch; if the name should be there, `requires` in the manifest "
+                         "(or generate --strict) makes its absence an error"))
     for warning in inv["warnings"]:
         text = warning if isinstance(warning, str) else json.dumps(warning)
         gaps.append(_gap(name, "medium", "generator", "warning", text, "settle it (wsts-configure troubleshooting)"))
