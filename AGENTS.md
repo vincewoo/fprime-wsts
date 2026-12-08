@@ -17,6 +17,8 @@ Start with [README.md](README.md); the design is in [docs/design.md](docs/design
 | `examples/mission/` | The example's flight project: `Cdh` (VxWorks, no `main()`, UART inside the `SensorLink` subtopology of `lib/sensor-lib`, `CONFIGURATION_OVERRIDES`, `system.fpp`, and `Cdh/Heartbeat`, which calls the VxWorks kernel without guards) and `Payload` (Linux: I2C, SPI, UART, GPIO, an FPGA driver on the register interface component of `lib/sensor-lib`, and `Components/Imager`, which links a camera SDK and has a stub under `if (BUILD_TESTING)`), joined by a `GenericHub`. Only read by the toolkit |
 | `examples/mission-sim/` | The example's simulation project: `wsts-system.yaml`, `cdh.yaml`, `payload.yaml`, `cdh-radio.yaml` (Cdh with a radio-like ground link through a ground relay, `wsts/CdhRadio`, generated and checked in too), simulators written as F´ components, a 125 Hz clock, a bus-less surrogate, mirror surrogates, a device model, a register block with an interrupt, a vendored library, configuration overrides, a thermal plant on Payload's heater loop (`plants/`, Python and an FMU built from C). Its `wsts/Mission/` is **generated** and checked in. `examples/README.md` maps each feature to where it is |
 | `mkdocs.yml`, `docs/`, `docs-site/` | The documentation site (GitHub Pages, `.github/workflows/docs.yml`): the user guide in `docs/getting-started/` and `docs/user-guide/`, the reference documents at the top of `docs/`. `docs-site/hooks.py` points links to files outside `docs/` at GitHub. Build with `pip install -r docs-site/requirements.txt && mkdocs build --strict` |
+| `examples/multidrop/`, `examples/multidrop-sim/` | The second example: a host and three boards on one shared serial line, joined by a `kind: bus` link; one board deployment serves three elements (`env` per element in the system manifest). Its `wsts/MultiDrop/` is **generated** and checked in |
+| `tests/e2e-multidrop/` | End-to-end tests of a bus link against `wsts/MultiDrop` |
 | `tests/e2e-radio/` | End-to-end tests of the ground relay against `wsts/CdhRadio` (one deployment, `--wsts-deployment`) |
 | `tests/e2e/` | End-to-end tests against the running Mission system and a GDS (`test_system.py`, `test_cdh.py`, `test_payload.py`, `test_spacewire.py`, `test_stepped.py`, `test_lockstep.py`, `test_snapshots.py`, `test_dynamics.py`, `test_mcp.py`) |
 | `lib/` | Pinned submodules: `fprime` (v4.4.2), `fprime-vxworks` |
@@ -55,8 +57,9 @@ version, unset `JAVA_HOME` so the bundled JRE is used.
 
 ## Rules of thumb
 
-- Never edit files under `examples/mission-sim/wsts/`. CI runs `fprime-wsts generate --check`
-  on it (`wsts-system.yaml` and `cdh-radio.yaml`).
+- Never edit files under `examples/mission-sim/wsts/` or `examples/multidrop-sim/wsts/`. CI runs
+  `fprime-wsts generate --check` on them (`wsts-system.yaml`, `cdh-radio.yaml` and
+  `multidrop-sim/wsts-system.yaml`).
 - After changing anything under `Wsts/`, rebuild both elements of the example before running
   e2e tests. Build them from the same checkout state: the GDS refuses to merge dictionaries
   whose project versions differ (`-dirty` on one of them). `fprime-wsts build` warns and
@@ -246,6 +249,13 @@ version, unset `JAVA_HOME` so the bundled JRE is used.
   errors are faults (`bit_errors`, `burst_errors`: `Bus::applyErrors`, seeded by endpoint and
   fault id, counted in bits or bytes across sends). The GDS decodes downlink slower than an
   unpaced stepped run makes it: `tests/e2e-radio` holds the run to real time (`set_rate(1)`).
+- Bus links (`kind: bus`, `Wsts/Core/LinkBus`): one master end and a list of board ends, made of
+  a stream link per board named `<bus>.<board element>`. A board's end is a plain
+  `LinkByteStream`; the master's is a `LinkBus` that sends on every branch. `wsts-system.json`
+  describes each branch under `links` (`"bus"`) and the bus under `buses`, so the conductor,
+  status, telemetry and scenarios need nothing of their own; faults on `<bus>.<board>` act at
+  the board's end, on `<bus>` at the master's (`WstsSystem.resolve`), and `wait: any` changes
+  only `links_expected_up`. Anything that reads `links` of a description sees branches.
 - `I2C_ANY_ADDRESS` (`address: any`): the device for the addresses of an endpoint that have none.
 - `Bus` counts traffic per endpoint and per I2C address or register offset in `emit()`
   (`traffic()`, the bridge's `bus_stats`, `status --bus`, `final_status.bus_traffic`). A record

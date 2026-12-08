@@ -18,6 +18,18 @@ at each end is replaced by a surrogate (a link is itself a reason to substitute)
 `datagram` carries them the same way over connectionless sockets instead
 (`Wsts::LinkDatagram`): same endpoints, same delivery to flight software, no connection.
 
+A link of kind `bus` is a multi-drop line (RS-485 and the like): one master end `a` and a list
+of board ends `b`, each in an element of its own:
+
+      - {name: pwrbus, kind: bus, a: host.busUart, b: [nodeA.uart, nodeB.uart]}
+
+What the master sends reaches every board; what a board sends reaches the master only. It is
+made of one stream link per board, named `<bus>.<board element>` (`pwrbus.nodeA`): a board's end
+is an ordinary `Wsts::LinkByteStream`, the master's a `Wsts::LinkBus` that sends on every one.
+Each of those links is described, counted, faulted and conducted like any other link; the bus
+itself is described under `buses` in wsts-system.json. `wait` says when the bus is up for
+`fprime-wsts run`: `all` boards connected (the default) or `any` one of them.
+
 `ids` is the range of IDs that reaches the element, as the flight software routes commands
 (for example the opcode ranges either side of a `Svc.CmdSplitter`). Each element's WSTS
 instances are placed inside its window, so that they stay reachable through the flight
@@ -42,12 +54,15 @@ SYSTEM_FILE = "wsts-system.json"
 SYSTEM_KEYS = {"system", "ground", "elements", "links", "output", "dynamics", "merge"}
 # The options of fprime-merge-dictionary that `merge` passes on (--prefix takes a value and is not offered)
 MERGE_OPTIONS = ("--permissive", "--prefer-primary", "--namespace-all", "--no-namespace")
-ELEMENT_KEYS = {"manifest", "bridge", "ids", "gds"}
-LINK_KEYS = {"name", "kind", "a", "b"}
-LINK_KINDS = {"bytestream", "gpio", "datagram"}
+ELEMENT_KEYS = {"manifest", "bridge", "ids", "gds", "env"}
+LINK_KEYS = {"name", "kind", "a", "b", "wait"}
+LINK_KINDS = {"bytestream", "gpio", "datagram", "bus"}
+# When `fprime-wsts run` takes a bus to be up: every board connected to the master, or one
+BUS_WAITS = ("all", "any")
 FIRST_BRIDGE_PORT = 50100
 ELEMENT_NAME = re.compile(r"[A-Za-z_]\w*")
 LINK_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*")
+ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 @dataclass
@@ -61,14 +76,28 @@ class ElementSpec:
     # into items of its own dictionary) may leave it out, and with it the check that every
     # merged dictionary comes from the same project and framework versions.
     gds: bool = True
+    # Environment of this element's runs, over its manifest's `run.env`: what tells elements
+    # generated from one deployment apart (a board's address on a bus)
+    env: Dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
 class LinkSpec:
     name: str
     kind: str
-    a: Tuple[str, str]  # (element, instance): this end listens
-    b: Tuple[str, str]  # this end connects
+    a: Tuple[str, str]  # (element, instance): this end listens (a bus: the master)
+    b: Tuple[str, str]  # this end connects (a bus: its first board)
+    # A bus: every board end, in the order given, and when the bus counts as up
+    boards: List[Tuple[str, str]] = field(default_factory=list)
+    wait: str = "all"
+
+    def branch(self, board: str) -> str:
+        """The name of a bus's point-to-point link to the board in element `board`"""
+        return f"{self.name}.{board}"
+
+    @property
+    def ends(self) -> List[Tuple[str, str]]:
+        return [self.a, *self.boards] if self.kind == "bus" else [self.a, self.b]
 
 
 @dataclass
@@ -165,6 +194,13 @@ def parse_system(data: dict, path: Optional[Path] = None) -> SystemManifest:
             if not isinstance(entry["gds"], bool):
                 raise WstsError(f"{where}: element '{name}': 'gds' must be true or false")
             spec.gds = entry["gds"]
+        env = entry.get("env") or {}
+        if not isinstance(env, dict):
+            raise WstsError(f"{where}: element '{name}': 'env' maps environment variable names to values")
+        for key, value in env.items():
+            if not ENV_NAME.fullmatch(str(key)):
+                raise WstsError(f"{where}: element '{name}': env: '{key}' is not an environment variable name")
+            spec.env[str(key)] = "" if value is None else str(value)
         system.elements.append(spec)
     names = [e.name for e in system.elements]
     if system.ground not in names:
@@ -194,8 +230,24 @@ def parse_system(data: dict, path: Optional[Path] = None) -> SystemManifest:
         unknown = set(entry) - LINK_KEYS
         if unknown:
             raise WstsError(f"{where}: link '{entry['name']}': unknown key(s): {unknown_keys(unknown, LINK_KEYS)}")
-        link = LinkSpec(name=str(entry["name"]), kind=str(entry.get("kind", "bytestream")).lower(),
-                        a=end(str(entry["name"]), "a", entry["a"]), b=end(str(entry["name"]), "b", entry["b"]))
+        name = str(entry["name"])
+        kind = str(entry.get("kind", "bytestream")).lower()
+        if kind == "bus":
+            boards = entry["b"] if isinstance(entry["b"], list) else [entry["b"]]
+            if not boards:
+                raise WstsError(f"{where}: link '{name}': 'b' of a bus lists its boards, <element>.<instance> each")
+            ends = [end(name, f"b[{index}]", value) for index, value in enumerate(boards)]
+            link = LinkSpec(name=name, kind=kind, a=end(name, "a", entry["a"]), b=ends[0], boards=ends)
+            link.wait = str(entry.get("wait", "all")).lower()
+            if link.wait not in BUS_WAITS:
+                raise WstsError(f"{where}: link '{name}': 'wait' is one of {', '.join(BUS_WAITS)}, not '{link.wait}'")
+        else:
+            if isinstance(entry["b"], list):
+                raise WstsError(f"{where}: link '{name}': 'b' is one end, <element>.<instance>; a list of ends is "
+                                "for a link of kind bus")
+            if "wait" in entry:
+                raise WstsError(f"{where}: link '{name}': 'wait' is for a link of kind bus")
+            link = LinkSpec(name=name, kind=kind, a=end(name, "a", entry["a"]), b=end(name, "b", entry["b"]))
         if not LINK_NAME.fullmatch(link.name):
             raise WstsError(f"{where}: link name '{link.name}' may only contain letters, digits, '_' and '-'")
         if link.name in names or any(link.name == other.name for other in system.links):
@@ -203,9 +255,14 @@ def parse_system(data: dict, path: Optional[Path] = None) -> SystemManifest:
         if link.kind not in LINK_KINDS:
             raise WstsError(f"{where}: link '{link.name}': kind '{link.kind}' is not supported "
                             f"(supported: {', '.join(sorted(LINK_KINDS))})")
+        elements_at = [element for element, _ in link.ends]
+        if link.kind == "bus" and len(set(elements_at)) != len(elements_at):
+            twice = next(element for element in elements_at if elements_at.count(element) > 1)
+            raise WstsError(f"{where}: bus '{link.name}' has two ends in element '{twice}': the master and each board "
+                            "are elements of their own")
         if link.a[0] == link.b[0]:
             raise WstsError(f"{where}: link '{link.name}' joins two instances of the same element '{link.a[0]}'")
-        for side in (link.a, link.b):
+        for side in link.ends:
             if side in used:
                 raise WstsError(f"{where}: {side[0]}.{side[1]} is an end of both link '{used[side]}' and link '{link.name}'")
             used[side] = link.name
@@ -235,7 +292,19 @@ def _element_manifests(system: SystemManifest) -> Dict[str, Manifest]:
                 )
             bridges[bridge] = element.name
         manifest.bridge = bridge
+        # The system's environment for the element wins over its manifest's (run.env)
+        manifest.run_env = {**manifest.run_env, **element.env}
         for link in system.links:
+            if link.kind == "bus":
+                if link.a[0] == element.name:
+                    manifest.links.append(LinkEnd(link=link.name, kind="bus", instance=link.a[1], role="master",
+                                                  peer=", ".join(".".join(board) for board in link.boards),
+                                                  branches=[board for board, _ in link.boards]))
+                for board, instance in link.boards:
+                    if board == element.name:
+                        manifest.links.append(LinkEnd(link=link.branch(board), kind="bus", instance=instance,
+                                                      role="connect", peer=".".join(link.a)))
+                continue
             for (name, instance), role, peer in ((link.a, "listen", link.b), (link.b, "connect", link.a)):
                 if name == element.name:
                     manifest.links.append(LinkEnd(link=link.name, kind=link.kind, instance=instance, role=role,
@@ -280,12 +349,36 @@ def generate_system(system: SystemManifest, output: Optional[Path] = None, check
         for drop in generated.report.get("skipped", []):
             if drop["key"] == "links":
                 dropped[drop["name"]] = (name, drop["missing"])
+    for link in system.links:
+        if link.kind == "bus" and link.name in dropped:
+            # No master: every board's branch goes with it
+            for board, _ in link.boards:
+                dropped.setdefault(link.branch(board), dropped[link.name])
+        elif link.kind == "bus" and all(link.branch(board) in dropped for board, _ in link.boards):
+            # No board: the master's end has nothing to send to, and the bus is left out
+            dropped[link.name] = dropped[link.branch(link.boards[0][0])]
     for element in system.elements:
-        ends = [end for end in manifests[element.name].links
-                if end.link in dropped and dropped[end.link][0] != element.name]
-        if ends:
-            for end in ends:
+        ends = []
+        for end in manifests[element.name].links:
+            if end.kind == "bus" and end.role == "master":
+                if end.link in dropped:
+                    # No board has its end: the master's driver stays substituted, with nothing on its endpoint
+                    if dropped[end.link][0] != element.name and not end.dropped:
+                        end.dropped = True
+                        ends.append(end)
+                    continue
+                kept = [board for board in end.branches if f"{end.link}.{board}" not in dropped]
+                if kept != end.branches:
+                    # A board that lacks its end is left off the master's bus
+                    end.branches = kept
+                    end.peer = ", ".join(peer for peer in end.peer.split(", ")
+                                         if peer.partition(".")[0] in kept)
+                    ends.append(end)
+                continue
+            elif end.link in dropped and dropped[end.link][0] != element.name:
                 end.dropped = True
+                ends.append(end)
+        if ends:
             generate_element(element)
     for name, generated in result.elements.items():
         result.changed += [f"{name}/{changed}" for changed in generated.changed]
@@ -328,6 +421,11 @@ def generate_system(system: SystemManifest, output: Optional[Path] = None, check
                             "errors):\n  " + "\n  ".join(left_out)) from None
         plants = dynamics.relocate(system.dynamics, lambda path: (system.root / path).resolve(),
                                    lambda path: os.path.relpath(path, output))
+    def end_description(element: str, name: str) -> dict:
+        found = endpoints[element][name]
+        # An end declared under `gpio_endpoints` has no instance: the name the system names
+        return {"element": element, "instance": found["instance"] or found["endpoint"], "endpoint": found["endpoint"]}
+
     result.description = {
         "generator": "fprime-wsts",
         "system": system.name,
@@ -359,8 +457,30 @@ def generate_system(system: SystemManifest, output: Optional[Path] = None, check
                     for side, (element, _) in (("a", link.a), ("b", link.b))
                 },
             }
-            for link in system.links if link.name not in dropped
+            for link in system.links if link.name not in dropped and link.kind != "bus"
+        ] + [
+            # A bus is described as its point-to-point links, one per board, so that whatever reads links (the
+            # conductor, `links_up`, faults, scenarios) takes a bus as it is: a link per board
+            {
+                "name": link.branch(board),
+                "kind": "bus",
+                "bus": link.name,
+                "a": end_description(link.a[0], link.name),
+                "b": end_description(board, link.branch(board)),
+            }
+            for link in system.links if link.kind == "bus" and link.name not in dropped
+            for board, _ in link.boards if link.branch(board) not in dropped
         ],
+        # Written only when there are buses, so descriptions of systems without them stay as they were
+        **({"buses": [
+            {
+                "name": link.name,
+                "wait": link.wait,
+                "master": end_description(link.a[0], link.name),
+                "boards": [board for board, _ in link.boards if link.branch(board) not in dropped],
+            }
+            for link in system.links if link.kind == "bus" and link.name not in dropped
+        ]} if any(link.kind == "bus" and link.name not in dropped for link in system.links) else {}),
         # Written only when a link was left out, so descriptions of systems without one stay as they were
         **({"skipped_links": [{"name": name, "missing": f"{element}.{instance}"}
                               for name, (element, instance) in dropped.items()]}

@@ -62,6 +62,20 @@
               "gds": {
                 "type": "boolean",
                 "description": "false: leave this element's dictionary out of the one the GDS uses (and out of its version check), for an element whose items reach the ground only as another element's; not for the ground element. Default: true"
+              },
+              "env": {
+                "type": "object",
+                "propertyNames": {
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                },
+                "additionalProperties": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "description": "Environment of this element's runs, over its manifest's run.env (plain values: paths are not resolved). Tells elements built from one deployment apart, for example each board's address on a bus"
               }
             },
             "additionalProperties": false,
@@ -86,9 +100,10 @@
             "enum": [
               "bytestream",
               "gpio",
-              "datagram"
+              "datagram",
+              "bus"
             ],
-            "description": "bytestream: a connected stream socket. gpio: a discrete wire, a level from the pin flight software at end a writes to an input at end b. datagram: connectionless datagrams, one message each; a send while the peer is absent is dropped in real time, and held in lockstep"
+            "description": "bytestream: a connected stream socket. gpio: a discrete wire, a level from the pin flight software at end a writes to an input at end b. datagram: connectionless datagrams, one message each; a send while the peer is absent is dropped in real time, and held in lockstep. bus: a multi-drop line (RS-485 and the like): one master end a, and a list of board ends b, each in an element of its own; what the master sends reaches every board, what a board sends reaches the master only. It is a stream link per board, named <link>.<board element>"
           },
           "a": {
             "type": "string",
@@ -96,9 +111,31 @@
             "description": "<element>.<instance>: a byte stream or GPIO driver instance (qualified names work too). A gpio link may instead end at an endpoint the element declares under gpio_endpoints"
           },
           "b": {
-            "type": "string",
-            "pattern": "^[A-Za-z_][A-Za-z0-9_]*\\..+$",
-            "description": "<element>.<instance>: a byte stream or GPIO driver instance (qualified names work too). A gpio link may instead end at an endpoint the element declares under gpio_endpoints"
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]*\\..+$",
+                "description": "<element>.<instance>: a byte stream or GPIO driver instance (qualified names work too). A gpio link may instead end at an endpoint the element declares under gpio_endpoints"
+              },
+              {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*\\..+$"
+                },
+                "description": "A bus: its board ends, <element>.<instance> each, each in an element of its own"
+              }
+            ],
+            "description": "<element>.<instance>: a byte stream or GPIO driver instance (qualified names work too). A gpio link may instead end at an endpoint the element declares under gpio_endpoints. A bus lists its boards here"
+          },
+          "wait": {
+            "enum": [
+              "all",
+              "any"
+            ],
+            "default": "all",
+            "description": "A bus: when `fprime-wsts run` and links_up() take it to be up: every board connected to the master (all), or one of them (any)"
           }
         },
         "additionalProperties": false,

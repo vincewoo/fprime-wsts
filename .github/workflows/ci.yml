@@ -31,6 +31,7 @@ jobs:
         run: |
           fprime-wsts generate examples/mission-sim/wsts-system.yaml --check
           fprime-wsts generate examples/mission-sim/cdh-radio.yaml --check
+          fprime-wsts generate examples/multidrop-sim/wsts-system.yaml --check
 
       - name: The host has what the example's simulated build needs
         run: fprime-wsts check-host examples/mission-sim/wsts-system.yaml
@@ -62,6 +63,16 @@ jobs:
             --wsts-deployment "$D" --wsts-gds --wsts-auto-ports \
             --dictionary "$D/build-artifacts/Linux/Cdh/dict/CdhTopologyDictionary.json"
 
+      - name: Build the multi-drop system (a host and three boards on one shared serial line)
+        run: fprime-wsts build examples/multidrop-sim/wsts/MultiDrop
+
+      - name: End-to-end tests, bus link
+        run: |
+          D=examples/multidrop-sim/wsts/MultiDrop
+          pytest tests/e2e-multidrop -p fprime_wsts.pytest_plugin \
+            --wsts-system "$D" --wsts-gds --wsts-auto-ports \
+            --dictionary "$D/wsts-logs/MultiDropDictionary.json"
+
       - name: Keep simulation logs when something fails
         if: failure()
         uses: actions/upload-artifact@v4
@@ -70,4 +81,5 @@ jobs:
           path: |
             examples/mission-sim/wsts/Mission/wsts-logs
             examples/mission-sim/wsts/CdhRadio/wsts-logs
+            examples/multidrop-sim/wsts/MultiDrop/wsts-logs
             !examples/mission-sim/wsts/Mission/wsts-logs/*Dictionary*.json

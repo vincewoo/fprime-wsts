@@ -34,6 +34,13 @@ D=examples/mission-sim/wsts/CdhRadio
 pytest tests/e2e-radio -p fprime_wsts.pytest_plugin --wsts-deployment "$D" --wsts-gds --dictionary "$D/build-artifacts/Linux/Cdh/dict/CdhTopologyDictionary.json"
 ```
 
+The bus link's end-to-end tests, after `fprime-wsts build examples/multidrop-sim/wsts/MultiDrop`:
+
+```bash
+D=examples/multidrop-sim/wsts/MultiDrop
+pytest tests/e2e-multidrop -p fprime_wsts.pytest_plugin --wsts-system "$D" --wsts-gds --dictionary "$D/wsts-logs/MultiDropDictionary.json"
+```
+
 Add `--wsts-auto-ports` when another run may be up, and `--wsts-stepped` for stepped time
 (lockstep for a system). One file: replace `tests/e2e` with e.g. `tests/e2e/test_payload.py`.
 
@@ -45,6 +52,10 @@ fprime-wsts generate examples/mission-sim/wsts-system.yaml --check
 
 ```bash
 fprime-wsts generate examples/mission-sim/cdh-radio.yaml --check
+```
+
+```bash
+fprime-wsts generate examples/multidrop-sim/wsts-system.yaml --check
 ```
 
 ```bash

@@ -263,10 +263,12 @@ class LinkEnd:
     instance: str  # the driver instance the link ends at
     role: str  # listen or connect
     peer: str  # the far end, "<element>.<instance>", for the report
-    kind: str = "bytestream"  # what the link carries: bytestream, gpio or datagram
+    kind: str = "bytestream"  # what the link carries: bytestream, gpio, datagram or bus
     # The far end is not in its element's topology, so the link was dropped: this end's driver is
     # still substituted, and nothing answers on its endpoint (as if the other computer were off)
     dropped: bool = False
+    # The master's end of a bus: the board elements it has a branch to (`<link>.<board>` each)
+    branches: List[str] = field(default_factory=list)
 
 
 @dataclass

@@ -1144,7 +1144,8 @@ def _tools(session: Session) -> List[Callable]:
         between bit errors or bytes between bursts ...); count: transactions it hits, or errors for
         bit_errors and burst_errors (0: no limit);
         ticks: how long it lasts (0: until cleared); direction: both, to_device, to_flight. On a system,
-        endpoint may be a link name (direction a_to_b, b_to_a or both) or "<element>.<endpoint>"."""
+        endpoint may be a link name (direction a_to_b, b_to_a or both), a bus (host_to_boards, boards_to_host),
+        one board of a bus "<bus>.<board>" (host_to_board, board_to_host) or "<element>.<endpoint>"."""
         return s.fault_set(endpoint, kind, arg, count, ticks, direction, run, element)
 
     def fault_clear(endpoint: str = "*", run: Optional[str] = None, element: Optional[str] = None) -> dict:

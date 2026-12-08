@@ -39,9 +39,12 @@ LINK_SURROGATE = "Wsts.SimByteStream"
 #! are the same, and only the transport between the two elements differs.
 LINK_DATAGRAM_SURROGATE = "Wsts.SimByteStream"
 LINK_MODEL = {"bytestream": "Wsts::LinkByteStream", "gpio": "Wsts::LinkGpio",
-              "datagram": "Wsts::LinkDatagram"}
+              "datagram": "Wsts::LinkDatagram", "bus": "Wsts::LinkByteStream"}
 LINK_HEADER = {"bytestream": "Wsts/Core/Link.hpp", "gpio": "Wsts/Core/LinkGpio.hpp",
-               "datagram": "Wsts/Core/LinkDatagram.hpp"}
+               "datagram": "Wsts/Core/LinkDatagram.hpp", "bus": "Wsts/Core/Link.hpp"}
+#! The master's end of a bus sends on a stream link to each board; a board's end is a stream link
+BUS_MASTER_MODEL = "Wsts::LinkBus"
+BUS_MASTER_HEADER = "Wsts/Core/LinkBus.hpp"
 LINK_SURROGATE_GPIO = "Wsts.SimGpio"
 ID_BLOCK = 0x1000
 HOST_PLATFORMS = {"linux", "posix", "sockets"}
@@ -92,7 +95,25 @@ class PlannedLink:
     end: LinkEnd
     instance: Optional[str]  # qualified instance name; None for a link that ends at a declared `gpio_endpoints` entry
     endpoint: str
-    kind: str  # bytestream, gpio or datagram: what the link carries
+    kind: str  # bytestream, gpio, datagram or bus: what the link carries
+
+    @property
+    def master(self) -> bool:
+        """The master's end of a bus"""
+        return self.kind == "bus" and self.end.role == "master"
+
+    @property
+    def model(self) -> str:
+        return BUS_MASTER_MODEL if self.master else LINK_MODEL[self.kind]
+
+    @property
+    def header(self) -> str:
+        return BUS_MASTER_HEADER if self.master else LINK_HEADER[self.kind]
+
+    @property
+    def registered(self) -> List[str]:
+        """The names this end's links register under: a bus master's are its branches"""
+        return [f"{self.end.link}.{board}" for board in self.end.branches] if self.master else [self.end.link]
 
 
 @dataclass
@@ -962,7 +983,7 @@ def make_plan(model: fpp.Model, manifest: Manifest, catalog: List[Surrogate], to
             )
         for spec in manifest.models:
             if spec.endpoint == sub.endpoint and spec.kind in {"bytestream", "gpio"}:
-                endpoint_kind = "byte stream" if end.kind == "bytestream" else "GPIO"
+                endpoint_kind = "GPIO" if end.kind == "gpio" else "byte stream"
                 raise WstsError(
                     f"endpoint '{sub.endpoint}' has both the model '{spec.name}' and the link '{end.link}': "
                     f"a {endpoint_kind} endpoint takes one or the other"
@@ -1112,7 +1133,7 @@ def make_plan(model: fpp.Model, manifest: Manifest, catalog: List[Surrogate], to
                      | {link.endpoint for link in plan.links if link.instance is None})
         plan.sim_channels = sim_tlm.Plan(
             bus if manifest.telemetry["bus"] else [],
-            sorted({link.end.link for link in plan.links}) if manifest.telemetry["links"] else [],
+            sorted({name for link in plan.links for name in link.registered}) if manifest.telemetry["links"] else [],
             manifest.telemetry["timing"])
         problem = sim_tlm.check(plan.sim_channels)
         if problem:
@@ -1998,7 +2019,7 @@ def render_setup(plan: Plan, manifest: Manifest, topology_header: str) -> str:
         "#include <Wsts/Core/Control.hpp>",
         "#include <Wsts/Core/Runtime.hpp>",
     ]
-    for header in sorted({LINK_HEADER[link.kind] for link in plan.links}):
+    for header in sorted({link.header for link in plan.links}):
         lines.append(f"#include <{header}>")
     if plan.ground_relay:
         lines.append("#include <Wsts/Core/GroundRelay.hpp>")
@@ -2011,7 +2032,7 @@ def render_setup(plan: Plan, manifest: Manifest, topology_header: str) -> str:
     for spec in manifest.models:
         lines.append(f"{spec.cls} model_{_identifier(spec.name)};")
     for link in plan.links:
-        lines.append(f"{LINK_MODEL[link.kind]} link_{_identifier(link.end.link)};")
+        lines.append(f"{link.model} link_{_identifier(link.end.link)};")
     if plan.ground_relay:
         lines.append("Wsts::GroundRelay wsts_groundRelay;")
     lines += [
@@ -2067,7 +2088,8 @@ def render_setup(plan: Plan, manifest: Manifest, topology_header: str) -> str:
     for link in plan.links:
         var = f"link_{_identifier(link.end.link)}"
         name = _cpp_string(f"link {link.end.link}")
-        for key, value in (("endpoint", link.endpoint), ("link", link.end.link), ("role", link.end.role)):
+        branches = (("branches", ",".join(link.end.branches)),) if link.master else ()
+        for key, value in (("endpoint", link.endpoint), ("link", link.end.link), ("role", link.end.role), *branches):
             lines.append(
                 f"    configure({name}, Wsts::configureModel(&{var}, {_cpp_string(key)}, {_cpp_string(value)}), {_cpp_string(key)});"
             )
@@ -2329,7 +2351,10 @@ def build_report(plan: Plan, model: fpp.Model, manifest: Manifest, libraries: Di
             },
             "links": [
                 {"link": link.end.link, "instance": link.instance, "endpoint": link.endpoint,
-                 "role": link.end.role, "peer": link.end.peer}
+                 "role": link.end.role, "peer": link.end.peer,
+                 # Only for a bus, so that reports of other links are unchanged
+                 **({"kind": "bus"} if link.kind == "bus" else {}),
+                 **({"branches": link.registered} if link.master else {})}
                 for link in plan.links
             ],
         }

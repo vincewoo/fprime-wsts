@@ -1,0 +1,37 @@
+# yaml-language-server: $schema=../../schemas/wsts-system.schema.json
+# The multi-drop example: a flight computer and three boards on one shared, half-duplex
+# serial line (RS-485-like). Each board runs flight software of its own in a process of its
+# own; the host frames requests with a board address and waits for that board's reply.
+#
+#   fprime-wsts generate examples/multidrop-sim/wsts-system.yaml
+#   fprime-wsts build examples/multidrop-sim/wsts/MultiDrop
+#   fprime-wsts run examples/multidrop-sim/wsts/MultiDrop --gds
+system: MultiDrop
+ground: host
+
+elements:
+  host:
+    manifest: host.yaml
+  # The boards: one deployment, three elements, each with its own address. Their dictionaries
+  # are not the ground's (a board has no ground link), and their IDs are the same as each
+  # other's, so they are left out of the GDS's
+  nodeA:
+    manifest: board.yaml
+    gds: false
+    env: {MULTIDROP: 1}
+  nodeB:
+    manifest: board.yaml
+    gds: false
+    env: {MULTIDROP: 2}
+  nodeC:
+    manifest: board.yaml
+    gds: false
+    env: {MULTIDROP: 3}
+
+links:
+  # What the host sends reaches every board; what a board sends reaches the host. Faults
+  # address one board as pwrbus.nodeB, and all of them as pwrbus.
+  - name: pwrbus
+    kind: bus
+    a: host.busUart
+    b: [nodeA.busUart, nodeB.busUart, nodeC.busUart]

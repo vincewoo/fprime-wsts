@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -30,6 +31,7 @@
 #include <Wsts/Core/Dma.hpp>
 #include <Wsts/Core/GroundRelay.hpp>
 #include <Wsts/Core/Link.hpp>
+#include <Wsts/Core/LinkBus.hpp>
 #include <Wsts/Core/LinkDatagram.hpp>
 #include <Wsts/Core/LinkRegistry.hpp>
 #include <Wsts/Core/LinkGpio.hpp>
@@ -2676,6 +2678,158 @@ TEST_F(CoreTest, LinkWithoutAnAddressStaysDown) {
     link.start();
     EXPECT_FALSE(link.up());
     EXPECT_EQ(Wsts::LinkByteStream::started(), 0u);
+}
+
+// ----------------------------------------------------------------------
+// Bus links: one master, several boards on one wire
+// ----------------------------------------------------------------------
+
+namespace {
+//! A master endpoint and three boards, all in this one process
+struct BusOfThree {
+    BusOfThree() {
+        for (const char* name : {"master", "boardA", "boardB", "boardC"}) {
+            const std::string endpoint = name;
+            Bus::get().bindByteStream(endpoint, [this, endpoint](const Bytes& data) {
+                std::lock_guard<std::mutex> lock(mutex);
+                at[endpoint].push_back(data);
+            });
+        }
+        EXPECT_TRUE(master.set("endpoint", "master") && master.set("link", "pwr") && master.set("role", "master") &&
+                    master.set("branches", "A,B,C"));
+        const char* boardNames[] = {"A", "B", "C"};
+        for (std::size_t i = 0; i < 3; i++) {
+            const std::string board = boardNames[i];
+            const std::string path = tempFile(("bus." + board + ".sock").c_str());
+            EXPECT_TRUE(master.set("address." + board, path));
+            EXPECT_TRUE(boards[i].set("endpoint", "board" + board) && boards[i].set("link", "pwr." + board) &&
+                        boards[i].set("role", "connect") && boards[i].set("address", path));
+            Bus::get().attachByteStream("board" + board, &boards[i]);
+        }
+        Bus::get().attachByteStream("master", &master);
+    }
+    ~BusOfThree() {
+        master.stop();
+        for (Wsts::LinkByteStream& board : boards) {
+            board.stop();
+        }
+        for (const char* name : {"master", "boardA", "boardB", "boardC"}) {
+            Bus::get().detach(name);
+        }
+    }
+    std::size_t count(const std::string& endpoint) {
+        std::lock_guard<std::mutex> lock(mutex);
+        return at[endpoint].size();
+    }
+    std::vector<Bytes> seen(const std::string& endpoint) {
+        std::lock_guard<std::mutex> lock(mutex);
+        return at[endpoint];
+    }
+    std::mutex mutex;
+    std::map<std::string, std::vector<Bytes>> at;
+    Wsts::LinkBus master;
+    Wsts::LinkByteStream boards[3];
+};
+}  // namespace
+
+TEST_F(CoreTest, BusLinkTakesItsParametersBeforeItStarts) {
+    Wsts::LinkBus bus;
+    EXPECT_FALSE(bus.set("role", "listen")) << "the master's end has role master";
+    EXPECT_TRUE(bus.set("role", "master"));
+    EXPECT_FALSE(bus.set("branches", "")) << "at least one board";
+    EXPECT_FALSE(bus.set("branches", "A,,B"));
+    EXPECT_FALSE(bus.set("branches", "A,B,A")) << "each board once";
+    EXPECT_TRUE(bus.set("branches", "A,B"));
+    EXPECT_EQ(bus.branches(), 2u);
+    EXPECT_NE(bus.branch("A"), nullptr);
+    EXPECT_EQ(bus.branch("Z"), nullptr);
+    EXPECT_FALSE(bus.set("colour", "blue"));
+}
+
+TEST_F(CoreTest, BusLinkSendsToEveryBoardAndHearsEachOfThem) {
+    BusOfThree bus;
+    bus.master.start();
+    for (Wsts::LinkByteStream& board : bus.boards) {
+        board.start();
+    }
+    ASSERT_TRUE(eventually([&]() { return bus.master.up() == 3; }));
+    // Each branch is a link of its own, named <bus>.<board>
+    EXPECT_EQ(Wsts::LinkByteStream::started(), 6u);
+    EXPECT_EQ(Wsts::LinkByteStream::find("pwr.B"), bus.master.branch("B"));
+
+    // What the master sends, every board hears
+    EXPECT_EQ(Bus::get().byteStreamSend("master", text("to 2")), 0);
+    ASSERT_TRUE(eventually([&]() { return bus.count("boardA") == 1 && bus.count("boardB") == 1 && bus.count("boardC") == 1; }));
+    EXPECT_EQ(bus.seen("boardC")[0], text("to 2"));
+
+    // What one board sends, the master hears; the other boards do not
+    EXPECT_EQ(Bus::get().byteStreamSend("boardB", text("from 2")), 0);
+    ASSERT_TRUE(eventually([&]() { return bus.count("master") == 1; }));
+    EXPECT_EQ(bus.seen("master")[0], text("from 2"));
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    EXPECT_EQ(bus.count("boardA"), 1u);
+    EXPECT_EQ(bus.count("boardC"), 1u);
+
+    // Two boards answering at once: both arrive, whole
+    EXPECT_EQ(Bus::get().byteStreamSend("boardA", text("one")), 0);
+    EXPECT_EQ(Bus::get().byteStreamSend("boardC", text("three")), 0);
+    ASSERT_TRUE(eventually([&]() { return bus.count("master") == 3; }));
+    const std::vector<Bytes> master = bus.seen("master");
+    EXPECT_TRUE(std::find(master.begin(), master.end(), text("one")) != master.end());
+    EXPECT_TRUE(std::find(master.begin(), master.end(), text("three")) != master.end());
+
+    // A fault on one board's endpoint silences that board alone
+    ASSERT_TRUE(run(R"({"op": "fault_set", "endpoint": "boardB", "kind": "drop", "dir": "both"})"));
+    EXPECT_EQ(Bus::get().byteStreamSend("master", text("again")), 0);
+    ASSERT_TRUE(eventually([&]() { return bus.count("boardA") == 2 && bus.count("boardC") == 2; }));
+    EXPECT_EQ(Bus::get().byteStreamSend("boardB", text("unheard")), 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    EXPECT_EQ(bus.count("boardB"), 1u);
+    EXPECT_EQ(bus.count("master"), 3u);
+    ASSERT_TRUE(run(R"({"op": "fault_clear", "endpoint": "boardB"})"));
+}
+
+TEST_F(CoreTest, ABoardThatIsNotThereIsSilent) {
+    BusOfThree bus;
+    bus.master.start();
+    bus.boards[0].start();
+    bus.boards[2].start();  // B never comes
+    ASSERT_TRUE(eventually([&]() { return bus.master.up() == 2; }));
+    EXPECT_EQ(Bus::get().byteStreamSend("master", text("anyone")), 0);
+    ASSERT_TRUE(eventually([&]() { return bus.count("boardA") == 1 && bus.count("boardC") == 1; }));
+    EXPECT_EQ(bus.master.branch("B")->dropped(), 1u) << "no board at that drop";
+    EXPECT_EQ(bus.master.branch("A")->dropped(), 0u);
+
+    // B comes late, and from then on hears the master
+    bus.boards[1].start();
+    ASSERT_TRUE(eventually([&]() { return bus.master.up() == 3; }));
+    EXPECT_EQ(Bus::get().byteStreamSend("master", text("now")), 0);
+    ASSERT_TRUE(eventually([&]() { return bus.count("boardB") == 1; }));
+    EXPECT_EQ(bus.seen("boardB")[0], text("now"));
+}
+
+TEST_F(CoreTest, InLockstepABusBranchIsHeldAndCountedAsAnyLink) {
+    Control& control = Control::get();
+    control.setLockstep(true);
+    Ticker ticker(10);
+    BusOfThree bus;
+    bus.master.start();
+    // Before any board is connected the master's send waits for each of them
+    EXPECT_EQ(Bus::get().byteStreamSend("master", text("early")), 0);
+    EXPECT_EQ(bus.master.branch("A")->sent(), 1u);
+    EXPECT_EQ(bus.master.branch("C")->sent(), 1u);
+    for (Wsts::LinkByteStream& board : bus.boards) {
+        board.start();
+    }
+    ASSERT_TRUE(eventually([&]() {
+        return bus.boards[0].received() == 1 && bus.boards[1].received() == 1 && bus.boards[2].received() == 1;
+    }));
+    EXPECT_EQ(bus.count("boardA"), 0u) << "held until a tick";
+    ASSERT_TRUE(control.grant(1));
+    ASSERT_TRUE(control.awaitGranted(std::chrono::milliseconds(2000)));
+    EXPECT_EQ(bus.count("boardA"), 1u);
+    EXPECT_EQ(bus.count("boardB"), 1u);
+    EXPECT_EQ(bus.count("boardC"), 1u);
 }
 
 // ----------------------------------------------------------------------

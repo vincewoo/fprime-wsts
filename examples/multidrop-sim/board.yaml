@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=../../schemas/wsts.schema.json
+# A board on the shared line. One manifest, and one flight build, for every board: the
+# system manifest gives each element its address (MULTIDROP).
+project: ../multidrop
+deployment: Board
+
+# The frame and the board identifier are plain C++, with no FPP model for the generator to
+# find them by: both components depend on them
+cmake:
+  extra_subdirectories: [Components/Frame]
+
+# A board has no command dispatcher and no ground link: nothing would reach wstsControl.
+# The bridge (status, faults, injection) still works.
+control: none
+
+# On a real board the factory programs its identifier, which is its address on the line, into
+# program memory. The simulation writes it from the environment: one build serves every board.
+setup:
+  headers: [cstdlib, Components/Frame/BoardId.hpp]
+  code: |
+    if (const char* id = std::getenv("MULTIDROP")) {
+        MultiDrop::g_boardId = static_cast<U8>(std::atoi(id));
+    }
+
+run:
+  env:
+    MULTIDROP: 1
