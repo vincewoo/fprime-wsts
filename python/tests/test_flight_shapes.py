@@ -576,7 +576,8 @@ def test_flight_root_is_carried_into_the_generated_project(default):
         ("add_compile_definitions(MISSION_VEHICLE_ID=2)", "compile definition MISSION_VEHICLE_ID=2")]
     text = (default.output / "wsts-report.md").read_text()
     assert "## Flight root CMakeLists.txt" in text and "- Carried over, line " in text
-    assert not default.report["warnings"]
+    # Cdh's command dispatcher has no room for wstsEndpoints, which is left out with a warning
+    assert [w for w in default.report["warnings"] if not w.startswith("wstsEndpoints ")] == []
 
 
 @needs_fpp

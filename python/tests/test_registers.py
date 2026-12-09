@@ -360,8 +360,9 @@ def test_a_mirror_keeps_the_flight_dictionary(tmp_path):
     block = result.report["register_blocks"][0]
     assert block["surrogate"] == "Sim.SimRegisterInterface" and block["written_for_the_component"] is False
     assert block["ports"]["read32In"] == "read32" and block["interrupt_to"] == ["Payload.fpga.interruptIn"]
-    # Nothing is adapted: the modules written for the deployment are its telemetry
-    assert sorted(p.name for p in (tmp_path / "out" / "WstsAdapted").iterdir()) == ["ModelTelemetry", "SimTelemetry"]
+    # Nothing is adapted: the modules written for the deployment are its telemetry and commands
+    assert sorted(p.name for p in (tmp_path / "out" / "WstsAdapted").iterdir()) == [
+        "EndpointControl", "ModelControl", "ModelTelemetry", "SimTelemetry"]
     removed = result.report["dictionary"]["removed"]
     assert not [name for names in removed.values() for name in names if ".fpgaRegs." in name]
     assert "Wsts::Bus::get().attachRegister(\"fpgaRegs\", &model_fpga);" in \
