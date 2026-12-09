@@ -319,10 +319,15 @@ def _models(report: dict) -> List[str]:
     return [model["name"] for model in report["models"]] + ([GROUND_RELAY_MODEL] if "ground_relay" in report else [])
 
 
-def _endpoints(report: dict) -> List[str]:
-    """An element's bus endpoints that carry traffic: its bound surrogates' (a tick source has none)"""
-    return sorted({sub["endpoint"] for sub in report["substitutions"]
-                   if sub.get("endpoint") and sub["surrogate"] != "Wsts.SimTick"})
+def _endpoints(report: dict) -> Dict[str, str]:
+    """An element's bus endpoints that carry traffic, and their kinds: its bound surrogates' (a tick
+    source has none), and the GPIO endpoints its links end at without an instance"""
+    found = {sub["endpoint"]: sub.get("endpoint_kind") or "other" for sub in report["substitutions"]
+             if sub.get("endpoint") and sub["surrogate"] != "Wsts.SimTick"}
+    for link in report.get("links") or []:
+        if not link.get("instance"):
+            found.setdefault(link["endpoint"], "gpio")
+    return dict(sorted(found.items()))
 
 
 def _deployment(report: dict) -> str:

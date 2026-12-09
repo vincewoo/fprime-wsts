@@ -18,9 +18,16 @@ def test_each_board_has_commands_on_the_host(dictionary):
     commands = {c["name"] for c in dictionary["commands"]}
     for board in BOARDS:
         instance = f"Host.wsts{board[0].upper()}{board[1:]}"
-        assert {f"{instance}.FAULT_SET", f"{instance}.FAULT_CLEAR", f"{instance}.INJECT_BYTES",
-                f"{instance}.SIM_PAUSE", f"{instance}.SIM_RESUME"} <= commands
+        assert {f"{instance}.FAULT_SET", f"{instance}.FAULT_CLEAR", f"{instance}.FAULT_CLEAR_ALL",
+                f"{instance}.INJECT_BYTES", f"{instance}.SIM_PAUSE", f"{instance}.SIM_RESUME"} <= commands
         assert f"{instance}.MODEL_SET" not in commands, "the boards have no models"
+        assert f"{instance}.GPIO_FORCE" not in commands, "nor GPIO endpoints"
+    # The endpoint is one of the board's, from a list: the boards' deployment's endpoints
+    inject = next(c for c in dictionary["commands"] if c["name"] == "Host.wstsNodeA.INJECT_BYTES")
+    endpoint_type = inject["formalParams"][0]["type"]["name"]
+    assert endpoint_type == "WstsAdapted.BoardByteStreams"
+    enum = next(t for t in dictionary["typeDefinitions"] if t["qualifiedName"] == endpoint_type)
+    assert [c["name"] for c in enum["enumeratedConstants"]] == ["busUart"]
 
 
 def test_a_fault_set_from_the_gds_is_applied_on_the_board(gds, wsts_system):
@@ -32,7 +39,7 @@ def test_a_fault_set_from_the_gds_is_applied_on_the_board(gds, wsts_system):
     gds.assert_event("Host.busMaster.ReplyTimeout", args=[2, None], timeout=T)
 
     gds.clear_histories()
-    gds.send_and_assert_command("Host.wstsNodeB.FAULT_CLEAR", ["*"], timeout=T)
+    gds.send_and_assert_command("Host.wstsNodeB.FAULT_CLEAR", ["busUart"], timeout=T)
     assert wsts_system["nodeB"].status()["active_faults"] == 0
     ping(gds, 2)
     gds.assert_event("Host.busMaster.ReplyReceived", args=[2, None], timeout=T)
@@ -66,9 +73,9 @@ def test_a_board_is_paused_and_resumed_from_the_gds(gds, wsts_system):
 
 
 def test_what_a_board_refuses_fails_the_command_with_its_reason(gds):
-    gds.send_command("Host.wstsNodeA.INJECT_TEXT", ["noSuchEndpoint", "x"])
+    gds.send_command("Host.wstsNodeA.INJECT_BYTES", ["busUart", "not hex"])
     event = gds.assert_event("Host.wstsNodeA.Failed", timeout=T)
-    assert "unknown endpoint 'noSuchEndpoint'" in event.get_display_text()
+    assert "'data' is not valid hex" in event.get_display_text()
 
 
 def test_each_boards_simulation_is_telemetry_on_the_host(gds, wsts_system):
@@ -87,5 +94,5 @@ def test_each_boards_simulation_is_telemetry_on_the_host(gds, wsts_system):
     try:
         assert gds.assert_telemetry("Host.wstsNodeC.ActiveFaults", value=1, timeout=T)
     finally:
-        gds.send_and_assert_command("Host.wstsNodeC.FAULT_CLEAR", ["*"], timeout=T)
+        gds.send_and_assert_command("Host.wstsNodeC.FAULT_CLEAR_ALL", timeout=T)
     assert gds.assert_telemetry("Host.wstsNodeC.ActiveFaults", value=0, timeout=T)

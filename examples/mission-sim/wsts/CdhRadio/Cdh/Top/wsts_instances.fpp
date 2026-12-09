@@ -27,4 +27,7 @@ module Cdh {
   @ Commands of the device models, which name them by an enumeration
   instance wstsModels: WstsAdapted.ModelControl base id 0x18007400
 
+  @ The simulation's commands that name a bus endpoint, by an enumeration
+  instance wstsEndpoints: WstsAdapted.EndpointControl base id 0x18007500
+
 }

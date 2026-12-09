@@ -28,7 +28,7 @@ flowchart LR
 | `step` | `SIM_STEP` | `step(5)` | Run for that many ticks, then pause again |
 | `set_stepped` | `SIM_SET_STEPPED` | `set_stepped(True)` | Stepped time: ticks are taken when the last one is finished |
 | `set_rate` | `SIM_SET_RATE` | `set_rate(2.0)` | Simulated time per wall-clock time (0.01–1000) |
-| `fault_set` | `FAULT_SET` | `fault_set(endpoint, kind, …)` | Arm a fault on an endpoint |
+| `fault_set` | `FAULT_SET`, and `wstsEndpoints.FAULT_SET` with the endpoint from a list | `fault_set(endpoint, kind, …)` | Arm a fault on an endpoint |
 | `fault_clear` | `FAULT_CLEAR` | `fault_clear("*")` | Remove faults |
 | `inject_bytes` | `INJECT_BYTES`, `INJECT_TEXT` | `inject_bytes()`, `inject_text()` | Bytes to flight software as if from the device |
 | `gpio_force` | `GPIO_FORCE` | `gpio_force(endpoint, level)` | Drive a GPIO input |
@@ -43,7 +43,10 @@ flowchart LR
 `wstsControl` is the same component in every deployment, so its `MODEL_SET` takes the model's
 name as text. Each deployment with models also has `wstsModels.MODEL_SET`, written for it, whose
 `model` argument is an enumeration of its models: the GDS offers them as a list
-([Model commands](../reference.md#model-commands)). Keys and values are text in both.
+([Model commands](../reference.md#model-commands)). Keys and values are text in both. In the same
+way `wstsEndpoints`, written for each deployment, has the commands that name an endpoint
+(`FAULT_SET`, `FAULT_CLEAR`, `INJECT_BYTES`, `GPIO_FORCE`, ...) with the endpoint from a list of
+the deployment's endpoints of that kind ([Endpoint commands](../reference.md#endpoint-commands)).
 
 The bridge also answers queries: `status()` (tick, run state, faults, bus counters,
 endpoints), `bus_stats()` (the traffic of each endpoint and each I2C address or register

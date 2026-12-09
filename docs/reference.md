@@ -1165,6 +1165,36 @@ the GDS's merged dictionary takes one definition per type name. There is none wi
 instance with commands, `generate` leaves it out with a warning. The report has it under
 `control.model_commands` (instance, base ID, enumeration, constant and model of each).
 
+### Endpoint commands
+
+`wstsEndpoints` (a passive `WstsAdapted.EndpointControl` written for the deployment, at the set-up
+anchor's base ID + 0x500) has `wstsControl`'s commands that name a bus endpoint, with the endpoint
+as an enumeration of the deployment's endpoints of the kind the command acts on, so that a GDS
+offers only those (`Payload.wstsEndpoints.GPIO_FORCE  endpoint=[heaterPin ▾] level=[HIGH ▾]`):
+
+| Command (opcode) | Endpoint enumeration | Action |
+|---|---|---|
+| `FAULT_SET` (0x01), `FAULT_CLEAR` (0x02) | `<Deployment>FaultTargets`: every endpoint, and `<endpoint>:irq` for the interrupts of a register endpoint (constant `<endpoint>_irq`) | `fault_set`, `fault_clear` |
+| `FAULT_CLEAR_ALL` (0x0C) | | `fault_clear` of every fault (`*`) |
+| `INJECT_BYTES` (0x03), `INJECT_TEXT` (0x04) | `<Deployment>ByteStreams` | `inject_bytes` |
+| `INJECT_PACKET` (0x0B) | `<Deployment>PacketEndpoints` | `inject_packet` |
+| `GPIO_FORCE` (0x05) | `<Deployment>GpioPins` | `gpio_force` |
+| `I2C_REG_SET` (0x06) | `<Deployment>I2cBuses` | `i2c_reg_set` |
+| `REG_SET` (0x07), `IRQ_RAISE` (0x08) | `<Deployment>RegisterBlocks` | `reg_set`, `irq_raise` |
+
+The other arguments are `wstsControl`'s. The endpoints are those of the bound surrogates (not
+`Wsts.SimTick`'s), the GPIO ends of links declared without an instance and `gpio_endpoints`; a
+command is there only where the deployment has an endpoint of its kind. Constants are written as
+model names are (`i2c-0` → `i2c_0`; two endpoints that come out the same are an error). Each
+command is its action, recorded and replayed as `wstsControl`'s is; a failure answers
+`EXECUTION_ERROR` and `wstsControl` posts `ActionFailed`. `wstsControl`'s commands, which take the
+endpoint's name as text, stay as they were (and reach a link name too).
+
+There is none with `control: false`. Where the command dispatcher has no room, `generate` leaves
+the generated command components out with a warning, `wstsEndpoints` first, then `wstsModels`,
+then the commands for other elements. The report has it under `control.endpoint_commands`
+(instance, base ID, commands, and the constants of each enumeration with the endpoint each names).
+
 ### Commands for other elements
 
 In a system, the ground element has a component for each element with `gds: false`:
@@ -1173,9 +1203,10 @@ capital; other characters than letters, digits and `_` as `_`), at `wstsControl`
 0x100 × (1 + its place among them), seven at most. Its commands are that element's actions,
 sent to the element's bridge (`Wsts::ElementClient`, addresses from `WSTS_ELEMENT_BRIDGES`):
 `MODEL_SET` (opcode 0x00, the model an enumeration of the element's models, only where it has
-some), `FAULT_SET`, `FAULT_CLEAR`, `INJECT_BYTES`, `INJECT_TEXT`, `GPIO_FORCE`, `I2C_REG_SET`,
-`REG_SET`, `IRQ_RAISE`, `SIM_PAUSE`, `SIM_RESUME` (0x01 to 0x0A), with `wstsControl`'s
-arguments. Events: `Applied(commandName)` and `Failed(commandName, reason)`; a failure answers
+some), the [endpoint commands](#endpoint-commands) with the endpoint an enumeration of the
+element's endpoints of the command's kind (each only where the element has one; the
+enumerations are named after the element's deployment), `SIM_PAUSE` (0x09) and `SIM_RESUME`
+(0x0A). Events: `Applied(commandName)` and `Failed(commandName, reason)`; a failure answers
 `EXECUTION_ERROR`. Channels, published with `wstsControl`'s in real time only: `Reachable`,
 `Tick`, `SimSeconds`, `Paused`, `ActiveFaults`, `LinksUp`, and per bus endpoint of the element
 `<endpoint>_BytesOut`, `_BytesIn`, `_Errors`, `_Unanswered`. The report lists them under

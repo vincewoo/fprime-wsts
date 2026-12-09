@@ -59,8 +59,8 @@ F´ components that the simulation adds to the topology. They are not in the fli
 
 **Capacity used by the simulated topology:**
 
-- Command registration ports: 11 of 30 (`CmdDispatcherComponentCommandPorts`)
-- Opcodes: 46 of 80 (`CMD_DISPATCHER_DISPATCH_TABLE_SIZE` in `../../../config/CommandDispatcherImplCfg.hpp`)
+- Command registration ports: 12 of 30 (`CmdDispatcherComponentCommandPorts`)
+- Opcodes: 51 of 80 (`CMD_DISPATCHER_DISPATCH_TABLE_SIZE` in `../../../config/CommandDispatcherImplCfg.hpp`)
 - Parameters: 1 of 25 (`PRMDB_NUM_DB_ENTRIES` in `../../../../../lib/fprime/default/config/PrmDbImplCfg.hpp`)
 
 ## Simulation telemetry
@@ -70,6 +70,10 @@ F´ components that the simulation adds to the topology. They are not in the fli
 ## Device models
 
 - none in-process (attach external models through the bridge)
+
+`wstsEndpoints` (FAULT_SET, FAULT_CLEAR, INJECT_BYTES, INJECT_TEXT, FAULT_CLEAR_ALL) names the endpoint by:
+- `WstsAdapted.CdhFaultTargets`: `hubDriver`, `uart`
+- `WstsAdapted.CdhByteStreams`: `hubDriver`, `uart`
 
 ## Dictionary changes
 
@@ -84,7 +88,7 @@ F´ components that the simulation adds to the topology. They are not in the fli
 - `SensorLink.uart.BytesRecv`
 - `SensorLink.uart.BytesSent`
 
-**Added (WSTS):** 73
+**Added (WSTS):** 78
 - `Cdh.wstsControl.FAULT_CLEAR`
 - `Cdh.wstsControl.FAULT_SET`
 - `Cdh.wstsControl.GPIO_FORCE`
@@ -105,6 +109,11 @@ F´ components that the simulation adds to the topology. They are not in the fli
 - `Cdh.wstsControl.SIM_SET_RATE`
 - `Cdh.wstsControl.SIM_SET_STEPPED`
 - `Cdh.wstsControl.SIM_STEP`
+- `Cdh.wstsEndpoints.FAULT_SET`
+- `Cdh.wstsEndpoints.FAULT_CLEAR`
+- `Cdh.wstsEndpoints.INJECT_BYTES`
+- `Cdh.wstsEndpoints.INJECT_TEXT`
+- `Cdh.wstsEndpoints.FAULT_CLEAR_ALL`
 - `Cdh.wstsControl.ActionFailed`
 - `Cdh.wstsControl.FaultArmed`
 - `Cdh.wstsControl.FaultExpired`

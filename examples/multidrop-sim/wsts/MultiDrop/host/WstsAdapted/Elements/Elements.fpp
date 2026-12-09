@@ -2,6 +2,16 @@
 
 module WstsAdapted {
 
+  @ Deployment Board's endpoints that faults can be armed on, for the commands that name one
+  enum BoardFaultTargets {
+    busUart = 0 @< busUart
+  }
+
+  @ Deployment Board's byte stream endpoints, for the commands that name one
+  enum BoardByteStreams {
+    busUart = 0 @< busUart
+  }
+
   @ The simulation of element nodeA, commanded through its bridge: the GDS does not reach it
   passive component NodeAElement {
 
@@ -13,9 +23,9 @@ module WstsAdapted {
     telemetry port tlmOut
     time get port timeCaller
 
-    @ Arm a fault on an endpoint or link of the element (as wstsControl.FAULT_SET)
+    @ Arm a fault on an endpoint (as wstsControl.FAULT_SET), on the element
     sync command FAULT_SET(
-      endpoint: string size 40
+      endpoint: BoardFaultTargets
       kind: Wsts.SimFaultKind
       direction: Wsts.SimFaultDir
       arg: U32
@@ -23,55 +33,31 @@ module WstsAdapted {
       ticks: U32
     ) opcode 0x01
 
-    @ Remove the element's faults on an endpoint, or every one with *
+    @ Remove the faults on an endpoint, on the element
     sync command FAULT_CLEAR(
-      endpoint: string size 40
+      endpoint: BoardFaultTargets
     ) opcode 0x02
 
-    @ Bytes, in hex, to the element's flight software as if from the device
+    @ Bytes, in hex, to flight software as if from the device, on the element
     sync command INJECT_BYTES(
-      endpoint: string size 40
+      endpoint: BoardByteStreams
       data: string size 200
     ) opcode 0x03
 
-    @ Text to the element's flight software as if from the device
+    @ Text to flight software as if from the device, on the element
     sync command INJECT_TEXT(
-      endpoint: string size 40
+      endpoint: BoardByteStreams
       $text: string size 200
     ) opcode 0x04
-
-    @ Drive a GPIO input of the element
-    sync command GPIO_FORCE(
-      endpoint: string size 40
-      level: Fw.Logic
-    ) opcode 0x05
-
-    @ Set a register of a simulated I2C device of the element
-    sync command I2C_REG_SET(
-      endpoint: string size 40
-      addr: U32
-      $reg: U8
-      value: U8
-    ) opcode 0x06
-
-    @ Set a register of a simulated register block of the element
-    sync command REG_SET(
-      endpoint: string size 40
-      offset: U64
-      value: U64
-    ) opcode 0x07
-
-    @ Raise an interrupt of a simulated register block of the element
-    sync command IRQ_RAISE(
-      endpoint: string size 40
-      number: U32
-    ) opcode 0x08
 
     @ Pause the element's simulation
     sync command SIM_PAUSE opcode 0x09
 
     @ Resume the element's simulation
     sync command SIM_RESUME opcode 0x0a
+
+    @ Remove every fault, on the element
+    sync command FAULT_CLEAR_ALL opcode 0x0c
 
     @ A command was applied on element nodeA
     event Applied(commandName: string size 40) \
@@ -128,9 +114,9 @@ module WstsAdapted {
     telemetry port tlmOut
     time get port timeCaller
 
-    @ Arm a fault on an endpoint or link of the element (as wstsControl.FAULT_SET)
+    @ Arm a fault on an endpoint (as wstsControl.FAULT_SET), on the element
     sync command FAULT_SET(
-      endpoint: string size 40
+      endpoint: BoardFaultTargets
       kind: Wsts.SimFaultKind
       direction: Wsts.SimFaultDir
       arg: U32
@@ -138,55 +124,31 @@ module WstsAdapted {
       ticks: U32
     ) opcode 0x01
 
-    @ Remove the element's faults on an endpoint, or every one with *
+    @ Remove the faults on an endpoint, on the element
     sync command FAULT_CLEAR(
-      endpoint: string size 40
+      endpoint: BoardFaultTargets
     ) opcode 0x02
 
-    @ Bytes, in hex, to the element's flight software as if from the device
+    @ Bytes, in hex, to flight software as if from the device, on the element
     sync command INJECT_BYTES(
-      endpoint: string size 40
+      endpoint: BoardByteStreams
       data: string size 200
     ) opcode 0x03
 
-    @ Text to the element's flight software as if from the device
+    @ Text to flight software as if from the device, on the element
     sync command INJECT_TEXT(
-      endpoint: string size 40
+      endpoint: BoardByteStreams
       $text: string size 200
     ) opcode 0x04
-
-    @ Drive a GPIO input of the element
-    sync command GPIO_FORCE(
-      endpoint: string size 40
-      level: Fw.Logic
-    ) opcode 0x05
-
-    @ Set a register of a simulated I2C device of the element
-    sync command I2C_REG_SET(
-      endpoint: string size 40
-      addr: U32
-      $reg: U8
-      value: U8
-    ) opcode 0x06
-
-    @ Set a register of a simulated register block of the element
-    sync command REG_SET(
-      endpoint: string size 40
-      offset: U64
-      value: U64
-    ) opcode 0x07
-
-    @ Raise an interrupt of a simulated register block of the element
-    sync command IRQ_RAISE(
-      endpoint: string size 40
-      number: U32
-    ) opcode 0x08
 
     @ Pause the element's simulation
     sync command SIM_PAUSE opcode 0x09
 
     @ Resume the element's simulation
     sync command SIM_RESUME opcode 0x0a
+
+    @ Remove every fault, on the element
+    sync command FAULT_CLEAR_ALL opcode 0x0c
 
     @ A command was applied on element nodeB
     event Applied(commandName: string size 40) \
@@ -243,9 +205,9 @@ module WstsAdapted {
     telemetry port tlmOut
     time get port timeCaller
 
-    @ Arm a fault on an endpoint or link of the element (as wstsControl.FAULT_SET)
+    @ Arm a fault on an endpoint (as wstsControl.FAULT_SET), on the element
     sync command FAULT_SET(
-      endpoint: string size 40
+      endpoint: BoardFaultTargets
       kind: Wsts.SimFaultKind
       direction: Wsts.SimFaultDir
       arg: U32
@@ -253,55 +215,31 @@ module WstsAdapted {
       ticks: U32
     ) opcode 0x01
 
-    @ Remove the element's faults on an endpoint, or every one with *
+    @ Remove the faults on an endpoint, on the element
     sync command FAULT_CLEAR(
-      endpoint: string size 40
+      endpoint: BoardFaultTargets
     ) opcode 0x02
 
-    @ Bytes, in hex, to the element's flight software as if from the device
+    @ Bytes, in hex, to flight software as if from the device, on the element
     sync command INJECT_BYTES(
-      endpoint: string size 40
+      endpoint: BoardByteStreams
       data: string size 200
     ) opcode 0x03
 
-    @ Text to the element's flight software as if from the device
+    @ Text to flight software as if from the device, on the element
     sync command INJECT_TEXT(
-      endpoint: string size 40
+      endpoint: BoardByteStreams
       $text: string size 200
     ) opcode 0x04
-
-    @ Drive a GPIO input of the element
-    sync command GPIO_FORCE(
-      endpoint: string size 40
-      level: Fw.Logic
-    ) opcode 0x05
-
-    @ Set a register of a simulated I2C device of the element
-    sync command I2C_REG_SET(
-      endpoint: string size 40
-      addr: U32
-      $reg: U8
-      value: U8
-    ) opcode 0x06
-
-    @ Set a register of a simulated register block of the element
-    sync command REG_SET(
-      endpoint: string size 40
-      offset: U64
-      value: U64
-    ) opcode 0x07
-
-    @ Raise an interrupt of a simulated register block of the element
-    sync command IRQ_RAISE(
-      endpoint: string size 40
-      number: U32
-    ) opcode 0x08
 
     @ Pause the element's simulation
     sync command SIM_PAUSE opcode 0x09
 
     @ Resume the element's simulation
     sync command SIM_RESUME opcode 0x0a
+
+    @ Remove every fault, on the element
+    sync command FAULT_CLEAR_ALL opcode 0x0c
 
     @ A command was applied on element nodeC
     event Applied(commandName: string size 40) \

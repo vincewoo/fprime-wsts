@@ -359,9 +359,14 @@ are that element's actions, sent to its bridge, not over any flight link:
 | Command | Action on the element |
 |---|---|
 | `MODEL_SET(model, key, value)` | `model_set`. `model` is an enumeration of the element's models (`WstsAdapted.<Deployment>Models`), so the GDS offers them as a list. Only where the element has models |
-| `FAULT_SET`, `FAULT_CLEAR` | `fault_set`, `fault_clear` on one of its endpoints or links (`*` clears every one) |
-| `INJECT_BYTES`, `INJECT_TEXT` | `inject_bytes`: bytes to its flight software as if from the device |
+| `FAULT_SET`, `FAULT_CLEAR`, `FAULT_CLEAR_ALL` | `fault_set`, `fault_clear` on one of its endpoints (its end of a link included), or every fault |
+| `INJECT_BYTES`, `INJECT_TEXT`, `INJECT_PACKET` | `inject_bytes`, `inject_packet`: bytes to its flight software as if from the device |
 | `GPIO_FORCE`, `I2C_REG_SET`, `REG_SET`, `IRQ_RAISE` | The same actions on its endpoints |
+
+The endpoint is an enumeration of the element's endpoints of the kind the command acts on
+(`WstsAdapted.<Deployment>ByteStreams`, `...GpioPins`, ...: [Endpoint
+commands](reference.md#endpoint-commands)), so the GDS offers only those, and a command is there
+only where the element has such an endpoint.
 | `SIM_PAUSE`, `SIM_RESUME` | `pause`, `resume` of that element |
 
 ```text
@@ -370,8 +375,8 @@ Cdh.wstsSensor.MODEL_SET  imu bias 0.2
 ```
 
 A command completes when the other element has answered. The ground element posts `Applied`,
-or `Failed` with the element's own reason (`nodeA: INJECT_TEXT failed: unknown endpoint
-'noSuchEndpoint'`), and the command answers `EXECUTION_ERROR`. On the other element the
+or `Failed` with the element's own reason (`nodeA: INJECT_BYTES failed: 'data' is not valid
+hex`), and the command answers `EXECUTION_ERROR`. On the other element the
 action is like one from any client of its bridge: applied between two ticks, recorded and
 journaled there, so replays and snapshots stay exact. Nothing is added to what flight software
 sends or receives. The ground element finds the bridges in `WSTS_ELEMENT_BRIDGES`, which

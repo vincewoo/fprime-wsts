@@ -404,7 +404,40 @@
   "control": {
     "enabled": true,
     "setup_base_id": 402681856,
-    "control_base_id": 402685952
+    "control_base_id": 402685952,
+    "endpoint_commands": {
+      "instance": "wstsEndpoints",
+      "base_id": 402683136,
+      "commands": [
+        "FAULT_SET",
+        "FAULT_CLEAR",
+        "INJECT_BYTES",
+        "INJECT_TEXT",
+        "FAULT_CLEAR_ALL"
+      ],
+      "enums": {
+        "WstsAdapted.CdhFaultTargets": [
+          {
+            "constant": "hubDriver",
+            "endpoint": "hubDriver"
+          },
+          {
+            "constant": "uart",
+            "endpoint": "uart"
+          }
+        ],
+        "WstsAdapted.CdhByteStreams": [
+          {
+            "constant": "hubDriver",
+            "endpoint": "hubDriver"
+          },
+          {
+            "constant": "uart",
+            "endpoint": "uart"
+          }
+        ]
+      }
+    }
   },
   "sim_telemetry": {
     "instance": "wstsTlm",
@@ -461,7 +494,12 @@
         "Cdh.wstsControl.SIM_RESUME",
         "Cdh.wstsControl.SIM_SET_RATE",
         "Cdh.wstsControl.SIM_SET_STEPPED",
-        "Cdh.wstsControl.SIM_STEP"
+        "Cdh.wstsControl.SIM_STEP",
+        "Cdh.wstsEndpoints.FAULT_SET",
+        "Cdh.wstsEndpoints.FAULT_CLEAR",
+        "Cdh.wstsEndpoints.INJECT_BYTES",
+        "Cdh.wstsEndpoints.INJECT_TEXT",
+        "Cdh.wstsEndpoints.FAULT_CLEAR_ALL"
       ],
       "events": [
         "Cdh.wstsControl.ActionFailed",
@@ -843,12 +881,12 @@
   ],
   "capacity": {
     "command_ports": {
-      "used": 11,
+      "used": 12,
       "size": 30,
       "constant": "CmdDispatcherComponentCommandPorts"
     },
     "command_table": {
-      "used": 46,
+      "used": 51,
       "size": 80,
       "source": "../../../config/CommandDispatcherImplCfg.hpp"
     },

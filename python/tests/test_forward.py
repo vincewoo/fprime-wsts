@@ -20,12 +20,34 @@ def test_a_component_per_element_in_wstsControls_block():
     assert "MODEL_SET" not in [c[0] for c in planned[0].commands()]
     assert planned[1].commands()[0][:2] == ("MODEL_SET", 0x00)
     assert planned[1].models.enum == "SensorModels"
-    assert forward.opcodes(planned[0]) == len(forward.COMMANDS)
+    # Without endpoints, only what the element's simulation as a whole does
+    assert [c[0] for c in planned[0].commands()] == ["SIM_PAUSE", "SIM_RESUME"]
     assert forward.opcodes(planned[1]) == len(forward.COMMANDS) + 1
 
 
+def test_commands_that_name_an_endpoint_take_the_elements_endpoints_of_their_kind():
+    [item] = forward.plan([Forward("nodeA", "Board", [], {"busUart": "bytestream", "led": "gpio",
+                                                           "fpga": "register"})], 0)
+    commands = {c[0]: c for c in item.commands()}
+    assert set(commands) == {"FAULT_SET", "FAULT_CLEAR", "FAULT_CLEAR_ALL", "INJECT_BYTES", "INJECT_TEXT",
+                             "GPIO_FORCE", "REG_SET", "IRQ_RAISE", "SIM_PAUSE", "SIM_RESUME"}
+    assert [c[1] for c in item.commands()] == sorted(c[1] for c in item.commands()), "in opcode order"
+    assert commands["INJECT_BYTES"][2] == "endpoint: BoardByteStreams, data: string size 200"
+    assert commands["GPIO_FORCE"][2] == "endpoint: BoardGpioPins, level: Fw.Logic"
+    assert item.endpoints.enums["fault"].targets == ["busUart", "fpga", "fpga:irq", "led"]
+    fpp = forward.render_fpp([item])
+    assert "enum BoardFaultTargets {" in fpp and "    fpga_irq = 2 @< fpga:irq" in fpp
+    assert "      endpoint: BoardRegisterBlocks" in fpp
+    header = forward.render_header(item)
+    assert 'static const char* const NAMES[] = {"busUart", "fpga", "fpga:irq", "led"};' in header
+    assert 'action.set("op", "fault_clear").set("endpoint", "*");' in header
+    assert "WSTS_ADAPTED_ENUM_ARG(BoardGpioPins) endpoint, WSTS_ADAPTED_ENUM_ARG(Fw::Logic) level" in header
+    assert forward.report([item])[0]["endpoint_enums"]["WstsAdapted.BoardGpioPins"] == [
+        {"constant": "led", "endpoint": "led"}]
+
+
 def test_the_elements_simulation_as_telemetry():
-    [item] = forward.plan([Forward("nodeA", "Board", [], ["busUart", "spi-0"])], 0)
+    [item] = forward.plan([Forward("nodeA", "Board", [], {"busUart": "bytestream", "spi-0": "spi"})], 0)
     assert item.channel_names() == [
         "Reachable", "Tick", "SimSeconds", "Paused", "ActiveFaults", "LinksUp",
         "busUart_BytesOut", "busUart_BytesIn", "busUart_Errors", "busUart_Unanswered",
@@ -39,9 +61,9 @@ def test_the_elements_simulation_as_telemetry():
     assert forward.setup_lines([item], lambda name: f"::Host::{name}")[-1] == (
         "    Wsts::Control::get().addTelemetrySource([] { ::Host::wstsNodeA.wstsPublish(); });")
     with pytest.raises(ValueError, match="more channels"):
-        forward.plan([Forward("nodeA", "Board", [], [f"e{i}" for i in range(70)])], 0)
-    with pytest.raises(ValueError, match="the same name"):
-        forward.plan([Forward("nodeA", "Board", [], ["a.b", "a_b"])], 0)
+        forward.plan([Forward("nodeA", "Board", [], {f"e{i}": "spi" for i in range(70)})], 0)
+    with pytest.raises(ValueError, match="would both be a_b in BoardFaultTargets"):
+        forward.plan([Forward("nodeA", "Board", [], {"a.b": "spi", "a_b": "spi"})], 0)
 
 
 def test_names_and_room():
@@ -65,10 +87,10 @@ def test_rendered_component_and_its_handlers():
     header = forward.render_header(planned[0])
     assert 'm_client("sensor")' in header
     assert 'static const char* const NAMES[] = {"imu"};' in header
-    assert 'action.set("op", "fault_set")' in header
+    assert "FAULT_SET" not in header, "no endpoints, no commands that name one"
     assert 'this->forward(opCode, cmdSeq, "SIM_PAUSE", action);' in header
-    # Every command has the C++ that makes its action
-    assert {c[0] for c in planned[0].commands()} == set(forward.ACTIONS)
+    # Every command makes its action
+    assert all(any(line.startswith("action.set(") for line in c[4]) for c in planned[0].commands())
 
 
 def test_one_enumeration_per_deployment_with_one_list_of_models():
@@ -77,6 +99,11 @@ def test_one_enumeration_per_deployment_with_one_list_of_models():
     planned = forward.plan([Forward("a", "Board", ["x"])], 0)
     assert forward.check_enums(planned, {"BoardModels": ["x"]}) is None
     assert forward.check_enums(planned, {"BoardModels": ["y"]})
+    # The same for the endpoints' enumerations: the deployment's own (endpoint_cmd.py) and the element's
+    planned = forward.plan([Forward("a", "Board", [], {"u": "bytestream"})], 0)
+    assert forward.check_enums(planned, {"BoardByteStreams": ["u"]}) is None
+    assert "the endpoints" in forward.check_enums(planned, {"BoardByteStreams": ["v"]})
+    assert "enum BoardByteStreams" not in forward.render_fpp(planned, {"BoardByteStreams": ["u"]})
 
 
 @needs_fpp
@@ -88,6 +115,9 @@ def test_the_ground_element_commands_an_element_the_gds_does_not_reach(tmp_path)
     assert item["enum"] == "WstsAdapted.PayloadModels"
     assert item["base_id"] == control["control_base_id"] + forward.BASE_OFFSET
     assert item["commands"][0] == "MODEL_SET"
+    assert "GPIO_FORCE" in item["commands"] and "INJECT_PACKET" in item["commands"]
+    assert item["endpoint_enums"]["WstsAdapted.PayloadGpioPins"] == [
+        {"constant": "heaterPin", "endpoint": "heaterPin"}, {"constant": "switchPin", "endpoint": "switchPin"}]
     out = tmp_path / "out" / "cdh"
     assert "instance wstsPayload: WstsAdapted.PayloadElement base id" in (out / "Cdh" / "Top" / "wsts_instances.fpp").read_text()
     fpp = (out / "WstsAdapted" / "Elements" / "Elements.fpp").read_text()

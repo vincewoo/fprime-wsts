@@ -118,6 +118,31 @@
     "enabled": true,
     "setup_base_id": 268472320,
     "control_base_id": 268476416,
+    "endpoint_commands": {
+      "instance": "wstsEndpoints",
+      "base_id": 268473600,
+      "commands": [
+        "FAULT_SET",
+        "FAULT_CLEAR",
+        "INJECT_BYTES",
+        "INJECT_TEXT",
+        "FAULT_CLEAR_ALL"
+      ],
+      "enums": {
+        "WstsAdapted.HostFaultTargets": [
+          {
+            "constant": "busUart",
+            "endpoint": "busUart"
+          }
+        ],
+        "WstsAdapted.HostByteStreams": [
+          {
+            "constant": "busUart",
+            "endpoint": "busUart"
+          }
+        ]
+      }
+    },
     "forwards": [
       {
         "element": "nodeA",
@@ -129,14 +154,25 @@
           "FAULT_CLEAR",
           "INJECT_BYTES",
           "INJECT_TEXT",
-          "GPIO_FORCE",
-          "I2C_REG_SET",
-          "REG_SET",
-          "IRQ_RAISE",
           "SIM_PAUSE",
-          "SIM_RESUME"
+          "SIM_RESUME",
+          "FAULT_CLEAR_ALL"
         ],
-        "channels": 10
+        "channels": 10,
+        "endpoint_enums": {
+          "WstsAdapted.BoardFaultTargets": [
+            {
+              "constant": "busUart",
+              "endpoint": "busUart"
+            }
+          ],
+          "WstsAdapted.BoardByteStreams": [
+            {
+              "constant": "busUart",
+              "endpoint": "busUart"
+            }
+          ]
+        }
       },
       {
         "element": "nodeB",
@@ -148,14 +184,25 @@
           "FAULT_CLEAR",
           "INJECT_BYTES",
           "INJECT_TEXT",
-          "GPIO_FORCE",
-          "I2C_REG_SET",
-          "REG_SET",
-          "IRQ_RAISE",
           "SIM_PAUSE",
-          "SIM_RESUME"
+          "SIM_RESUME",
+          "FAULT_CLEAR_ALL"
         ],
-        "channels": 10
+        "channels": 10,
+        "endpoint_enums": {
+          "WstsAdapted.BoardFaultTargets": [
+            {
+              "constant": "busUart",
+              "endpoint": "busUart"
+            }
+          ],
+          "WstsAdapted.BoardByteStreams": [
+            {
+              "constant": "busUart",
+              "endpoint": "busUart"
+            }
+          ]
+        }
       },
       {
         "element": "nodeC",
@@ -167,14 +214,25 @@
           "FAULT_CLEAR",
           "INJECT_BYTES",
           "INJECT_TEXT",
-          "GPIO_FORCE",
-          "I2C_REG_SET",
-          "REG_SET",
-          "IRQ_RAISE",
           "SIM_PAUSE",
-          "SIM_RESUME"
+          "SIM_RESUME",
+          "FAULT_CLEAR_ALL"
         ],
-        "channels": 10
+        "channels": 10,
+        "endpoint_enums": {
+          "WstsAdapted.BoardFaultTargets": [
+            {
+              "constant": "busUart",
+              "endpoint": "busUart"
+            }
+          ],
+          "WstsAdapted.BoardByteStreams": [
+            {
+              "constant": "busUart",
+              "endpoint": "busUart"
+            }
+          ]
+        }
       }
     ]
   },
@@ -235,36 +293,32 @@
         "Host.wstsControl.SIM_SET_RATE",
         "Host.wstsControl.SIM_SET_STEPPED",
         "Host.wstsControl.SIM_STEP",
+        "Host.wstsEndpoints.FAULT_SET",
+        "Host.wstsEndpoints.FAULT_CLEAR",
+        "Host.wstsEndpoints.INJECT_BYTES",
+        "Host.wstsEndpoints.INJECT_TEXT",
+        "Host.wstsEndpoints.FAULT_CLEAR_ALL",
         "Host.wstsNodeA.FAULT_SET",
         "Host.wstsNodeA.FAULT_CLEAR",
         "Host.wstsNodeA.INJECT_BYTES",
         "Host.wstsNodeA.INJECT_TEXT",
-        "Host.wstsNodeA.GPIO_FORCE",
-        "Host.wstsNodeA.I2C_REG_SET",
-        "Host.wstsNodeA.REG_SET",
-        "Host.wstsNodeA.IRQ_RAISE",
         "Host.wstsNodeA.SIM_PAUSE",
         "Host.wstsNodeA.SIM_RESUME",
+        "Host.wstsNodeA.FAULT_CLEAR_ALL",
         "Host.wstsNodeB.FAULT_SET",
         "Host.wstsNodeB.FAULT_CLEAR",
         "Host.wstsNodeB.INJECT_BYTES",
         "Host.wstsNodeB.INJECT_TEXT",
-        "Host.wstsNodeB.GPIO_FORCE",
-        "Host.wstsNodeB.I2C_REG_SET",
-        "Host.wstsNodeB.REG_SET",
-        "Host.wstsNodeB.IRQ_RAISE",
         "Host.wstsNodeB.SIM_PAUSE",
         "Host.wstsNodeB.SIM_RESUME",
+        "Host.wstsNodeB.FAULT_CLEAR_ALL",
         "Host.wstsNodeC.FAULT_SET",
         "Host.wstsNodeC.FAULT_CLEAR",
         "Host.wstsNodeC.INJECT_BYTES",
         "Host.wstsNodeC.INJECT_TEXT",
-        "Host.wstsNodeC.GPIO_FORCE",
-        "Host.wstsNodeC.I2C_REG_SET",
-        "Host.wstsNodeC.REG_SET",
-        "Host.wstsNodeC.IRQ_RAISE",
         "Host.wstsNodeC.SIM_PAUSE",
-        "Host.wstsNodeC.SIM_RESUME"
+        "Host.wstsNodeC.SIM_RESUME",
+        "Host.wstsNodeC.FAULT_CLEAR_ALL"
       ],
       "events": [
         "Host.wstsControl.ActionFailed",

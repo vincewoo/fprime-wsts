@@ -117,6 +117,33 @@ def test_model_set_names_the_model_from_a_list(gds, payload, dictionary):
     gds.assert_event("Payload.wstsControl.ActionFailed", timeout=T)
 
 
+def test_commands_name_the_endpoint_from_a_list(gds, payload, dictionary):
+    # wstsEndpoints, written for Payload: each command takes Payload's endpoints of its kind
+    types = {c["name"]: c["formalParams"][0]["type"]["name"] for c in dictionary["commands"]
+             if c["name"].startswith("Payload.wstsEndpoints.") and c["formalParams"]}
+    assert types["Payload.wstsEndpoints.GPIO_FORCE"] == "WstsAdapted.PayloadGpioPins"
+    assert types["Payload.wstsEndpoints.REG_SET"] == "WstsAdapted.PayloadRegisterBlocks"
+    enums = {t["qualifiedName"]: [c["name"] for c in t["enumeratedConstants"]]
+             for t in dictionary["typeDefinitions"] if t.get("kind") == "enum"}
+    assert enums["WstsAdapted.PayloadGpioPins"] == ["heaterPin", "switchPin"]
+    assert {"fpgaRegs", "fpgaRegs_irq", "sensorUart", "spw"} <= set(enums["WstsAdapted.PayloadFaultTargets"])
+    try:
+        gds.send_and_assert_command("Payload.wstsEndpoints.FAULT_SET",
+                                    ["fpgaRegs_irq", "DROP", "BOTH", 0, 0, 0], timeout=T)
+        assert payload.status()["active_faults"] == 1
+        gds.send_and_assert_command("Payload.wstsEndpoints.FAULT_CLEAR", ["fpgaRegs_irq"], timeout=T)
+        assert payload.status()["active_faults"] == 0
+        gds.send_and_assert_command("Payload.wstsEndpoints.FAULT_SET",
+                                    ["sensorUart", "DELAY", "BOTH", 1, 0, 0], timeout=T)
+        gds.send_and_assert_command("Payload.wstsEndpoints.FAULT_CLEAR_ALL", timeout=T)
+        assert payload.status()["active_faults"] == 0
+    finally:
+        payload.fault_clear()
+    # What the action refuses fails the command, as wstsControl's do
+    gds.send_command("Payload.wstsEndpoints.INJECT_BYTES", ["sensorUart", "not hex"])
+    gds.assert_event("Payload.wstsControl.ActionFailed", timeout=T)
+
+
 def test_mirror_surrogate_keeps_the_flight_dictionary(dictionary):
     events = {e["name"] for e in dictionary["events"]}
     # Drv.LinuxGpioDriver's events, present because Sim.SimLinuxGpio mirrors it

@@ -24,7 +24,7 @@ from . import fpp
 from . import hostcheck
 from . import hostwait
 from . import forward as forwarding
-from . import model_cmd
+from . import endpoint_cmd, model_cmd
 from . import model_tlm
 from . import sim_tlm
 from . import registers
@@ -150,6 +150,10 @@ class Plan:
     # 'control' is off or there is no model.
     model_control: model_cmd.Plan = field(default_factory=lambda: model_cmd.Plan(""))
     model_control_base_id: int = 0
+    # The commands that name an endpoint, with the deployment's endpoints as enumerations
+    # (endpoint_cmd.py). Empty when control is off or there is no endpoint.
+    endpoint_control: endpoint_cmd.Plan = field(default_factory=lambda: endpoint_cmd.Plan(""))
+    endpoint_control_base_id: int = 0
     # The ground element of a system: a component per element the GDS does not reach (forward.py)
     forwards: List[forwarding.Planned] = field(default_factory=list)
 
@@ -1155,13 +1159,22 @@ def make_plan(model: fpp.Model, manifest: Manifest, catalog: List[Surrogate], to
             except ValueError as error:
                 raise WstsError(str(error)) from None
             plan.model_control_base_id = plan.setup_base_id + model_cmd.BASE_OFFSET
+        # The endpoints a command can name, by kind
+        kinds = {sub.endpoint: substitution_endpoint_kind(sub) for sub in plan.substitutions
+                 if sub.bind and sub.surrogate.name != "Wsts.SimTick"}
+        kinds.update({link.endpoint: "gpio" for link in plan.links if link.instance is None})
+        kinds.update({name: "gpio" for name in manifest.gpio_endpoints if name not in kinds})
+        try:
+            plan.endpoint_control = endpoint_cmd.plan(topology.module or topology.name, kinds)
+        except ValueError as error:
+            raise WstsError(str(error)) from None
+        plan.endpoint_control_base_id = plan.setup_base_id + endpoint_cmd.BASE_OFFSET
         if manifest.forwards:
             try:
                 plan.forwards = forwarding.plan(manifest.forwards, plan.control_base_id)
             except ValueError as error:
                 raise WstsError(str(error)) from None
-            problem = forwarding.check_enums(
-                plan.forwards, {plan.model_control.enum: plan.model_control.models} if plan.model_control else {})
+            problem = forwarding.check_enums(plan.forwards, own_enums(plan))
             if problem:
                 raise WstsError(problem)
     elif manifest.forwards:
@@ -1169,6 +1182,19 @@ def make_plan(model: fpp.Model, manifest: Manifest, catalog: List[Surrogate], to
             "no commands for the elements the GDS does not reach (" + ", ".join(f.element for f in manifest.forwards)
             + f"): they are given to {CONTROL_INSTANCE}'s block, which 'control' leaves out")
     return plan
+
+
+def substitution_endpoint_kind(sub) -> str:
+    """What a bound surrogate's endpoint carries: bytestream, packet, i2c, spi, gpio, register, other"""
+    return ("register" if sub.is_register_endpoint else "bytestream" if sub.bytestream_endpoint
+            else "gpio" if sub.gpio_endpoint else sims.endpoint_kind(sub.surrogate.ports))
+
+
+def own_enums(plan) -> Dict[str, List[str]]:
+    """The enumerations the deployment's own command components define: name, what they list"""
+    found = {plan.model_control.enum: plan.model_control.models} if plan.model_control else {}
+    found.update(plan.endpoint_control.definitions())
+    return found
 
 
 def prefix_of(topology: fpp.Topology) -> str:
@@ -1880,6 +1906,12 @@ def render_instances(plan: Plan, manifest: Manifest) -> str:
             f"{indent}instance {model_cmd.INSTANCE}: {model_cmd.COMPONENT} base id {plan.model_control_base_id:#010x}",
             "",
         ]
+    if plan.endpoint_control:
+        lines += [
+            f"{indent}@ The simulation's commands that name a bus endpoint, by an enumeration",
+            f"{indent}instance {endpoint_cmd.INSTANCE}: {endpoint_cmd.COMPONENT} base id {plan.endpoint_control_base_id:#010x}",
+            "",
+        ]
     for item in plan.forwards:
         lines += [
             f"{indent}@ Commands for the simulation of element {item.forward.element}, through its bridge",
@@ -2288,9 +2320,7 @@ def build_report(plan: Plan, model: fpp.Model, manifest: Manifest, libraries: Di
             # What the endpoint carries (bytestream, i2c, spi, gpio, register; other for a
             # tick source), so that a reader of the report knows what an endpoint left without
             # a model gives flight software
-            "endpoint_kind": (("register" if sub.is_register_endpoint else "bytestream" if sub.bytestream_endpoint
-                               else "gpio" if sub.gpio_endpoint else sims.endpoint_kind(sub.surrogate.ports))
-                              if sub.bind else None),
+            "endpoint_kind": substitution_endpoint_kind(sub) if sub.bind else None,
             "options": sub.options,
             "base_id": sub.instance.base_id,
             "dictionary_items_removed": lost,
@@ -2340,6 +2370,9 @@ def build_report(plan: Plan, model: fpp.Model, manifest: Manifest, libraries: Di
     if plan.model_control:
         added["commands"].append((plan.topology.module + "." if plan.topology.module else "") + model_cmd.INSTANCE
                                  + ".MODEL_SET")
+    if plan.endpoint_control:
+        prefix = (plan.topology.module + "." if plan.topology.module else "") + endpoint_cmd.INSTANCE
+        added["commands"] += [f"{prefix}.{command[0]}" for command in plan.endpoint_control.commands()]
     for item in plan.forwards:
         prefix = (plan.topology.module + "." if plan.topology.module else "") + item.instance
         added["commands"] += [f"{prefix}.{command[0]}" for command in item.commands()]
@@ -2452,6 +2485,9 @@ def build_report(plan: Plan, model: fpp.Model, manifest: Manifest, libraries: Di
             # MODEL_SET naming the models by an enumeration (model_cmd.py), when there is one
             **({"model_commands": model_cmd.report(plan.model_control, plan.model_control_base_id)}
                if plan.model_control else {}),
+            # The commands that name an endpoint by an enumeration (endpoint_cmd.py)
+            **({"endpoint_commands": endpoint_cmd.report(plan.endpoint_control, plan.endpoint_control_base_id)}
+               if plan.endpoint_control else {}),
             # The ground element of a system: commands for the elements the GDS does not reach (forward.py)
             **({"forwards": forwarding.report(plan.forwards)} if plan.forwards else {}),
         },
@@ -2777,12 +2813,21 @@ def render_report(report: dict) -> str:
         lines += ["", "## Other elements", "",
                   "Commands for the simulation of the elements the GDS does not reach, sent to their bridges:", ""]
         lines += [f"- `{item['instance']}`: element `{item['element']}`"
-                  + (f", models by `{item['enum']}`" if item.get("enum") else "") for item in forwards]
+                  + (f", models by `{item['enum']}`" if item.get("enum") else "")
+                  + (", endpoints by " + ", ".join(f"`{name}`" for name in item["endpoint_enums"])
+                     if item.get("endpoint_enums") else "") for item in forwards]
     commands = report["control"].get("model_commands")
     if commands:
         lines += ["", f"`{commands['instance']}.MODEL_SET` names the model by `{commands['enum']}`: "
                   + ", ".join(f"`{m['constant']}`" + (f" ({m['model']})" if m["constant"] != m["model"] else "")
                               for m in commands["models"]) + "."]
+    commands = report["control"].get("endpoint_commands")
+    if commands:
+        lines += ["", f"`{commands['instance']}` ({', '.join(commands['commands'])}) names the endpoint by:"]
+        for name, constants in commands["enums"].items():
+            lines.append(f"- `{name}`: " + ", ".join(
+                f"`{c['constant']}`" + (f" ({c['endpoint']})" if c["constant"] != c["endpoint"] else "")
+                for c in constants))
     lines += ["", "## Dictionary changes", ""]
     titles = [("Removed (flight items of replaced drivers)", "removed"), ("Added (WSTS)", "added")]
     if report["dictionary"].get("added_by_simulators"):
@@ -3230,7 +3275,7 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
                     f"topology {topology.name}. Flight software that would talk to it finds nothing there.")
         plan.warnings[:0] = early_warnings + drop_warnings(plan.skipped)
         capacity: Dict[str, dict] = {}
-        if plan.sim.added or plan.model_control or plan.forwards:
+        if plan.sim.added or plan.model_control or plan.endpoint_control or plan.forwards:
             tables = {}
             for key, header, constant in (("command_table", "CommandDispatcherImplCfg.hpp", "CMD_DISPATCHER_DISPATCH_TABLE_SIZE"),
                                           ("parameter_table", "PrmDbImplCfg.hpp", "PRMDB_NUM_DB_ENTRIES")):
@@ -3241,36 +3286,52 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
             components = [retyped.get(name, model.instances[name].component) for name in topology.instances]
             components += [item.component for item in plan.sim.added]
             components += [CONTROL_COMPONENT] if manifest.control_enabled else []
-            # The models' commands are left out where the dispatcher has no room for them: they are a
-            # convenience, which must not stop a deployment that generated without them
-            extra = (([model_cmd.OPCODES] if plan.model_control else [])
-                     + [forwarding.opcodes(item) for item in plan.forwards])
-            try:
-                capacity = sims.check_capacity(plan.sim, model, topology, components, tables, extra)
-            except WstsError as error:
-                if not extra:
-                    raise
-                why, _, how = str(error).partition("\n")
+            # The commands generated for the deployment are left out where the dispatcher has no room
+            # for them: they are a convenience, which must not stop a deployment that generated
+            # without them. The endpoints' go first, then the models', then those for other elements
+            # (which nothing else in the dictionary does).
+            held_before = {"endpoint_control": bool(plan.endpoint_control), "model_control": bool(plan.model_control),
+                           "forwards": bool(plan.forwards)}
+
+            def extra() -> List[int]:
+                return (([endpoint_cmd.opcodes(plan.endpoint_control)] if plan.endpoint_control else [])
+                        + ([model_cmd.OPCODES] if plan.model_control else [])
+                        + [forwarding.opcodes(item) for item in plan.forwards])
+
+            dropping = [
+                ("endpoint_control", lambda: endpoint_cmd.Plan(""),
+                 f"{endpoint_cmd.INSTANCE} (the commands that name an endpoint by an enumeration) is left out: "
+                 "{why}. " + f"{CONTROL_INSTANCE}'s commands, which take the endpoint's name as text, do the same."),
+                ("model_control", lambda: model_cmd.Plan(""),
+                 f"{model_cmd.INSTANCE} (MODEL_SET naming the models by an enumeration) is left out: {{why}}. "
+                 f"{CONTROL_INSTANCE}.MODEL_SET, which takes the model's name as text, does the same."),
+                ("forwards", list,
+                 "the commands for the elements the GDS does not reach ("
+                 + ", ".join(item.forward.element for item in plan.forwards) + ") are left out: {why}. "
+                 "Their bridges still take every action (fprime-wsts ctl --element, the pytest fixture, MCP)."),
+            ]
+            first_error: Optional[WstsError] = None
+            while True:
+                try:
+                    capacity = sims.check_capacity(plan.sim, model, topology, components, tables, extra())
+                    break
+                except WstsError as error:
+                    first_error = first_error or error
+                    held = [entry for entry in dropping if getattr(plan, entry[0])]
+                    if not held:
+                        if plan.sim.added:
+                            raise
+                        capacity = {}
+                        break
+                    attribute, empty, _ = held[0]
+                    setattr(plan, attribute, empty())
+            if first_error is not None:
+                why, _, how = str(first_error).partition("\n")
                 why = why.rstrip(".")
                 how = f" {how}" if how else ""
-                try:
-                    capacity = sims.check_capacity(plan.sim, model, topology, components, tables)
-                except WstsError:
-                    if plan.sim.added:
-                        raise
-                    capacity = {}
-                if plan.model_control:
-                    plan.warnings.append(
-                        f"{model_cmd.INSTANCE} (MODEL_SET naming the models by an enumeration) is left out: {why}. "
-                        f"{CONTROL_INSTANCE}.MODEL_SET, which takes the model's name as text, does the same.{how}")
-                if plan.forwards:
-                    plan.warnings.append(
-                        "the commands for the elements the GDS does not reach ("
-                        + ", ".join(item.forward.element for item in plan.forwards) + f") are left out: {why}. "
-                        "Their bridges still take every action (fprime-wsts ctl --element, the pytest fixture, MCP)."
-                        + how)
-                plan.model_control = model_cmd.Plan("")
-                plan.forwards = []
+                for attribute, _, message in dropping:
+                    if held_before[attribute] and not getattr(plan, attribute):
+                        plan.warnings.append(message.format(why=why) + how)
             if not plan.sim.added:
                 capacity = {}  # reported where simulators add instances, as before
 
@@ -3287,6 +3348,7 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
                            + ([sim_tlm.INSTANCE] if plan.sim_channels else [])
                            + ([model_tlm.INSTANCE] if plan.model_channels else [])
                            + ([model_cmd.INSTANCE] if plan.model_control else [])
+                           + ([endpoint_cmd.INSTANCE] if plan.endpoint_control else [])
                            + [item.instance for item in plan.forwards])
         if topology.packet_sets:
             # Named relative to the topology's module, as the topology's own packets are: a
@@ -3415,10 +3477,10 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
             adapted_fpp.append(sim_tlm.write(plan.sim_channels, output))
         if plan.model_control:
             adapted_fpp.append(model_cmd.write(plan.model_control, output))
+        if plan.endpoint_control:
+            adapted_fpp.append(endpoint_cmd.write(plan.endpoint_control, output))
         if plan.forwards:
-            adapted_fpp.append(forwarding.write(
-                plan.forwards, output,
-                {plan.model_control.enum: plan.model_control.models} if plan.model_control else {}))
+            adapted_fpp.append(forwarding.write(plan.forwards, output, own_enums(plan)))
 
         # ---- Validate the patched model and find what it needs ----
         post_candidates = [c for c in candidates if c not in set(top_fpp) and c not in patchable] + list(copy_of) + adapted_fpp
@@ -3713,6 +3775,8 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
         adapted_headers[sim_tlm.COMPONENT] = sim_tlm.HEADER
     if plan.model_control:
         adapted_headers[model_cmd.COMPONENT] = model_cmd.HEADER
+    if plan.endpoint_control:
+        adapted_headers[endpoint_cmd.COMPONENT] = f"{endpoint_cmd.DIRECTORY}/{endpoint_cmd.COMPONENT_BASE}.hpp"
     for item in plan.forwards:
         adapted_headers[item.component] = f"{forwarding.DIRECTORY}/{item.component_base}.hpp"
 
@@ -4028,6 +4092,10 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
            "# Commands of the device models, which name them by an enumeration",
            f'add_fprime_subdirectory("${{CMAKE_CURRENT_LIST_DIR}}/{model_cmd.DIRECTORY}")']
           if plan.model_control else []),
+        *(["",
+           "# The simulation's commands that name a bus endpoint, by an enumeration",
+           f'add_fprime_subdirectory("${{CMAKE_CURRENT_LIST_DIR}}/{endpoint_cmd.DIRECTORY}")']
+          if plan.endpoint_control else []),
         *(["",
            "# Commands for the simulation of the elements the GDS does not reach, through their bridges",
            f'add_fprime_subdirectory("${{CMAKE_CURRENT_LIST_DIR}}/{forwarding.DIRECTORY}")']

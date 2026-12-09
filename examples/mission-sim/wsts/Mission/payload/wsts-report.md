@@ -53,8 +53,8 @@ F´ components that the simulation adds to the topology. They are not in the fli
 
 **Capacity used by the simulated topology:**
 
-- Command registration ports: 11 of 30 (`CmdDispatcherComponentCommandPorts`)
-- Opcodes: 35 of 80 (`CMD_DISPATCHER_DISPATCH_TABLE_SIZE` in `../../../config/CommandDispatcherImplCfg.hpp`)
+- Command registration ports: 12 of 30 (`CmdDispatcherComponentCommandPorts`)
+- Opcodes: 45 of 80 (`CMD_DISPATCHER_DISPATCH_TABLE_SIZE` in `../../../config/CommandDispatcherImplCfg.hpp`)
 - Parameters: 0 of 25 (`PRMDB_NUM_DB_ENTRIES` in `../../../../../lib/fprime/default/config/PrmDbImplCfg.hpp`)
 
 ## Register blocks
@@ -82,6 +82,14 @@ Register interface components replaced at their ports: the flight drivers above 
 
 `wstsModels.MODEL_SET` names the model by `WstsAdapted.PayloadModels`: `imu`, `adc`, `fpga`, `sunSensor`, `tempSensor`.
 
+`wstsEndpoints` (FAULT_SET, FAULT_CLEAR, INJECT_BYTES, INJECT_TEXT, GPIO_FORCE, I2C_REG_SET, REG_SET, IRQ_RAISE, INJECT_PACKET, FAULT_CLEAR_ALL) names the endpoint by:
+- `WstsAdapted.PayloadFaultTargets`: `fpgaRegs`, `fpgaRegs_irq` (fpgaRegs:irq), `heaterPin`, `hubDriver`, `i2cBus`, `sensorUart`, `spiBus`, `spw`, `switchPin`
+- `WstsAdapted.PayloadByteStreams`: `hubDriver`, `sensorUart`
+- `WstsAdapted.PayloadPacketEndpoints`: `spw`
+- `WstsAdapted.PayloadGpioPins`: `heaterPin`, `switchPin`
+- `WstsAdapted.PayloadI2cBuses`: `i2cBus`
+- `WstsAdapted.PayloadRegisterBlocks`: `fpgaRegs`
+
 ## Dictionary changes
 
 **Removed (flight items of replaced drivers):** 20
@@ -106,7 +114,7 @@ Register interface components replaced at their ports: the flight drivers above 
 - `Payload.sensorUart.BytesSent`
 - `Payload.spiBus.SPI_Bytes`
 
-**Added (WSTS):** 128
+**Added (WSTS):** 138
 - `Payload.wstsControl.FAULT_CLEAR`
 - `Payload.wstsControl.FAULT_SET`
 - `Payload.wstsControl.GPIO_FORCE`
@@ -128,6 +136,16 @@ Register interface components replaced at their ports: the flight drivers above 
 - `Payload.wstsControl.SIM_SET_STEPPED`
 - `Payload.wstsControl.SIM_STEP`
 - `Payload.wstsModels.MODEL_SET`
+- `Payload.wstsEndpoints.FAULT_SET`
+- `Payload.wstsEndpoints.FAULT_CLEAR`
+- `Payload.wstsEndpoints.INJECT_BYTES`
+- `Payload.wstsEndpoints.INJECT_TEXT`
+- `Payload.wstsEndpoints.GPIO_FORCE`
+- `Payload.wstsEndpoints.I2C_REG_SET`
+- `Payload.wstsEndpoints.REG_SET`
+- `Payload.wstsEndpoints.IRQ_RAISE`
+- `Payload.wstsEndpoints.INJECT_PACKET`
+- `Payload.wstsEndpoints.FAULT_CLEAR_ALL`
 - `Payload.wstsControl.ActionFailed`
 - `Payload.wstsControl.FaultArmed`
 - `Payload.wstsControl.FaultExpired`

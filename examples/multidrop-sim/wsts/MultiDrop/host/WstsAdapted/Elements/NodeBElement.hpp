@@ -76,58 +76,59 @@ class NodeBElement final : public NodeBElementComponentBase {
         }
     }
 
-    void FAULT_SET_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, const Fw::CmdStringArg& endpoint, WSTS_ADAPTED_ENUM_ARG(Wsts::SimFaultKind) kind, WSTS_ADAPTED_ENUM_ARG(Wsts::SimFaultDir) direction, U32 arg, U32 count, U32 ticks) override {
+    void FAULT_SET_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, WSTS_ADAPTED_ENUM_ARG(BoardFaultTargets) endpoint, WSTS_ADAPTED_ENUM_ARG(Wsts::SimFaultKind) kind, WSTS_ADAPTED_ENUM_ARG(Wsts::SimFaultDir) direction, U32 arg, U32 count, U32 ticks) override {
+        static const char* const NAMES[] = {"busUart"};
+        const auto index = static_cast<FwSizeType>(endpoint.e);
+        if (!endpoint.isValid() || index >= sizeof(NAMES) / sizeof(NAMES[0])) {
+            this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::VALIDATION_ERROR);
+            return;
+        }
+        const char* const endpointName = NAMES[index];
         Wsts::JsonObj action;
-        action.set("op", "fault_set").set("endpoint", endpoint.toChar());
+        action.set("op", "fault_set").set("endpoint", endpointName);
         action.set("kind", Wsts::faultKindName(static_cast<Wsts::FaultKind>(kind.e)));
         action.set("dir", Wsts::faultDirName(static_cast<Wsts::FaultDir>(direction.e)));
         action.setNum("arg", arg).setNum("count", count).setNum("ticks", ticks);
         this->forward(opCode, cmdSeq, "FAULT_SET", action);
     }
 
-    void FAULT_CLEAR_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, const Fw::CmdStringArg& endpoint) override {
+    void FAULT_CLEAR_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, WSTS_ADAPTED_ENUM_ARG(BoardFaultTargets) endpoint) override {
+        static const char* const NAMES[] = {"busUart"};
+        const auto index = static_cast<FwSizeType>(endpoint.e);
+        if (!endpoint.isValid() || index >= sizeof(NAMES) / sizeof(NAMES[0])) {
+            this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::VALIDATION_ERROR);
+            return;
+        }
+        const char* const endpointName = NAMES[index];
         Wsts::JsonObj action;
-        action.set("op", "fault_clear").set("endpoint", endpoint.toChar());
+        action.set("op", "fault_clear").set("endpoint", endpointName);
         this->forward(opCode, cmdSeq, "FAULT_CLEAR", action);
     }
 
-    void INJECT_BYTES_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, const Fw::CmdStringArg& endpoint, const Fw::CmdStringArg& data) override {
+    void INJECT_BYTES_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, WSTS_ADAPTED_ENUM_ARG(BoardByteStreams) endpoint, const Fw::CmdStringArg& data) override {
+        static const char* const NAMES[] = {"busUart"};
+        const auto index = static_cast<FwSizeType>(endpoint.e);
+        if (!endpoint.isValid() || index >= sizeof(NAMES) / sizeof(NAMES[0])) {
+            this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::VALIDATION_ERROR);
+            return;
+        }
+        const char* const endpointName = NAMES[index];
         Wsts::JsonObj action;
-        action.set("op", "inject_bytes").set("endpoint", endpoint.toChar()).set("data", data.toChar());
+        action.set("op", "inject_bytes").set("endpoint", endpointName).set("data", data.toChar());
         this->forward(opCode, cmdSeq, "INJECT_BYTES", action);
     }
 
-    void INJECT_TEXT_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, const Fw::CmdStringArg& endpoint, const Fw::CmdStringArg& text) override {
+    void INJECT_TEXT_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, WSTS_ADAPTED_ENUM_ARG(BoardByteStreams) endpoint, const Fw::CmdStringArg& text) override {
+        static const char* const NAMES[] = {"busUart"};
+        const auto index = static_cast<FwSizeType>(endpoint.e);
+        if (!endpoint.isValid() || index >= sizeof(NAMES) / sizeof(NAMES[0])) {
+            this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::VALIDATION_ERROR);
+            return;
+        }
+        const char* const endpointName = NAMES[index];
         Wsts::JsonObj action;
-        action.set("op", "inject_bytes").set("endpoint", endpoint.toChar()).set("text", text.toChar());
+        action.set("op", "inject_bytes").set("endpoint", endpointName).set("text", text.toChar());
         this->forward(opCode, cmdSeq, "INJECT_TEXT", action);
-    }
-
-    void GPIO_FORCE_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, const Fw::CmdStringArg& endpoint, WSTS_ADAPTED_ENUM_ARG(Fw::Logic) level) override {
-        Wsts::JsonObj action;
-        action.set("op", "gpio_force").set("endpoint", endpoint.toChar());
-        action.setBool("level", level == Fw::Logic::HIGH);
-        this->forward(opCode, cmdSeq, "GPIO_FORCE", action);
-    }
-
-    void I2C_REG_SET_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, const Fw::CmdStringArg& endpoint, U32 addr, U8 reg, U8 value) override {
-        Wsts::JsonObj action;
-        action.set("op", "i2c_reg_set").set("endpoint", endpoint.toChar());
-        action.setNum("addr", addr).setNum("reg", reg).setNum("value", value);
-        this->forward(opCode, cmdSeq, "I2C_REG_SET", action);
-    }
-
-    void REG_SET_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, const Fw::CmdStringArg& endpoint, U64 offset, U64 value) override {
-        Wsts::JsonObj action;
-        action.set("op", "reg_set").set("endpoint", endpoint.toChar());
-        action.setHex("offset", offset).setHex("value", value);
-        this->forward(opCode, cmdSeq, "REG_SET", action);
-    }
-
-    void IRQ_RAISE_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, const Fw::CmdStringArg& endpoint, U32 number) override {
-        Wsts::JsonObj action;
-        action.set("op", "irq_raise").set("endpoint", endpoint.toChar()).setNum("number", number);
-        this->forward(opCode, cmdSeq, "IRQ_RAISE", action);
     }
 
     void SIM_PAUSE_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) override {
@@ -140,6 +141,12 @@ class NodeBElement final : public NodeBElementComponentBase {
         Wsts::JsonObj action;
         action.set("op", "resume");
         this->forward(opCode, cmdSeq, "SIM_RESUME", action);
+    }
+
+    void FAULT_CLEAR_ALL_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) override {
+        Wsts::JsonObj action;
+        action.set("op", "fault_clear").set("endpoint", "*");
+        this->forward(opCode, cmdSeq, "FAULT_CLEAR_ALL", action);
     }
 
     Wsts::ElementClient m_client;

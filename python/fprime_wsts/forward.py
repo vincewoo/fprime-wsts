@@ -4,9 +4,11 @@ An element left out of the GDS's dictionary (`gds: false`) has no way to the gro
 its `wstsControl` commands cannot reach it, since the GDS talks to the ground element only and
 nothing in flight carries them on. The ground element is given a component per such element,
 `WstsAdapted.<Element>Element` (instance `wsts<Element>`), whose commands are that element's
-actions: `MODEL_SET` with the element's models as an enumeration (model_cmd.py), `FAULT_SET`,
-`FAULT_CLEAR`, `INJECT_BYTES`, `INJECT_TEXT`, `GPIO_FORCE`, `I2C_REG_SET`, `REG_SET`,
-`IRQ_RAISE`, `SIM_PAUSE` and `SIM_RESUME`, as `wstsControl` has them.
+actions: `MODEL_SET` with the element's models as an enumeration (model_cmd.py), the commands
+that name an endpoint with the element's endpoints as enumerations (`FAULT_SET`, `FAULT_CLEAR`,
+`FAULT_CLEAR_ALL`, `INJECT_BYTES`, `INJECT_TEXT`, `INJECT_PACKET`, `GPIO_FORCE`, `I2C_REG_SET`,
+`REG_SET`, `IRQ_RAISE`, each where the element has an endpoint of its kind: endpoint_cmd.py),
+`SIM_PAUSE` and `SIM_RESUME`.
 
 A command is sent to the other element's bridge (`Wsts::ElementClient`, the address from
 WSTS_ELEMENT_BRIDGES, which `fprime-wsts run` sets), outside the flight link: nothing is added
@@ -31,7 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from . import model_cmd
+from . import endpoint_cmd, model_cmd
 from .registers import ADAPTED_MODULE
 
 DIRECTORY = f"{ADAPTED_MODULE}/Elements"
@@ -41,49 +43,13 @@ BASE_OFFSET = 0x100
 STRIDE = 0x100
 MAX_ELEMENTS = 7
 
-#: Commands every element's component has: (name, opcode, FPP parameters, description). MODEL_SET,
-#: opcode 0x00, only where the element has models.
+#: Commands every element's component has, besides those that name an endpoint (endpoint_cmd.py,
+#: where the element has one) and MODEL_SET (0x00, where it has models): (name, opcode, FPP
+#: parameters, description, C++ that builds the action)
 COMMANDS = [
-    ("FAULT_SET", 0x01, "endpoint: string size 40, kind: Wsts.SimFaultKind, direction: Wsts.SimFaultDir, "
-                        "arg: U32, count: U32, ticks: U32",
-     "Arm a fault on an endpoint or link of the element (as wstsControl.FAULT_SET)"),
-    ("FAULT_CLEAR", 0x02, "endpoint: string size 40", "Remove the element's faults on an endpoint, or every one with *"),
-    ("INJECT_BYTES", 0x03, "endpoint: string size 40, data: string size 200",
-     "Bytes, in hex, to the element's flight software as if from the device"),
-    ("INJECT_TEXT", 0x04, "endpoint: string size 40, $text: string size 200",
-     "Text to the element's flight software as if from the device"),
-    ("GPIO_FORCE", 0x05, "endpoint: string size 40, level: Fw.Logic", "Drive a GPIO input of the element"),
-    ("I2C_REG_SET", 0x06, "endpoint: string size 40, addr: U32, $reg: U8, value: U8",
-     "Set a register of a simulated I2C device of the element"),
-    ("REG_SET", 0x07, "endpoint: string size 40, offset: U64, value: U64",
-     "Set a register of a simulated register block of the element"),
-    ("IRQ_RAISE", 0x08, "endpoint: string size 40, number: U32",
-     "Raise an interrupt of a simulated register block of the element"),
-    ("SIM_PAUSE", 0x09, "", "Pause the element's simulation"),
-    ("SIM_RESUME", 0x0A, "", "Resume the element's simulation"),
+    ("SIM_PAUSE", 0x09, "", "Pause the element's simulation", ['action.set("op", "pause");']),
+    ("SIM_RESUME", 0x0A, "", "Resume the element's simulation", ['action.set("op", "resume");']),
 ]
-
-#: The C++ that turns each command's arguments into the action
-ACTIONS = {
-    "MODEL_SET": ['action.set("op", "model_set").set("model", NAMES[index]).set("key", key.toChar());',
-                  'action.set("value", value.toChar());'],
-    "FAULT_SET": ['action.set("op", "fault_set").set("endpoint", endpoint.toChar());',
-                  'action.set("kind", Wsts::faultKindName(static_cast<Wsts::FaultKind>(kind.e)));',
-                  'action.set("dir", Wsts::faultDirName(static_cast<Wsts::FaultDir>(direction.e)));',
-                  'action.setNum("arg", arg).setNum("count", count).setNum("ticks", ticks);'],
-    "FAULT_CLEAR": ['action.set("op", "fault_clear").set("endpoint", endpoint.toChar());'],
-    "INJECT_BYTES": ['action.set("op", "inject_bytes").set("endpoint", endpoint.toChar()).set("data", data.toChar());'],
-    "INJECT_TEXT": ['action.set("op", "inject_bytes").set("endpoint", endpoint.toChar()).set("text", text.toChar());'],
-    "GPIO_FORCE": ['action.set("op", "gpio_force").set("endpoint", endpoint.toChar());',
-                   'action.setBool("level", level == Fw::Logic::HIGH);'],
-    "I2C_REG_SET": ['action.set("op", "i2c_reg_set").set("endpoint", endpoint.toChar());',
-                    'action.setNum("addr", addr).setNum("reg", reg).setNum("value", value);'],
-    "REG_SET": ['action.set("op", "reg_set").set("endpoint", endpoint.toChar());',
-                'action.setHex("offset", offset).setHex("value", value);'],
-    "IRQ_RAISE": ['action.set("op", "irq_raise").set("endpoint", endpoint.toChar()).setNum("number", number);'],
-    "SIM_PAUSE": ['action.set("op", "pause");'],
-    "SIM_RESUME": ['action.set("op", "resume");'],
-}
 
 #: The element's state, from its bridge's status: (channel, type, status key, description)
 STATUS = [
@@ -104,14 +70,6 @@ TRAFFIC = [
 #: Channel IDs a component has room for (its block is 0x100)
 MAX_CHANNELS = STRIDE
 
-#: C++ types of the FPP parameter types, as a handler takes them
-CPP_PARAM = {
-    "string": "const Fw::CmdStringArg&", "U8": "U8", "U32": "U32", "U64": "U64",
-    "Wsts.SimFaultKind": "WSTS_ADAPTED_ENUM_ARG(Wsts::SimFaultKind)",
-    "Wsts.SimFaultDir": "WSTS_ADAPTED_ENUM_ARG(Wsts::SimFaultDir)",
-    "Fw.Logic": "WSTS_ADAPTED_ENUM_ARG(Fw::Logic)",
-}
-
 
 @dataclass
 class Forward:
@@ -119,7 +77,9 @@ class Forward:
     element: str
     deployment: str  # its topology's module: names its models' enumeration
     models: List[str] = field(default_factory=list)  # the names its model_set takes
-    endpoints: List[str] = field(default_factory=list)  # its bus endpoints, for their traffic as telemetry
+    #: its bus endpoints and their kinds (bytestream, gpio, ...): the commands' enumerations, and
+    #: their traffic as telemetry
+    endpoints: Dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -127,6 +87,7 @@ class Planned:
     forward: Forward
     base_id: int
     models: model_cmd.Plan
+    endpoints: endpoint_cmd.Plan
 
     @property
     def name(self) -> str:
@@ -153,7 +114,7 @@ class Planned:
             read = {"bool": f'status.flag("{key}")', "F64": f'status.real("{key}")'}.get(
                 kind, f'static_cast<{kind}>(status.num("{key}"))')
             found.append((name, kind, description, read))
-        for endpoint in self.forward.endpoints:
+        for endpoint in sorted(self.forward.endpoints):
             for suffix, counter, description in TRAFFIC:
                 found.append((f"{_identifier(endpoint)}_{suffix}", "U64", f"{description} ({endpoint})",
                               f'static_cast<U64>(traffic.num("bus.{endpoint}.{counter}"))'))
@@ -163,12 +124,27 @@ class Planned:
         return ["Reachable"] + [c[0] for c in self.channels()]
 
     def commands(self) -> List[tuple]:
-        """(name, opcode, FPP parameters, description) of each command"""
+        """(name, opcode, FPP parameters, description, C++ up to the action) of each command"""
         found = []
         if self.models:
             found.append(("MODEL_SET", 0x00, f"model: {self.models.enum}, key: string size 40, value: string size 120",
-                          "Set a parameter of a device model of the element (model_set)"))
-        return found + COMMANDS
+                          "Set a parameter of a device model of the element (model_set)",
+                          [*endpoint_cmd.lookup("model", self.models.models, "modelName"),
+                           "Wsts::JsonObj action;",
+                           'action.set("op", "model_set").set("model", modelName).set("key", key.toChar());',
+                           'action.set("value", value.toChar());']))
+        for name, opcode, role, params, description, cpp in self.endpoints.commands():
+            found.append((name, opcode, params, f"{description}, on the element",
+                          endpoint_cmd.action_lines(self.endpoints, role, cpp)))
+        found += [(name, opcode, params, description, ["Wsts::JsonObj action;", *cpp])
+                  for name, opcode, params, description, cpp in COMMANDS]
+        return sorted(found, key=lambda c: c[1])
+
+    def enums(self) -> Dict[str, List[str]]:
+        """The enumerations its commands take: name, and what its constants name"""
+        found = {self.models.enum: self.models.models} if self.models else {}
+        found.update(self.endpoints.definitions())
+        return found
 
 
 def capitalized(element: str) -> str:
@@ -194,7 +170,11 @@ def plan(forwards: List[Forward], control_base_id: int) -> List[Planned]:
     seen: Dict[str, str] = {}
     for index, forward in enumerate(forwards):
         models = model_cmd.plan(forward.deployment, forward.models)
-        item = Planned(forward, control_base_id + BASE_OFFSET + index * STRIDE, models)
+        try:
+            endpoints = endpoint_cmd.plan(forward.deployment, forward.endpoints)
+        except ValueError as error:
+            raise ValueError(f"element '{forward.element}': {error}") from None
+        item = Planned(forward, control_base_id + BASE_OFFSET + index * STRIDE, models, endpoints)
         if item.instance in seen:
             raise ValueError(f"elements '{seen[item.instance]}' and '{forward.element}' would both be "
                              f"{item.instance}: element names that differ only in the case of their first letter or "
@@ -215,31 +195,24 @@ def opcodes(item: Planned) -> int:
     return len(item.commands())
 
 
-def _param_names(params: str) -> List[tuple]:
-    out = []
-    for part in [p.strip() for p in params.split(",") if p.strip()]:
-        name, _, kind = part.partition(":")
-        kind = kind.strip()
-        kind = "string" if kind.startswith("string") else kind
-        out.append((name.strip().lstrip("$"), kind))
-    return out
-
-
 def render_fpp(planned: List[Planned], defined_enums: Optional[Dict[str, List[str]]] = None) -> str:
-    """The module of every element's component. `defined_enums` are the model enumerations the
-    deployment defines already (its own, model_cmd.py), which are not defined again."""
+    """The module of every element's component. `defined_enums` are the enumerations the
+    deployment defines already (its own, model_cmd.py and endpoint_cmd.py), which are not defined again."""
     lines = [
         "# Generated by fprime-wsts. Do not edit: regenerate with `fprime-wsts generate`.",
         "",
         f"module {ADAPTED_MODULE} {{",
         "",
     ]
-    enums: Dict[str, model_cmd.Plan] = {}
+    written = set(defined_enums or {})
     for item in planned:
-        if item.models and item.models.enum not in (defined_enums or {}):
-            enums.setdefault(item.models.enum, item.models)
-    for found in enums.values():
-        lines += model_cmd.render_enum(found) + [""]
+        if item.models and item.models.enum not in written:
+            written.add(item.models.enum)
+            lines += model_cmd.render_enum(item.models) + [""]
+        for enum in item.endpoints.enums.values():
+            if enum.name not in written:
+                written.add(enum.name)
+                lines += endpoint_cmd.render_enum(enum, item.forward.deployment) + [""]
     for item in planned:
         element = item.forward.element
         lines += [
@@ -255,16 +228,8 @@ def render_fpp(planned: List[Planned], defined_enums: Optional[Dict[str, List[st
             "    time get port timeCaller",
             "",
         ]
-        for name, opcode, params, description in item.commands():
-            lines.append(f"    @ {description}")
-            if params:
-                lines.append(f"    sync command {name}(")
-                parts = [p.strip() for p in params.split(",")]
-                lines += [f"      {p}" for p in parts]
-                lines.append(f"    ) opcode {opcode:#04x}")
-            else:
-                lines.append(f"    sync command {name} opcode {opcode:#04x}")
-            lines.append("")
+        for name, opcode, params, description, _ in item.commands():
+            lines += endpoint_cmd.render_command(name, opcode, params, description)
         lines += [
             f"    @ A command was applied on element {element}",
             "    event Applied(commandName: string size 40) \\",
@@ -311,15 +276,7 @@ def render_header(item: Planned) -> str:
         "#include <Wsts/Core/Json.hpp>",
         f"#include <{DIRECTORY}/{cls}ComponentAc.hpp>",
         "",
-        "// FPP 3.2 passes the enumerations of a command to its handler by value, 3.4 by const reference",
-        "// (the module's CMake file says which)",
-        "#ifndef WSTS_ADAPTED_ENUM_ARG",
-        "#ifdef WSTS_FPP_ENUM_BY_VALUE",
-        "#define WSTS_ADAPTED_ENUM_ARG(T) T",
-        "#else",
-        "#define WSTS_ADAPTED_ENUM_ARG(T) const T&",
-        "#endif",
-        "#endif",
+        *endpoint_cmd.ENUM_ARG_MACRO,
         "",
         f"namespace {ADAPTED_MODULE} {{",
         "",
@@ -369,25 +326,9 @@ def render_header(item: Planned) -> str:
         "    }",
         "",
     ]
-    for name, _, params, _ in item.commands():
-        args = []
-        for pname, kind in _param_names(params):
-            cpp = CPP_PARAM.get(kind) or f"WSTS_ADAPTED_ENUM_ARG({kind.replace('.', '::')})"
-            args.append(f"{cpp} {pname}")
-        signature = ", ".join(["FwOpcodeType opCode", "U32 cmdSeq", *args])
-        lines.append(f"    void {name}_cmdHandler({signature}) override {{")
-        if name == "MODEL_SET":
-            names = ", ".join(model_cmd.cpp_string(m) for m in item.models.models)
-            lines += [
-                f"        static const char* const NAMES[] = {{{names}}};",
-                "        const auto index = static_cast<FwSizeType>(model.e);",
-                "        if (!model.isValid() || index >= sizeof(NAMES) / sizeof(NAMES[0])) {",
-                "            this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::VALIDATION_ERROR);",
-                "            return;",
-                "        }",
-            ]
-        lines.append("        Wsts::JsonObj action;")
-        lines += [f"        {line}" for line in ACTIONS[name]]
+    for name, _, params, _, cpp in item.commands():
+        lines.append(f"    {endpoint_cmd.handler_signature(name, params)} {{")
+        lines += [f"        {line}" for line in cpp]
         lines += [f'        this->forward(opCode, cmdSeq, "{name}", action);', "    }", ""]
     lines += [
         "    Wsts::ElementClient m_client;",
@@ -437,16 +378,16 @@ def write(planned: List[Planned], overlay: Path, defined_enums: Optional[Dict[st
 
 
 def check_enums(planned: List[Planned], defined_enums: Dict[str, List[str]]) -> Optional[str]:
-    """Why the model enumerations cannot all be defined, or None: one name, two lists of models"""
+    """Why the enumerations cannot all be defined, or None: one name, two lists"""
     seen = dict(defined_enums)
     for item in planned:
-        if not item.models:
-            continue
-        held = seen.setdefault(item.models.enum, item.models.models)
-        if held != item.models.models:
-            return (f"element '{item.forward.element}' has the models {', '.join(item.models.models)} and another "
-                    f"element of deployment {item.forward.deployment} has {', '.join(held)}: the ground element "
-                    f"can have one {item.models.enum}. Give the elements of one deployment the same models")
+        for name, listed in item.enums().items():
+            held = seen.setdefault(name, listed)
+            if held != listed:
+                what = "models" if item.models and name == item.models.enum else "endpoints"
+                return (f"element '{item.forward.element}' has the {what} {', '.join(listed)} and another element "
+                        f"of deployment {item.forward.deployment} has {', '.join(held)}: the ground element can "
+                        f"have one {name}. Give the elements of one deployment the same {what}")
     return None
 
 
@@ -464,5 +405,6 @@ def report(planned: List[Planned]) -> List[Dict[str, object]]:
     return [{"element": item.forward.element, "instance": item.instance, "component": item.component,
              "base_id": item.base_id, "commands": [c[0] for c in item.commands()],
              "channels": len(item.channel_names()),
-             **({"enum": f"{ADAPTED_MODULE}.{item.models.enum}"} if item.models else {})}
+             **({"enum": f"{ADAPTED_MODULE}.{item.models.enum}"} if item.models else {}),
+             **({"endpoint_enums": endpoint_cmd.report_enums(item.endpoints)} if item.endpoints else {})}
             for item in planned]
