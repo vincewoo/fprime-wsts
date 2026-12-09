@@ -37,6 +37,7 @@ Commands for the simulation of the elements the GDS does not reach, sent to thei
 - `wstsNodeC`: element `nodeC`, endpoints by `WstsAdapted.BoardFaultTargets`, `WstsAdapted.BoardByteStreams`
 
 `wstsEndpoints` (FAULT_SET, FAULT_CLEAR, INJECT_BYTES, INJECT_TEXT, FAULT_CLEAR_ALL) names the endpoint by:
+
 - `WstsAdapted.HostFaultTargets`: `busUart`
 - `WstsAdapted.HostByteStreams`: `busUart`
 

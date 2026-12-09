@@ -83,6 +83,7 @@ Register interface components replaced at their ports: the flight drivers above 
 `wstsModels.MODEL_SET` names the model by `WstsAdapted.PayloadModels`: `imu`, `adc`, `fpga`, `sunSensor`, `tempSensor`.
 
 `wstsEndpoints` (FAULT_SET, FAULT_CLEAR, INJECT_BYTES, INJECT_TEXT, GPIO_FORCE, I2C_REG_SET, REG_SET, IRQ_RAISE, INJECT_PACKET, FAULT_CLEAR_ALL) names the endpoint by:
+
 - `WstsAdapted.PayloadFaultTargets`: `fpgaRegs`, `fpgaRegs_irq` (fpgaRegs:irq), `heaterPin`, `hubDriver`, `i2cBus`, `sensorUart`, `spiBus`, `spw`, `switchPin`
 - `WstsAdapted.PayloadByteStreams`: `hubDriver`, `sensorUart`
 - `WstsAdapted.PayloadPacketEndpoints`: `spw`

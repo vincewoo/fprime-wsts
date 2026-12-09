@@ -69,6 +69,11 @@ F´ components that the simulation adds to the topology. They are not in the fli
 
 `wstsModels.MODEL_SET` names the model by `WstsAdapted.CdhModels`: `radio`, `ground_relay`.
 
+`wstsEndpoints` (FAULT_SET, FAULT_CLEAR, INJECT_BYTES, INJECT_TEXT, FAULT_CLEAR_ALL) names the endpoint by:
+
+- `WstsAdapted.CdhFaultTargets`: `radio`, `uart`
+- `WstsAdapted.CdhByteStreams`: `radio`, `uart`
+
 ## Dictionary changes
 
 **Removed (flight items of replaced drivers):** 9

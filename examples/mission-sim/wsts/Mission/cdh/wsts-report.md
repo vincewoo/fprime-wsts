@@ -72,6 +72,7 @@ F´ components that the simulation adds to the topology. They are not in the fli
 - none in-process (attach external models through the bridge)
 
 `wstsEndpoints` (FAULT_SET, FAULT_CLEAR, INJECT_BYTES, INJECT_TEXT, FAULT_CLEAR_ALL) names the endpoint by:
+
 - `WstsAdapted.CdhFaultTargets`: `hubDriver`, `uart`
 - `WstsAdapted.CdhByteStreams`: `hubDriver`, `uart`
 
