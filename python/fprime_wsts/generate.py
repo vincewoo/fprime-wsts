@@ -2823,7 +2823,7 @@ def render_report(report: dict) -> str:
                               for m in commands["models"]) + "."]
     commands = report["control"].get("endpoint_commands")
     if commands:
-        lines += ["", f"`{commands['instance']}` ({', '.join(commands['commands'])}) names the endpoint by:"]
+        lines += ["", f"`{commands['instance']}` ({', '.join(commands['commands'])}) names the endpoint by:", ""]
         for name, constants in commands["enums"].items():
             lines.append(f"- `{name}`: " + ", ".join(
                 f"`{c['constant']}`" + (f" ({c['endpoint']})" if c["constant"] != c["endpoint"] else "")
