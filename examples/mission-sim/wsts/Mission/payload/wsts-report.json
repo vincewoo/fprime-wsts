@@ -431,7 +431,128 @@
   "control": {
     "enabled": true,
     "setup_base_id": 788537344,
-    "control_base_id": 788541440
+    "control_base_id": 788541440,
+    "model_commands": {
+      "instance": "wstsModels",
+      "base_id": 788538368,
+      "enum": "WstsAdapted.PayloadModels",
+      "models": [
+        {
+          "constant": "imu",
+          "model": "imu"
+        },
+        {
+          "constant": "adc",
+          "model": "adc"
+        },
+        {
+          "constant": "fpga",
+          "model": "fpga"
+        },
+        {
+          "constant": "sunSensor",
+          "model": "sunSensor"
+        },
+        {
+          "constant": "tempSensor",
+          "model": "tempSensor"
+        }
+      ]
+    },
+    "endpoint_commands": {
+      "instance": "wstsEndpoints",
+      "base_id": 788538624,
+      "commands": [
+        "FAULT_SET",
+        "FAULT_CLEAR",
+        "INJECT_BYTES",
+        "INJECT_TEXT",
+        "GPIO_FORCE",
+        "I2C_REG_SET",
+        "REG_SET",
+        "IRQ_RAISE",
+        "INJECT_PACKET",
+        "FAULT_CLEAR_ALL"
+      ],
+      "enums": {
+        "WstsAdapted.PayloadFaultTargets": [
+          {
+            "constant": "fpgaRegs",
+            "endpoint": "fpgaRegs"
+          },
+          {
+            "constant": "fpgaRegs_irq",
+            "endpoint": "fpgaRegs:irq"
+          },
+          {
+            "constant": "heaterPin",
+            "endpoint": "heaterPin"
+          },
+          {
+            "constant": "hubDriver",
+            "endpoint": "hubDriver"
+          },
+          {
+            "constant": "i2cBus",
+            "endpoint": "i2cBus"
+          },
+          {
+            "constant": "sensorUart",
+            "endpoint": "sensorUart"
+          },
+          {
+            "constant": "spiBus",
+            "endpoint": "spiBus"
+          },
+          {
+            "constant": "spw",
+            "endpoint": "spw"
+          },
+          {
+            "constant": "switchPin",
+            "endpoint": "switchPin"
+          }
+        ],
+        "WstsAdapted.PayloadByteStreams": [
+          {
+            "constant": "hubDriver",
+            "endpoint": "hubDriver"
+          },
+          {
+            "constant": "sensorUart",
+            "endpoint": "sensorUart"
+          }
+        ],
+        "WstsAdapted.PayloadPacketEndpoints": [
+          {
+            "constant": "spw",
+            "endpoint": "spw"
+          }
+        ],
+        "WstsAdapted.PayloadGpioPins": [
+          {
+            "constant": "heaterPin",
+            "endpoint": "heaterPin"
+          },
+          {
+            "constant": "switchPin",
+            "endpoint": "switchPin"
+          }
+        ],
+        "WstsAdapted.PayloadI2cBuses": [
+          {
+            "constant": "i2cBus",
+            "endpoint": "i2cBus"
+          }
+        ],
+        "WstsAdapted.PayloadRegisterBlocks": [
+          {
+            "constant": "fpgaRegs",
+            "endpoint": "fpgaRegs"
+          }
+        ]
+      }
+    }
   },
   "sim_telemetry": {
     "instance": "wstsTlm",
@@ -506,7 +627,18 @@
         "Payload.wstsControl.SIM_RESUME",
         "Payload.wstsControl.SIM_SET_RATE",
         "Payload.wstsControl.SIM_SET_STEPPED",
-        "Payload.wstsControl.SIM_STEP"
+        "Payload.wstsControl.SIM_STEP",
+        "Payload.wstsModels.MODEL_SET",
+        "Payload.wstsEndpoints.FAULT_SET",
+        "Payload.wstsEndpoints.FAULT_CLEAR",
+        "Payload.wstsEndpoints.INJECT_BYTES",
+        "Payload.wstsEndpoints.INJECT_TEXT",
+        "Payload.wstsEndpoints.GPIO_FORCE",
+        "Payload.wstsEndpoints.I2C_REG_SET",
+        "Payload.wstsEndpoints.REG_SET",
+        "Payload.wstsEndpoints.IRQ_RAISE",
+        "Payload.wstsEndpoints.INJECT_PACKET",
+        "Payload.wstsEndpoints.FAULT_CLEAR_ALL"
       ],
       "events": [
         "Payload.wstsControl.ActionFailed",
@@ -988,12 +1120,12 @@
   "simulation_project": "../../..",
   "capacity": {
     "command_ports": {
-      "used": 10,
+      "used": 12,
       "size": 30,
       "constant": "CmdDispatcherComponentCommandPorts"
     },
     "command_table": {
-      "used": 34,
+      "used": 45,
       "size": 80,
       "source": "../../../config/CommandDispatcherImplCfg.hpp"
     },

@@ -399,6 +399,9 @@ class Manifest:
     system: Optional[str] = None
     element: Optional[str] = None
     links: List[LinkEnd] = field(default_factory=list)
+    # The ground element of a system: the elements the GDS does not reach (`gds: false`), whose
+    # simulation it is given commands for (forward.Forward; forward.py)
+    forwards: list = field(default_factory=list)
     id_window: Optional[Tuple[int, int]] = None  # inclusive range of IDs routed to this element
     # The telemetry the generator writes, by group (`telemetry` in the manifest): the models'
     # registers (models), each bus endpoint's traffic (bus), the run's timing (timing), each

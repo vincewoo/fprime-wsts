@@ -13,6 +13,12 @@ find_package(FPrime REQUIRED PATHS "${CMAKE_CURRENT_LIST_DIR}/../../../../../lib
 
 # The simulation's own telemetry: bus traffic, timing, links
 add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/WstsAdapted/SimTelemetry")
+
+# The simulation's commands that name a bus endpoint, by an enumeration
+add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/WstsAdapted/EndpointControl")
+
+# Commands for the simulation of the elements the GDS does not reach, through their bridges
+add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/WstsAdapted/Elements")
 set(WSTS_FLIGHT_PROJECT "${CMAKE_CURRENT_LIST_DIR}/../../../../multidrop")
 add_fprime_subdirectory("${WSTS_FLIGHT_PROJECT}/Components/BusMaster")
 add_fprime_subdirectory("${WSTS_FLIGHT_PROJECT}/Components/Frame")

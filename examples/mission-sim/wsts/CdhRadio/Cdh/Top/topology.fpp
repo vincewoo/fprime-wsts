@@ -11,6 +11,8 @@ module Cdh {
     instance wstsSetup
     instance wstsControl
     instance wstsTlm
+    instance wstsModels
+    instance wstsEndpoints
 
 
     # ----------------------------------------------------------------------

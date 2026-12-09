@@ -47,7 +47,8 @@ from typing import Dict, List, Optional, Tuple
 
 from . import fpp
 from .fpp import WstsError
-from .generate import ID_BLOCK, Result, generate, symlink_notice
+from .forward import Forward
+from .generate import GROUND_RELAY_MODEL, ID_BLOCK, Result, generate, symlink_notice
 from .manifest import LinkEnd, Manifest, id_window, load_manifest, read_yaml, unknown_keys
 
 SYSTEM_FILE = "wsts-system.json"
@@ -313,6 +314,28 @@ def _element_manifests(system: SystemManifest) -> Dict[str, Manifest]:
     return manifests
 
 
+def _models(report: dict) -> List[str]:
+    """The models an element's model_set takes, as its report gives them (what model_cmd.py names)"""
+    return [model["name"] for model in report["models"]] + ([GROUND_RELAY_MODEL] if "ground_relay" in report else [])
+
+
+def _endpoints(report: dict) -> Dict[str, str]:
+    """An element's bus endpoints that carry traffic, and their kinds: its bound surrogates' (a tick
+    source has none), and the GPIO endpoints its links end at without an instance"""
+    found = {sub["endpoint"]: sub.get("endpoint_kind") or "other" for sub in report["substitutions"]
+             if sub.get("endpoint") and sub["surrogate"] != "Wsts.SimTick"}
+    for link in report.get("links") or []:
+        if not link.get("instance"):
+            found.setdefault(link["endpoint"], "gpio")
+    return dict(sorted(found.items()))
+
+
+def _deployment(report: dict) -> str:
+    """The module of an element's topology (what names its models' enumeration, model_cmd.py)"""
+    topology = report["topology"]
+    return topology.rsplit(".", 1)[0] if "." in topology else topology
+
+
 def generate_system(system: SystemManifest, output: Optional[Path] = None, check: bool = False,
                     project: Optional[Path] = None, strict: bool = False) -> SystemResult:
     """Generate the simulated deployment of every element, and the description of the
@@ -341,8 +364,19 @@ def generate_system(system: SystemManifest, output: Optional[Path] = None, check
         except WstsError as error:
             raise WstsError(f"element '{element.name}': {error}") from None
 
+    # The ground element last: it is given commands for the elements the GDS does not reach, with
+    # their models as each element's report gives them (after what a missing flight name left out)
     for element in system.elements:
-        generate_element(element)
+        if element.name != system.ground:
+            generate_element(element)
+    manifests[system.ground].forwards = [
+        Forward(element.name, _deployment(result.elements[element.name].report),
+                _models(result.elements[element.name].report), _endpoints(result.elements[element.name].report))
+        for element in system.elements
+        if element.name != system.ground and not element.gds and manifests[element.name].bridge != "none"
+    ]
+    generate_element(system.element(system.ground))
+    result.elements = {element.name: result.elements[element.name] for element in system.elements}
     # Links an element left out, its end not in its topology: the other end is generated again without the link
     dropped: Dict[str, Tuple[str, str]] = {}  # link -> (element that lacks its end, the instance named)
     for name, generated in result.elements.items():

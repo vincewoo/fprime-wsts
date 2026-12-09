@@ -103,6 +103,9 @@ fprime_setup_included_code()
 
 # The simulation's own telemetry: bus traffic, timing, links
 add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/WstsAdapted/SimTelemetry")
+
+# The simulation's commands that name a bus endpoint, by an enumeration
+add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/WstsAdapted/EndpointControl")
 set(WSTS_FLIGHT_PROJECT "${CMAKE_CURRENT_LIST_DIR}/../../../../mission")
 add_fprime_subdirectory("${WSTS_FLIGHT_PROJECT}/Cdh/Heartbeat")
 add_fprime_subdirectory("${WSTS_FLIGHT_PROJECT}/config/project")

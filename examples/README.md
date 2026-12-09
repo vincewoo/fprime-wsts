@@ -88,6 +88,8 @@ D=examples/mission-sim/wsts/CdhRadio; pytest tests/e2e-radio -p fprime_wsts.pyte
 | A project device model | `Sim::ImuModel` in `mission-sim/Models`, set in g | `test_payload.py::test_project_model_takes_engineering_units` |
 | A register interface component replaced, its driver kept | `fpgaRegs` (`SensorLib.RegisterInterface`, named in `payload.yaml`) becomes `Wsts.SimRegister`, written with that component's ports; `Components.FpgaMonitor` above it is flight code | `test_payload.py::test_flight_driver_reads_and_writes_the_register_block` |
 | A register block with an interrupt | `Wsts::RegisterFile` on `fpgaRegs`: identity, write-1-to-clear status, a frame interrupt once a second | `test_payload.py::test_register_interrupt_is_serviced_by_flight_software`, `test_lost_and_duplicated_interrupts` |
+| `MODEL_SET` with the model from a list | `Payload.wstsModels.MODEL_SET`, its `model` an enumeration of Payload's models (`WstsAdapted.PayloadModels`) | `test_payload.py::test_model_set_names_the_model_from_a_list` |
+| Endpoint commands with the endpoint from a list | `Payload.wstsEndpoints`: `FAULT_SET` on `WstsAdapted.PayloadFaultTargets` (`fpgaRegs_irq` included), `GPIO_FORCE` on `PayloadGpioPins`, ... | `test_payload.py::test_commands_name_the_endpoint_from_a_list` |
 | Register telemetry, and a signal of simulated time set while it runs | `wstsModelTlm.fpga_0x0000` … `fpga_0x0014`, one channel per register the manifest gives `fpga` | `test_payload.py::test_model_registers_are_telemetry` |
 | Register faults, `REG_SET` and `IRQ_RAISE`, recording and replay, a register block in Python | on `fpgaRegs` and `fpgaRegs:irq` | `test_payload.py` (the register tests) |
 | A mirror of the register interface | `mission-sim/Surrogates/SimRegisterInterface`, on `Wsts::RegisterSurrogate`: built, and used when `payload.yaml` names it | Python tests (`test_registers.py`); the build |
@@ -128,7 +130,7 @@ ground  <--TCP-->  Host  ==shared line==+== nodeA (address 1)
 | Directory | Contents |
 |---|---|
 | [`multidrop/`](multidrop) | The flight project: `Host` (a framer, `MultiDrop.BusMaster`, that sends a request with a board's address and waits for the reply) and `Board` (`MultiDrop.BusResponder`, which answers its own address and ignores the rest; the address is the board identifier the factory programs) |
-| [`multidrop-sim/`](multidrop-sim) | The simulation project: `wsts-system.yaml` joins the host and three elements of the one board deployment with a `kind: bus` link; `board.yaml` writes each board's identifier from `MULTIDROP`, which the system manifest sets per element (`env`). `models/multidrop_relay.py` is the interim way, a Python run model, for a toolkit without bus links. Its `wsts/MultiDrop/` is generated and checked in |
+| [`multidrop-sim/`](multidrop-sim) | The simulation project: `wsts-system.yaml` joins the host and three elements of the one board deployment with a `kind: bus` link (the boards have no ground link: the host has `wstsNodeA`, `wstsNodeB`, `wstsNodeC`, whose commands go to each board's bridge; `tests/e2e-multidrop/test_board_commands.py`); `board.yaml` writes each board's identifier from `MULTIDROP`, which the system manifest sets per element (`env`). `models/multidrop_relay.py` is the interim way, a Python run model, for a toolkit without bus links. Its `wsts/MultiDrop/` is generated and checked in |
 
 ```bash
 fprime-wsts generate examples/multidrop-sim/wsts-system.yaml

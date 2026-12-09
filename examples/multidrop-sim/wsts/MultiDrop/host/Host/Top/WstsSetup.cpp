@@ -38,6 +38,11 @@ void setup() {
 
     // The simulation's own telemetry: bus traffic, timing, links
     Wsts::Control::get().addTelemetrySource([] { ::Host::wstsTlm.wstsPublish(); });
+
+    // The simulation of the elements the GDS does not reach, as telemetry (real time only)
+    Wsts::Control::get().addTelemetrySource([] { ::Host::wstsNodeA.wstsPublish(); });
+    Wsts::Control::get().addTelemetrySource([] { ::Host::wstsNodeB.wstsPublish(); });
+    Wsts::Control::get().addTelemetrySource([] { ::Host::wstsNodeC.wstsPublish(); });
     Wsts::RuntimeConfig config;
     config.bridge = "tcp:50300";
     config.internalTickHz = 10;

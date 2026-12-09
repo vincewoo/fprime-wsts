@@ -12,6 +12,8 @@ module Payload {
     instance wstsControl
     instance wstsTlm
     instance wstsModelTlm
+    instance wstsModels
+    instance wstsEndpoints
 
 
     # ----------------------------------------------------------------------

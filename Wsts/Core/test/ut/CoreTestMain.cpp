@@ -29,6 +29,7 @@
 #include <Wsts/Core/Activity.hpp>
 #include <Wsts/Core/Control.hpp>
 #include <Wsts/Core/Dma.hpp>
+#include <Wsts/Core/ElementClient.hpp>
 #include <Wsts/Core/GroundRelay.hpp>
 #include <Wsts/Core/Link.hpp>
 #include <Wsts/Core/LinkBus.hpp>
@@ -4255,6 +4256,61 @@ TEST_F(CoreTest, TheBridgeCarriesAPlantsExchangeInAGrant) {
 
     control.setLockstep(false);
     ::close(fd);
+    bridge.stop();
+}
+
+// The ground element of a system forwards actions for another element to that element's bridge
+TEST_F(CoreTest, AnElementClientAppliesActionsThroughAnotherElementsBridge) {
+    EXPECT_EQ(Wsts::ElementClient::addressIn("cdh=tcp:50100,sensor=unix:/tmp/s", "sensor"), "unix:/tmp/s");
+    EXPECT_EQ(Wsts::ElementClient::addressIn("cdh=tcp:50100,sensor=unix:/tmp/s", "cdh"), "tcp:50100");
+    EXPECT_EQ(Wsts::ElementClient::addressIn("cdh=tcp:50100", "sensor"), "");
+    EXPECT_EQ(Wsts::ElementClient::addressIn("", "sensor"), "");
+
+    Wsts::ScriptedByteStream sensor;
+    Control::get().addModel("sensor", &sensor);
+    JsonObj action;
+    action.set("op", "model_set").set("model", "sensor").set("key", "period").set("value", "7");
+    JsonObj answer;
+    std::string error;
+    {
+        Wsts::ElementClient nowhere("other", "none");
+        EXPECT_FALSE(nowhere.request(action, answer, error));
+        EXPECT_NE(error.find("has no bridge"), std::string::npos) << error;
+    }
+
+    Wsts::Bridge& bridge = Wsts::Bridge::get();
+    ASSERT_TRUE(bridge.start("tcp:0"));
+    // After the bridge, which taps the records for its subscribers
+    std::vector<JsonObj> recorded;
+    Control::get().setRecordTap([&recorded](const JsonObj& line) {
+        if (line.has("op")) {
+            recorded.push_back(line);
+        }
+    });
+    Wsts::ElementClient client("sensor", "tcp:127.0.0.1:" + std::to_string(bridge.port()));
+    ASSERT_TRUE(client.request(action, answer, error)) << error;
+    std::string value;
+    ASSERT_TRUE(Control::get().modelGet("sensor", "period", value, error));
+    EXPECT_EQ(value, "7");
+    ASSERT_EQ(recorded.size(), 1u) << "recorded where it is applied, as any client's action";
+    EXPECT_EQ(recorded[0].str("op"), "model_set");
+
+    // The element's own refusal comes back as the error
+    action.set("model", "ghost");
+    EXPECT_FALSE(client.request(action, answer, error));
+    EXPECT_NE(error.find("unknown model 'ghost'"), std::string::npos) << error;
+    // Queries too, on the same connection
+    JsonObj query;
+    query.set("op", "model_get").set("model", "sensor").set("key", "period");
+    ASSERT_TRUE(client.request(query, answer, error)) << error;
+    EXPECT_EQ(answer.str("value"), "7");
+
+    // A bridge that goes away is an error, and the next request connects again
+    bridge.stop();
+    EXPECT_FALSE(client.request(query, answer, error));
+    ASSERT_TRUE(bridge.start("tcp:0"));
+    Wsts::ElementClient again("sensor", "tcp:" + std::to_string(bridge.port()));
+    ASSERT_TRUE(again.request(query, answer, error)) << error;
     bridge.stop();
 }
 

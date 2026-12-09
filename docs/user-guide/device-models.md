@@ -46,7 +46,8 @@ models:
 Several I2C devices can share one endpoint at different addresses, as the example's IMU
 (0x68) and power monitor (0x40) do. `address: any` puts a device at every address no other
 device on the endpoint has: a model can answer before you know the device's address. Change a parameter while running with
-`model_set power 0x02 "0x5D 0xC0"` (from Python, a scenario or the `MODEL_SET` command).
+`model_set power 0x02 "0x5D 0xC0"` (from Python, a scenario or the `MODEL_SET` command; in the GDS,
+`wstsModels.MODEL_SET` offers the deployment's models as a list).
 
 ### Values that change over time
 
