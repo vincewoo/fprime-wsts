@@ -1039,6 +1039,11 @@ class SystemSimulation:
                     dictionary=self.dictionary if is_ground else None,
                     env={**self._restored_env(name), **self.env.get(None, {}), **self.env.get(name, {}),
                          "WSTS_LINK_DIR": self._link_dir,
+                         # Where each element's bridge is: the ground element forwards commands for the
+                         # elements the GDS does not reach to theirs (forward.py, Wsts::ElementClient)
+                         "WSTS_ELEMENT_BRIDGES": ",".join(f"{e['name']}={e['bridge']}"
+                                                          for e in self.description["elements"]
+                                                          if e["bridge"] != "none"),
                          **({"WSTS_LOCKSTEP": "1"} if self.stepped else {})},
                     auto_ports=self.auto_ports,  # the GDS's ports; the bridge is chosen already
                     zmq_transport=self.zmq_transport if is_ground else None,

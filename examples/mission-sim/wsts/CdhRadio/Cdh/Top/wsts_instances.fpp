@@ -24,4 +24,7 @@ module Cdh {
   @ The simulation's own telemetry: bus traffic, timing, links
   instance wstsTlm: WstsAdapted.SimTelemetry base id 0x18008800
 
+  @ Commands of the device models, which name them by an enumeration
+  instance wstsModels: WstsAdapted.ModelControl base id 0x18007400
+
 }

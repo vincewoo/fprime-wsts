@@ -53,8 +53,8 @@ F´ components that the simulation adds to the topology. They are not in the fli
 
 **Capacity used by the simulated topology:**
 
-- Command registration ports: 10 of 30 (`CmdDispatcherComponentCommandPorts`)
-- Opcodes: 34 of 80 (`CMD_DISPATCHER_DISPATCH_TABLE_SIZE` in `../../../config/CommandDispatcherImplCfg.hpp`)
+- Command registration ports: 11 of 30 (`CmdDispatcherComponentCommandPorts`)
+- Opcodes: 35 of 80 (`CMD_DISPATCHER_DISPATCH_TABLE_SIZE` in `../../../config/CommandDispatcherImplCfg.hpp`)
 - Parameters: 0 of 25 (`PRMDB_NUM_DB_ENTRIES` in `../../../../../lib/fprime/default/config/PrmDbImplCfg.hpp`)
 
 ## Register blocks
@@ -80,6 +80,8 @@ Register interface components replaced at their ports: the flight drivers above 
 - `sunSensor`: `Wsts::RmapTarget` on `spw` (packet)
 - `tempSensor`: `Wsts::ScriptedByteStream` on `sensorUart` (bytestream)
 
+`wstsModels.MODEL_SET` names the model by `WstsAdapted.PayloadModels`: `imu`, `adc`, `fpga`, `sunSensor`, `tempSensor`.
+
 ## Dictionary changes
 
 **Removed (flight items of replaced drivers):** 20
@@ -104,7 +106,7 @@ Register interface components replaced at their ports: the flight drivers above 
 - `Payload.sensorUart.BytesSent`
 - `Payload.spiBus.SPI_Bytes`
 
-**Added (WSTS):** 127
+**Added (WSTS):** 128
 - `Payload.wstsControl.FAULT_CLEAR`
 - `Payload.wstsControl.FAULT_SET`
 - `Payload.wstsControl.GPIO_FORCE`
@@ -125,6 +127,7 @@ Register interface components replaced at their ports: the flight drivers above 
 - `Payload.wstsControl.SIM_SET_RATE`
 - `Payload.wstsControl.SIM_SET_STEPPED`
 - `Payload.wstsControl.SIM_STEP`
+- `Payload.wstsModels.MODEL_SET`
 - `Payload.wstsControl.ActionFailed`
 - `Payload.wstsControl.FaultArmed`
 - `Payload.wstsControl.FaultExpired`

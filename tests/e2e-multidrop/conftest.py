@@ -11,6 +11,8 @@ The boards are nodeA, nodeB and nodeC, at addresses 1, 2 and 3. The GDS is on th
 boards have no ground link and their dictionaries are left out of the GDS's (gds: false).
 """
 
+import json
+
 import pytest
 
 T = 10  # seconds allowed for an event or channel to arrive
@@ -21,6 +23,13 @@ BOARDS = {"nodeA": 1, "nodeB": 2, "nodeC": 3}
 def gds(wsts_system_simulation, fprime_test_api):
     fprime_test_api.clear_histories()
     return fprime_test_api
+
+
+@pytest.fixture(scope="session")
+def dictionary(request, wsts_system_simulation):
+    """The dictionary the GDS uses, as JSON. Starting the system writes it."""
+    with open(request.config.getoption("--dictionary")) as file:
+        return json.load(file)
 
 
 def frame(address: int, sequence: int, reply: bool) -> bytes:

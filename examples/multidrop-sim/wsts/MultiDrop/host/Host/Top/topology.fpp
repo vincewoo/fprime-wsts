@@ -10,6 +10,9 @@ module Host {
     instance wstsSetup
     instance wstsControl
     instance wstsTlm
+    instance wstsNodeA
+    instance wstsNodeB
+    instance wstsNodeC
 
 
     instance CdhCore.Subtopology

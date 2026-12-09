@@ -431,7 +431,34 @@
   "control": {
     "enabled": true,
     "setup_base_id": 788537344,
-    "control_base_id": 788541440
+    "control_base_id": 788541440,
+    "model_commands": {
+      "instance": "wstsModels",
+      "base_id": 788538368,
+      "enum": "WstsAdapted.PayloadModels",
+      "models": [
+        {
+          "constant": "imu",
+          "model": "imu"
+        },
+        {
+          "constant": "adc",
+          "model": "adc"
+        },
+        {
+          "constant": "fpga",
+          "model": "fpga"
+        },
+        {
+          "constant": "sunSensor",
+          "model": "sunSensor"
+        },
+        {
+          "constant": "tempSensor",
+          "model": "tempSensor"
+        }
+      ]
+    }
   },
   "sim_telemetry": {
     "instance": "wstsTlm",
@@ -506,7 +533,8 @@
         "Payload.wstsControl.SIM_RESUME",
         "Payload.wstsControl.SIM_SET_RATE",
         "Payload.wstsControl.SIM_SET_STEPPED",
-        "Payload.wstsControl.SIM_STEP"
+        "Payload.wstsControl.SIM_STEP",
+        "Payload.wstsModels.MODEL_SET"
       ],
       "events": [
         "Payload.wstsControl.ActionFailed",
@@ -988,12 +1016,12 @@
   "simulation_project": "../../..",
   "capacity": {
     "command_ports": {
-      "used": 10,
+      "used": 11,
       "size": 30,
       "constant": "CmdDispatcherComponentCommandPorts"
     },
     "command_table": {
-      "used": 34,
+      "used": 35,
       "size": 80,
       "source": "../../../config/CommandDispatcherImplCfg.hpp"
     },

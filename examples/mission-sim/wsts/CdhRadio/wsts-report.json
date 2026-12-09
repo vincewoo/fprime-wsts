@@ -399,7 +399,22 @@
   "control": {
     "enabled": true,
     "setup_base_id": 402681856,
-    "control_base_id": 402685952
+    "control_base_id": 402685952,
+    "model_commands": {
+      "instance": "wstsModels",
+      "base_id": 402682880,
+      "enum": "WstsAdapted.CdhModels",
+      "models": [
+        {
+          "constant": "radio",
+          "model": "radio"
+        },
+        {
+          "constant": "ground_relay",
+          "model": "ground_relay"
+        }
+      ]
+    }
   },
   "sim_telemetry": {
     "instance": "wstsTlm",
@@ -454,7 +469,8 @@
         "Cdh.wstsControl.SIM_RESUME",
         "Cdh.wstsControl.SIM_SET_RATE",
         "Cdh.wstsControl.SIM_SET_STEPPED",
-        "Cdh.wstsControl.SIM_STEP"
+        "Cdh.wstsControl.SIM_STEP",
+        "Cdh.wstsModels.MODEL_SET"
       ],
       "events": [
         "Cdh.wstsControl.ActionFailed",
@@ -839,12 +855,12 @@
   ],
   "capacity": {
     "command_ports": {
-      "used": 11,
+      "used": 12,
       "size": 30,
       "constant": "CmdDispatcherComponentCommandPorts"
     },
     "command_table": {
-      "used": 46,
+      "used": 47,
       "size": 80,
       "source": "../../config/CommandDispatcherImplCfg.hpp"
     },

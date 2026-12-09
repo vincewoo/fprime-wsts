@@ -21,4 +21,13 @@ module Host {
   @ The simulation's own telemetry: bus traffic, timing, links
   instance wstsTlm: WstsAdapted.SimTelemetry base id 0x1000a800
 
+  @ Commands for the simulation of element nodeA, through its bridge
+  instance wstsNodeA: WstsAdapted.NodeAElement base id 0x1000a100
+
+  @ Commands for the simulation of element nodeB, through its bridge
+  instance wstsNodeB: WstsAdapted.NodeBElement base id 0x1000a200
+
+  @ Commands for the simulation of element nodeC, through its bridge
+  instance wstsNodeC: WstsAdapted.NodeCElement base id 0x1000a300
+
 }

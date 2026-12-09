@@ -1146,6 +1146,42 @@ through `Wsts::Control::addTelemetrySource`; with `control: false` there is none
 `generate` warns. The report lists each model's channels; telemetry packets omit them, as they
 omit `wstsControl`'s.
 
+### Model commands
+
+`wstsModels` (a passive `WstsAdapted.ModelControl` written for the deployment, at the set-up
+anchor's base ID + 0x400) has `MODEL_SET(model, key, value)` with the model as an enumeration,
+`WstsAdapted.<Deployment>Models`: a GDS offers the deployment's models as a list
+(`Payload.wstsModels.MODEL_SET  model=[tempSensor ▾]`). Its constants are the models of the
+manifest, in order, and `ground_relay` when the deployment has a ground relay; a model name that
+is not a C++ identifier is written with `_` (`temp-sensor` → `temp_sensor`; a C++ keyword gets a
+trailing `_`; two models that come out the same are an error). The command is the `model_set`
+action, recorded and replayed as `wstsControl.MODEL_SET` is; a failure answers
+`EXECUTION_ERROR` and `wstsControl` posts `ActionFailed`. Keys and values stay text.
+`wstsControl.MODEL_SET`, which takes the model's name as text, stays as it was.
+
+The enumeration is named after the deployment because each element of a system has its own, and
+the GDS's merged dictionary takes one definition per type name. There is none with
+`control: false`, nor without models; where the command dispatcher has no room for another
+instance with commands, `generate` leaves it out with a warning. The report has it under
+`control.model_commands` (instance, base ID, enumeration, constant and model of each).
+
+### Commands for other elements
+
+In a system, the ground element has a component for each element with `gds: false`:
+`WstsAdapted.<Element>Element`, instance `wsts<Element>` (the element's name with its first letter
+capital; other characters than letters, digits and `_` as `_`), at `wstsControl`'s base ID +
+0x100 × (1 + its place among them), seven at most. Its commands are that element's actions,
+sent to the element's bridge (`Wsts::ElementClient`, addresses from `WSTS_ELEMENT_BRIDGES`):
+`MODEL_SET` (opcode 0x00, the model an enumeration of the element's models, only where it has
+some), `FAULT_SET`, `FAULT_CLEAR`, `INJECT_BYTES`, `INJECT_TEXT`, `GPIO_FORCE`, `I2C_REG_SET`,
+`REG_SET`, `IRQ_RAISE`, `SIM_PAUSE`, `SIM_RESUME` (0x01 to 0x0A), with `wstsControl`'s
+arguments. Events: `Applied(commandName)` and `Failed(commandName, reason)`; a failure answers
+`EXECUTION_ERROR`. Channels, published with `wstsControl`'s in real time only: `Reachable`,
+`Tick`, `SimSeconds`, `Paused`, `ActiveFaults`, `LinksUp`, and per bus endpoint of the element
+`<endpoint>_BytesOut`, `_BytesIn`, `_Errors`, `_Unanswered`. The report lists them under
+`control.forwards`. Where the command dispatcher
+has no room, they are left out with a warning. See [Systems](systems.md#commanding-an-element-the-gds-does-not-reach).
+
 ### Simulation telemetry
 
 `wstsTlm` (a passive `WstsAdapted.SimTelemetry` written for the deployment, at

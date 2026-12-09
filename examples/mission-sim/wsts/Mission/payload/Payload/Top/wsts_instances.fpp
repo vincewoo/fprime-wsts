@@ -21,6 +21,9 @@ module Payload {
   @ The simulation's own telemetry: bus traffic, timing, links
   instance wstsTlm: WstsAdapted.SimTelemetry base id 0x2f003800
 
+  @ Commands of the device models, which name them by an enumeration
+  instance wstsModels: WstsAdapted.ModelControl base id 0x2f002400
+
   @ The registers of the device models, as telemetry
   instance wstsModelTlm: WstsAdapted.ModelTelemetry base id 0x2f002800
 

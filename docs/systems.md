@@ -343,12 +343,62 @@ elements:
 Such an element is still built, run, linked, recorded and driven through its bridge
 (`fprime-wsts status`, `ctl --element sensor`, `wsts_system["sensor"]` in pytest); only the
 GDS does not know its items, and its `wstsControl` commands are therefore not in the GDS's
-dictionary either. Its dictionary is not compared with the others, so it may be built on
+dictionary either; the ground element is given commands for it instead ([below](#commanding-an-element-the-gds-does-not-reach)). Its dictionary is not compared with the others, so it may be built on
 another F´ framework version than the rest of the system. The other tools are still those
 of one environment: `generate` warns when the FPP tools on PATH differ from what an
 element's framework pins, and `build` uses the `fprime-util` on PATH for every element (with
 `--element`, each can be built from its own virtual environment). The ground element cannot
 have `gds: false`.
+
+### Commanding an element the GDS does not reach
+
+The ground element gets a component for each element with `gds: false`,
+`WstsAdapted.<Element>Element` (instance `wsts<Element>`: `wstsNodeA` for `nodeA`). Its commands
+are that element's actions, sent to its bridge, not over any flight link:
+
+| Command | Action on the element |
+|---|---|
+| `MODEL_SET(model, key, value)` | `model_set`. `model` is an enumeration of the element's models (`WstsAdapted.<Deployment>Models`), so the GDS offers them as a list. Only where the element has models |
+| `FAULT_SET`, `FAULT_CLEAR` | `fault_set`, `fault_clear` on one of its endpoints or links (`*` clears every one) |
+| `INJECT_BYTES`, `INJECT_TEXT` | `inject_bytes`: bytes to its flight software as if from the device |
+| `GPIO_FORCE`, `I2C_REG_SET`, `REG_SET`, `IRQ_RAISE` | The same actions on its endpoints |
+| `SIM_PAUSE`, `SIM_RESUME` | `pause`, `resume` of that element |
+
+```text
+Host.wstsNodeB.FAULT_SET  busUart DROP BOTH 0 0 0
+Cdh.wstsSensor.MODEL_SET  imu bias 0.2
+```
+
+A command completes when the other element has answered. The ground element posts `Applied`,
+or `Failed` with the element's own reason (`nodeA: INJECT_TEXT failed: unknown endpoint
+'noSuchEndpoint'`), and the command answers `EXECUTION_ERROR`. On the other element the
+action is like one from any client of its bridge: applied between two ticks, recorded and
+journaled there, so replays and snapshots stay exact. Nothing is added to what flight software
+sends or receives. The ground element finds the bridges in `WSTS_ELEMENT_BRIDGES`, which
+`fprime-wsts run` sets (`--auto-ports` included); an element run without a bridge has none, and
+its commands fail with that reason.
+
+Each component also has the element's simulation as telemetry, read from its bridge and published
+with the ground element's `wstsControl` telemetry once a second:
+
+| Channel | Value |
+|---|---|
+| `Reachable` | The element's bridge answered |
+| `Tick`, `SimSeconds`, `Paused` | Where the element's simulation is |
+| `ActiveFaults`, `LinksUp` | Faults armed on it; its links that are connected |
+| `<endpoint>_BytesOut`, `_BytesIn`, `_Errors`, `_Unanswered` | Each of its bus endpoints' traffic, as its `bus_stats` counts it |
+
+These are the simulation's view, not something the element's flight software sent: what it sends
+over its links is flight data, unchanged. They are written in real time only. In stepped time
+what another process has done by the time it is asked depends on the host, and the ground
+element's telemetry must be the same in two runs.
+
+The components are in `wstsControl`'s ID block (base ID + 0x100, + 0x200, …), which has room for
+seven. Where the ground element's command dispatcher has no room for them, `generate` leaves them
+out with a warning saying which constant to raise; the elements' bridges still take every action
+(`fprime-wsts ctl --element`, `wsts_system["nodeA"]` in pytest, the MCP tools' `element`).
+`examples/multidrop-sim` is the example: its boards have no ground link, and
+`tests/e2e-multidrop/test_board_commands.py` commands them from the GDS.
 
 Add `--gds-gui` to serve that GDS's browser GUI on the ground element and print its URL
 (`--gds-gui-port`, default 5000; `--gds-gui-addr`, default `127.0.0.1`).

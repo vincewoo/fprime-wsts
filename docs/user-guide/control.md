@@ -35,10 +35,15 @@ flowchart LR
 | `i2c_reg_set` | `I2C_REG_SET` | `i2c_reg_set(endpoint, addr, reg, value)` | Set a register of a register-addressed I2C model |
 | `reg_set` | `REG_SET` | `reg_set(endpoint, offset, value)` | Set a register of a register block |
 | `irq_raise` | `IRQ_RAISE` | `raise_irq(endpoint, number)` | Raise an interrupt of a register block |
-| `model_set` | `MODEL_SET` | `model_set(model, key, value)` | Set a model parameter |
+| `model_set` | `MODEL_SET`, and `wstsModels.MODEL_SET` with the model from a list | `model_set(model, key, value)` | Set a model parameter |
 | `record_start`, `record_stop` | `RECORD_START`, `RECORD_STOP` | `record_start(path)`, `record_stop()` | Record bus traffic and actions |
 | `scenario_load`, `_start`, `_stop` | `SCENARIO_LOAD`, … | `scenario_load()`, `run_scenario()` | Play a scenario or recording |
 | `log` | | | A marker event (`SimLog`) |
+
+`wstsControl` is the same component in every deployment, so its `MODEL_SET` takes the model's
+name as text. Each deployment with models also has `wstsModels.MODEL_SET`, written for it, whose
+`model` argument is an enumeration of its models: the GDS offers them as a list
+([Model commands](../reference.md#model-commands)). Keys and values are text in both.
 
 The bridge also answers queries: `status()` (tick, run state, faults, bus counters,
 endpoints), `bus_stats()` (the traffic of each endpoint and each I2C address or register

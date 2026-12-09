@@ -99,6 +99,24 @@ def test_project_model_takes_engineering_units(gds, payload):
     gds.assert_telemetry("Payload.imu.AccelX", value=0, timeout=T)
 
 
+def test_model_set_names_the_model_from_a_list(gds, payload, dictionary):
+    # wstsModels.MODEL_SET, written for Payload: its model is an enumeration of Payload's models
+    command = next(c for c in dictionary["commands"] if c["name"] == "Payload.wstsModels.MODEL_SET")
+    model_type = command["formalParams"][0]["type"]["name"]
+    enum = next(t for t in dictionary["typeDefinitions"] if t["qualifiedName"] == model_type)
+    assert model_type == "WstsAdapted.PayloadModels"
+    assert {"imu", "tempSensor", "fpga"} <= {c["name"] for c in enum["enumeratedConstants"]}
+    try:
+        gds.send_and_assert_command("Payload.wstsModels.MODEL_SET", ["imu", "accel_x", "-0.5"], timeout=T)
+        gds.assert_telemetry("Payload.imu.AccelX", value=-0x2000, timeout=T)
+    finally:
+        payload.model_set("imu", "accel_x", 0)
+    gds.assert_telemetry("Payload.imu.AccelX", value=0, timeout=T)
+    # A key the model does not take fails, as wstsControl.MODEL_SET does
+    gds.send_command("Payload.wstsModels.MODEL_SET", ["imu", "no_such_key", "1"])
+    gds.assert_event("Payload.wstsControl.ActionFailed", timeout=T)
+
+
 def test_mirror_surrogate_keeps_the_flight_dictionary(dictionary):
     events = {e["name"] for e in dictionary["events"]}
     # Drv.LinuxGpioDriver's events, present because Sim.SimLinuxGpio mirrors it

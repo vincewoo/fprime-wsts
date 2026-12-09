@@ -142,6 +142,9 @@ add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/WstsAdapted/SimTelemetry")
 
 # The registers of the device models, as telemetry
 add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/WstsAdapted/ModelTelemetry")
+
+# Commands of the device models, which name them by an enumeration
+add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/WstsAdapted/ModelControl")
 set(WSTS_FLIGHT_PROJECT "${CMAKE_CURRENT_LIST_DIR}/../../../../mission")
 add_fprime_subdirectory("${WSTS_FLIGHT_PROJECT}/Components/Adc")
 add_fprime_subdirectory("${WSTS_FLIGHT_PROJECT}/Components/FpgaMonitor")

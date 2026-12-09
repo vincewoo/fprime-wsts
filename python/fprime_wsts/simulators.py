@@ -15,7 +15,7 @@ connections: every port number the flight model resolved stays as it is, and
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from . import fpp
 from .fpp import MissingFlightName, WstsError
@@ -632,11 +632,12 @@ def command_count(component: fpp.Component) -> int:
 
 
 def check_capacity(sim: SimulatorPlan, model: fpp.Model, topology: fpp.Topology, components: List[str],
-                   tables: Dict[str, Optional[Tuple[int, str]]]) -> Dict[str, dict]:
+                   tables: Dict[str, Optional[Tuple[int, str]]], extra_opcodes: Sequence[int] = ()) -> Dict[str, dict]:
     """Whether the flight command dispatcher and parameter database have room for what the
     simulation adds. `components` are the components of every instance of the simulated
-    topology; `tables` gives the size of each table and where it was read, when known.
-    Returns the figures for the report."""
+    topology; `tables` gives the size of each table and where it was read, when known;
+    `extra_opcodes` the opcodes of each instance with commands whose component is written with
+    the overlay (not in the model). Returns the figures for the report."""
     found = [model.components[name] for name in components if name in model.components]
     figures: Dict[str, dict] = {}
 
@@ -644,7 +645,7 @@ def check_capacity(sim: SimulatorPlan, model: fpp.Model, topology: fpp.Topology,
     pattern = next((p for p in topology.patterns if p.kind == "Command"), None)
     if pattern is not None and pattern.source in model.instances:
         dispatcher = model.components.get(model.instances[pattern.source].component)
-        commanded = sum(1 for component in found if command_count(component))
+        commanded = sum(1 for component in found if command_count(component)) + sum(1 for n in extra_opcodes if n)
         ports = [p for p in (dispatcher.ports.values() if dispatcher else []) if p.type == "Fw.Cmd" and not p.is_input]
         if ports and commanded > ports[0].size:
             raise WstsError(
@@ -657,7 +658,7 @@ def check_capacity(sim: SimulatorPlan, model: fpp.Model, topology: fpp.Topology,
         if ports:
             figures["command_ports"] = {"used": commanded, "size": ports[0].size, "constant": ports[0].size_constant}
 
-    opcodes = sum(command_count(component) for component in found)
+    opcodes = sum(command_count(component) for component in found) + sum(extra_opcodes)
     parameters = sum(len(component.params) for component in found)
     for key, used, what in (("command_table", opcodes, "opcodes"), ("parameter_table", parameters, "parameters")):
         size = tables.get(key)
