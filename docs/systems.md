@@ -86,7 +86,7 @@ elements:
 
 links:
   - name: hub
-    kind: bytestream                     # the default; datagram is the connectionless kind
+    kind: bytestream                     # the default; or datagram, gpio, bus
     a: cdh.hubDriver                     # <element>.<instance>
     b: payload.hubDriver
 ```
@@ -135,7 +135,8 @@ flowchart LR
 
 A link joins a driver instance of one element to one of another. `kind` says what it
 carries: `bytestream` (the default), a UART or socket connection, `gpio`, a discrete wire
-between two pins, or `datagram`, connectionless messages ([below](#datagram-links)).
+between two pins, `datagram`, connectionless messages ([below](#datagram-links)), or `bus`,
+one master and several boards on a shared line ([below](#bus-links-multi-drop)).
 Naming an instance in a link is enough to have it simulated:
 
 - if the catalog or the element's manifest already replaces it (a UART or GPIO driver, say),

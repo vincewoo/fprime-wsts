@@ -1,12 +1,12 @@
 # DARTS Coupling (design draft)
 
-**Status: draft, nothing built.** This draft couples a DARTS/Dshell dynamics simulation to an
+**Status: draft. Of it, only R1 (the exchange carried in the grant) is built.** This draft couples a DARTS/Dshell dynamics simulation to an
 F´ deployment that runs under fprime-wsts. The target is a rotorcraft project modelled on
 JPL's HeliCAT-DARTS and Ingenuity. It builds on the plants of
 [Dynamics Simulators](dynamics.md) (phases 0 to 4, built). The choices under
 [What to decide](#what-to-decide) are open, and the answers decide the build order. The
-spike of R1 is done: [Phase 0: what the R1 spike showed](#phase-0-what-the-r1-spike-showed). R1 is
-built, with the stamp it showed was needed ([Dynamics: the exchange in the grant](dynamics.md#the-exchange-in-the-grant)).
+spike of R1 showed that it needed a stamp ([Phase 0](#phase-0-what-the-r1-spike-showed)), which it
+is built with ([Dynamics: the exchange in the grant](dynamics.md#the-exchange-in-the-grant)).
 
 ## The problem
 

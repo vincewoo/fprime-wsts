@@ -1,5 +1,6 @@
 site_name: F´ WSTS
 site_description: Run F´ flight software on a workstation against simulated hardware
+copyright: Licensed under the <a href="https://github.com/vincewoo/fprime-wsts/blob/main/LICENSE">Apache License 2.0</a>
 site_url: https://vincewoo.github.io/fprime-wsts/
 repo_url: https://github.com/vincewoo/fprime-wsts
 repo_name: vincewoo/fprime-wsts
@@ -138,7 +139,7 @@ nav:
       - Manifest, CLI and Formats: reference.md
       - Design: design.md
       - Fidelity: fidelity.md
-      - Stepped Time (draft): stepped-time.md
+      - Stepped Time (design): stepped-time.md
       - Snapshots (design): snapshots.md
       - Dynamics Simulators (design): dynamics.md
       - DARTS Coupling (draft): darts.md

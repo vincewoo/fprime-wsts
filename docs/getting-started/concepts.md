@@ -60,6 +60,8 @@ interfaces:
 | `Wsts.SimSpi` | `Drv.LinuxSpiDriver` |
 | `Wsts.SimGpio` | `Drv.LinuxGpioDriver` (one pin per instance) |
 | `Wsts.SimTick` | `Svc.LinuxTimer`, `VxWorksSvc.VxWatchDogTimer` |
+| `Wsts.SimTime` | `Svc.PosixTime`, `Svc.ChronoTime`, `Svc.OsTime` |
+| `Wsts.SimSpaceWire` | A project's SpaceWire driver, named in the manifest |
 | `Wsts.SimRegister` | A project's *register interface component*, named in the manifest |
 
 A **catalog** (`wsts-catalog.yaml`) lists which flight components each surrogate replaces,

@@ -127,8 +127,9 @@ device models. [docs/design.md](docs/design.md) has more detailed diagrams of ea
   the adapter for its kind (`Wsts.BusByteStreamDevice`, `BusI2cDevice`, `BusSpiDevice`,
   `BusGpioDevice`), with their own commands, telemetry and scheduling.
 - **Surrogate components** for the standard driver interfaces: `Wsts.SimByteStream` (UART),
-  `Wsts.SimI2c`, `Wsts.SimSpi`, `Wsts.SimGpio`, `Wsts.SimTick`. They are ordinary F´ components,
-  and projects write their own the same way.
+  `Wsts.SimI2c`, `Wsts.SimSpi`, `Wsts.SimGpio`, `Wsts.SimTick`, and `Wsts.SimSpaceWire` for
+  SpaceWire drivers. They are ordinary F´ components, and projects write their own the same
+  way.
 - **Memory-mapped registers**: `Wsts.SimRegister` takes the place of a project's register
   interface component, so drivers of FPGA blocks and SoC peripherals run as in flight
   against a model of the registers and their interrupts.
@@ -147,8 +148,12 @@ device models. [docs/design.md](docs/design.md) has more detailed diagrams of ea
 - **A builder, a launcher and a Python client** for tests and agents: `fprime-wsts build`, `fprime-wsts run`, the `WstsBridge`
   class, and pytest fixtures.
 - **Multi-computer systems**: several deployments run as one simulated system, with the
-  UART or Ethernet links between them carried by WSTS, one GDS on a merged dictionary, and
-  faults on the links. See [docs/systems.md](docs/systems.md).
+  UART, Ethernet, GPIO or multi-drop links between them carried by WSTS, one GDS on a merged
+  dictionary, and faults on the links. See [docs/systems.md](docs/systems.md).
+- **Repeatable runs** (experimental): in stepped time two runs record the same bytes, a run
+  can be [snapshotted](docs/user-guide/snapshots.md) and restored, and a
+  [dynamics simulator](docs/user-guide/dynamics.md) can close the loop between actuators and
+  sensors.
 - **A fidelity report** for every generated deployment, stating what was replaced and what
   the simulation does not reproduce.
 
@@ -157,7 +162,7 @@ device models. [docs/design.md](docs/design.md) has more detailed diagrams of ea
 Requirements: Linux, CMake, a C++ compiler, Python 3.9 or later.
 
 ```bash
-git clone --recurse-submodules <this repository>
+git clone --recurse-submodules https://github.com/vincewoo/fprime-wsts.git && cd fprime-wsts
 ```
 
 ```bash
@@ -172,9 +177,10 @@ Or open the repository in its dev container (`.devcontainer/`, for VS Code or Co
 which does all of this when it is created
 ([Installation](docs/getting-started/installation.md#or-open-it-in-a-dev-container)).
 
-The repository has one example, which uses every part of the toolkit
-([examples/README.md](examples/README.md) maps each feature to where it is). It is the
-flight software of a spacecraft with two computers joined by an F´ `GenericHub`:
+The main example, *Mission*, uses nearly every part of the toolkit
+([examples/README.md](examples/README.md) maps each feature to where it is, and describes a
+second, smaller example of boards on a shared serial line). It is the flight software of a
+spacecraft with two computers joined by an F´ `GenericHub`:
 
 ```
 ground  <--TCP-->  Cdh (VxWorks)  <==hub over Ethernet==>  Payload (Linux)
@@ -184,8 +190,9 @@ ground  <--TCP-->  Cdh (VxWorks)  <==hub over Ethernet==>  Payload (Linux)
   with no `main()`, driven by a watchdog timer; its serial sensor and UART driver are
   inside a subtopology of a project library, and the project overrides configuration of
   that library and of the framework. `Payload` is a Linux single-board computer with an
-  IMU and a power monitor on I2C, a converter on SPI, a serial sensor, a heater pin and an
-  over-temperature switch, and no ground link of its own.
+  IMU and a power monitor on I2C, a converter on SPI, a serial sensor, a heater pin, an
+  over-temperature switch, an FPGA block behind registers and a sun sensor on SpaceWire. It
+  has no ground link of its own.
 - `examples/mission-sim` is its simulation project, which only reads the flight project.
   It holds the system manifest, a manifest per computer, and all simulation code: device
   simulators written as F´ components, a model on a 125 Hz clock of its own, a mirror
@@ -247,7 +254,7 @@ fprime-wsts ctl examples/mission-sim/wsts/Mission --element payload fault_set en
 ```
 
 From the ground system, with the commands on the `wstsControl` instance: `SIM_PAUSE`,
-`SIM_RESUME`, `SIM_STEP`, `SIM_SET_STEPPED`, `SIM_SET_RATE`, `FAULT_SET`, `FAULT_CLEAR`, `INJECT_BYTES`, `INJECT_TEXT`,
+`SIM_RESUME`, `SIM_STEP`, `SIM_SET_STEPPED`, `SIM_SET_RATE`, `FAULT_SET`, `FAULT_CLEAR`, `INJECT_BYTES`, `INJECT_TEXT`, `INJECT_PACKET`,
 `GPIO_FORCE`, `I2C_REG_SET`, `REG_SET`, `IRQ_RAISE`, `MODEL_SET`, `SCENARIO_LOAD`, `SCENARIO_START`,
 `SCENARIO_STOP`, `RECORD_START`, `RECORD_STOP`.
 
@@ -280,6 +287,7 @@ with `mkdocs.yml`); the reference documents below are published there too.
 | [docs/surrogate-guide.md](docs/surrogate-guide.md) | Writing surrogates and device models |
 | [docs/vxworks-conversion.md](docs/vxworks-conversion.md) | Converting a non-Linux deployment |
 | [docs/vxworks-shim.md](docs/vxworks-shim.md) | The VxWorks API shim: flight code that calls the VxWorks kernel, unchanged |
+| [docs/stepped-time.md](docs/stepped-time.md), [docs/snapshots.md](docs/snapshots.md), [docs/dynamics.md](docs/dynamics.md) | Designs of stepped time, snapshots and dynamics simulators, and what is built of each |
 | [AGENTS.md](AGENTS.md) | Working in this repository, and using the toolkit from an agent |
 
 ## Configuring your own project with an agent
@@ -314,8 +322,10 @@ the bridge, and send commands and read events and telemetry through its GDS, as 
 pytest python/tests
 ```
 
-That takes about half an hour, one test at a time. With `pip install pytest-xdist`, `-n auto --dist worksteal` runs
-them on every core.
+That takes about half an hour, one test at a time. With `pip install pytest-xdist`,
+`pytest python/tests -n auto --dist worksteal` runs them on every core (about ten minutes on
+four). The C++ unit tests need googletest
+(`git -C lib/fprime submodule update --init --depth 1 googletest`):
 
 ```bash
 fprime-util generate --ut && (cd Wsts/Core && fprime-util check) && (cd Wsts/Os && fprime-util check) && (cd Wsts/VxWorks && fprime-util check)
@@ -330,15 +340,23 @@ D=examples/mission-sim/wsts/Mission; pytest tests/e2e -p fprime_wsts.pytest_plug
 
 ## Status
 
-Built against F´ v4.4.2. Working today: the surrogates and transform above, real-time and
-scaled simulation time, faults, scenarios, record/replay, the bridge, multi-element systems
-with byte stream links, substituting instances defined inside subtopologies, the example.
-Experimental: stepped time (`run --stepped`: ticks are taken as fast as flight software
-finishes them, and two runs give the same recording byte for byte; the generated report
-lists the code that waits on the host and would get in the way), for a single deployment
-and for a system in lockstep, its elements stepped together on one time base.
-A POSIX-backed VxWorks API shim (`shims: [vxworks]`) compiles flight code that calls the
-VxWorks kernel unchanged and runs its tasks, semaphores, message queues and watchdogs in
-simulated time. Designed but not built yet: GPIO links between elements, file-system path
-remapping. See
-[docs/design.md](docs/design.md#roadmap).
+Built and tested against F´ v4.4.2, on Linux.
+
+- **Working:** everything under [What you get](#what-you-get) but the repeatable runs, with
+  multi-element systems with byte stream, datagram, GPIO and multi-drop bus links; 32-bit builds; a
+  [VxWorks API shim](docs/vxworks-shim.md) for flight code that calls the VxWorks kernel; and
+  a sandbox that flight software's file paths are mapped into.
+- **Experimental:** [stepped time](docs/user-guide/control.md#stepped-time-experimental)
+  (`run --stepped`). Ticks are taken as fast as flight software finishes them, and two runs
+  give the same recording byte for byte. A system runs in lockstep, its elements on one time
+  base. [Snapshots](docs/user-guide/snapshots.md) and
+  [dynamics simulators](docs/user-guide/dynamics.md) (Python, FMUs, NASA's 42) build on it.
+  Code that waits on the host gets in the way; the generated report lists it.
+- **Not built:** big-endian builds, and the [DARTS coupling](docs/darts.md), which is a draft.
+
+The [roadmap](docs/design.md#roadmap) has the details.
+
+## License
+
+Apache License 2.0, the license of F´ itself: see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+The submodules under `lib/` keep their own licenses.

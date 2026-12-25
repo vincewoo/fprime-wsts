@@ -841,7 +841,8 @@ elements:                        # required: element name -> deployment manifest
 links:
   - name: hub                    # also the name faults are addressed by
     kind: bytestream             # default; datagram: connectionless, one message per datagram;
-                                 # gpio: a level from the pin flight software at `a` writes to an input at `b`
+                                 # gpio: a level from the pin flight software at `a` writes to an input at `b`;
+                                 # bus: one master at `a`, a list of boards at `b` (see "Bus links" in systems.md)
     a: cdh.hubDriver             # <element>.<instance>: a byte stream driver instance;
                                  # qualified names work too (cdh.RadioLink.uart)
     b: payload.hubDriver

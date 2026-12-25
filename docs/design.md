@@ -35,8 +35,8 @@ There are three places a deployment can be cut, and they trade effort against fi
 | S1 topology | A driver instance, retyped to a surrogate with the same ports | Everything above the driver | Built |
 | S1b manager | A whole device-manager instance, replaced by a project surrogate | Everything above the manager | Built (same mechanism) |
 | S1r registers | A register interface component: what device drivers read and write memory-mapped registers through | Everything above it, the device drivers included | Built (same mechanism) |
-| S2 OSAL | An `Os_*` implementation (time, files, queues) | All F´ code, including drivers | Platform swap built; sim-specific implementations planned |
-| S3 OS API | The target OS's headers, implemented on POSIX | Project code that calls the OS directly | Planned |
+| S2 OSAL | An `Os_*` implementation (time, files, queues) | All F´ code, including drivers | Built: the host's OS layer, with the toolkit's own queue, task, raw time and files (`Wsts/Os`) |
+| S3 OS API | The target OS's headers, implemented on POSIX | Project code that calls the OS directly | Built for VxWorks ([shim](vxworks-shim.md)) |
 
 The seam is chosen per instance. The default is S1 from the surrogate catalog.
 
@@ -754,7 +754,7 @@ Two designs were possible.
   the time scale and gated by the pause flag. Simple, and independent of the tick source.
   But its time is the host's, not the simulation's: its count against the flight tick
   drifts with every scheduling delay, and it has nothing to follow once simulated time is
-  stepped (roadmap 1), when the wall clock stops meaning anything.
+  stepped ([stepped-time.md](stepped-time.md)), when the wall clock stops meaning anything.
 - **(b) Driven by the core**: the core keeps simulated time and each cycle source fires as
   that time crosses its period.
 
@@ -865,7 +865,8 @@ system layer sits on top of the single-deployment transform and adds three thing
 - **A system manifest** naming the elements (each an ordinary deployment manifest), the
   links between them, and the ID window routed to each. `generate` runs the transform
   once per element and writes `wsts-system.json`.
-- **Links.** A link ends at a byte stream driver instance in each of two elements. Being
+- **Links.** A byte stream link, the usual kind, ends at a driver instance in each of two
+  elements (datagram, GPIO and bus links are in [systems.md](systems.md#links)). Being
   the end of a link is a reason to substitute the instance, like a catalog entry. A
   `Wsts::LinkByteStream` model attached to each endpoint forwards what flight software
   sends over a Unix socket to its peer, which injects it on its own bus. Because the link
@@ -877,7 +878,8 @@ system layer sits on top of the single-deployment transform and adds three thing
 
 Each element's `wstsControl` is placed inside the element's ID window, so the flight
 routing (a command splitter and hub, say) delivers its commands and the merged dictionary
-keeps the instances apart. Time remains per element: see [systems.md](systems.md).
+keeps the instances apart. Time is per element, except in lockstep: see
+[systems.md](systems.md).
 
 ## Dictionary fidelity
 
@@ -898,32 +900,37 @@ format, a recording loads as a scenario:
   received, GPIO input changes, register values read and register interrupts) with the
   models bypassed, reproducing a run without them.
 
-Replay is repeatable to tick granularity. It is not cycle-exact: see
+In real time replay is repeatable to tick granularity; in stepped time a replay records the
+same bytes ([snapshots.md](snapshots.md)). It is not cycle-exact: see
 [fidelity.md](fidelity.md).
 
 ## Roadmap
 
-1. **Stepped time.** A simulated `Os_RawTime` plus instrumented `Os_Queue`/`Os_Task`
-   implementations that detect quiescence, selected per deployment with
-   `CHOOSES_IMPLEMENTATIONS`. The bridge then steps the simulation tick by tick,
-   deterministically and faster than real time. The design is drafted in
-   [stepped-time.md](stepped-time.md).
-2. **VxWorks API shim.** *Built* ([vxworks-shim.md](vxworks-shim.md)): a POSIX-backed
-   subset of `taskLib`, `semLib`, `msgQLib`, `wdLib`, `sysLib`, `tickLib`, `intLib`,
-   `logLib` and `ioLib`, turned on with `shims: [vxworks]`, so that project code that
-   calls the VxWorks kernel compiles and runs unchanged, in simulated time and in stepped
-   time.
-3. **File-system remapping.** *Built* (`Wsts_Os_File`, the `files` section of
-   [reference.md](reference.md#files)): the file system of the framework — `Os::File`,
-   `Os::FileSystem` and `Os::Directory` — with every path of flight software mapped into a
-   sandbox directory of the run, so that target paths (`/ram0`, `/tffs0`) and relative
-   names work unchanged and stay inside it.
-4. 32-bit and big-endian build options; adapters to external dynamics simulators. The
-   32-bit half is *built* (`cmake.bits`, [reference.md](reference.md#bridging-the-host)):
-   `-m32` on the C, C++ and link flags, with a `check-host` probe for the 32-bit runtime.
-   Big-endian builds and the adapters remain; the adapters are drafted in
-   [dynamics.md](dynamics.md).
-5. Systems: GPIO links, datagram and connection semantics for socket links, and merged
-   recordings. *Built* (`kind: gpio` and `kind: datagram` links, `--record-merged` and
-   `--scenario-merged`, [systems.md](systems.md)). Lockstep time across elements and system
-   scenarios are built too: phase 4 of item 1.
+Built:
+
+- **Stepped time** (experimental; [stepped-time.md](stepped-time.md)). The toolkit's queue,
+  task and raw time detect when flight software has finished a tick, so a simulation runs
+  tick by tick, repeatably and faster than real time. A system runs in lockstep on one time
+  base, with system scenarios.
+- **Snapshots** of a run in stepped time, and runs restored from them
+  ([snapshots.md](snapshots.md)).
+- **Dynamics simulators** in the loop, in stepped time ([dynamics.md](dynamics.md)): plants in
+  Python, FMUs, simulators in a process of their own, and NASA's 42.
+- **VxWorks API shim** ([vxworks-shim.md](vxworks-shim.md)): a POSIX-backed subset of the
+  VxWorks kernel API, turned on with `shims: [vxworks]`, so that project code that calls the
+  kernel compiles and runs unchanged, in simulated time.
+- **File-system remapping** (`Wsts_Os_File`, the `files` section of
+  [reference.md](reference.md#files)): every path flight software gives the framework's file
+  system is mapped into a sandbox directory of the run, so target paths (`/ram0`, `/tffs0`)
+  work unchanged and stay inside it.
+- **32-bit builds** (`cmake.bits`, [reference.md](reference.md#bridging-the-host)), with a
+  `check-host` probe for the 32-bit runtime.
+- **Systems** ([systems.md](systems.md)): GPIO, datagram and multi-drop bus links, and merged
+  recordings (`--record-merged`, `--scenario-merged`).
+
+Not built:
+
+- **Big-endian builds.**
+- **DARTS coupling**, drafted in [darts.md](darts.md). The draft also covers what it needs that
+  other simulations could use: batched samples, images, link latency and Monte Carlo
+  campaigns.

@@ -1,0 +1,19 @@
+F' Workstation Test Set (fprime-wsts)
+Copyright 2026 the fprime-wsts authors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product includes files derived from F Prime (https://github.com/nasa/fprime), which is
+licensed under the Apache License, Version 2.0: Wsts/Os/FilePathUtilsCompat.hpp, and the
+configuration files under examples/ that override the framework's. F Prime's notice:
+
+    Copyright (c) 2026 California Institute of Technology ("Caltech"). U.S. Government
+    sponsorship acknowledged.
+
+    All rights reserved.
+
+    Neither the name of Caltech nor its operating division, the Jet Propulsion Laboratory,
+    nor the names of its contributors may be used to endorse or promote products derived
+    from this software without specific prior written permission.
+
+The submodules under lib/ are separate works under their own licenses.

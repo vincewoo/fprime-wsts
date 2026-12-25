@@ -1,7 +1,7 @@
-# Dynamics Simulators (design draft)
+# Dynamics Simulators (design)
 
 **Status: phases 0 to 4 are built.** Adapters that couple a simulation to an external
-dynamics simulator, part of item 4 of the [roadmap](design.md#roadmap). The simulator is
+dynamics simulator. The simulator is
 stepped on the simulation's own time. Sensors read the simulator's state, and what flight
 software commands the actuators feeds back into it. The choices under
 [What to decide](#what-to-decide) were settled as recommended.
@@ -317,7 +317,8 @@ What it does **not** do:
 - **Saved plant state** (an FMU's `fmi2SerializeFMUstate`, which `fprime_wsts.fmi` can do) is
   not used by restores: re-driving needs nothing of the plant and checks itself. It would only
   save the plant's computation, which is small beside the replay.
-- **Ground commands** are still not journaled. A coupled run commanded from the ground cannot
+- **Ground commands** are not journaled, unless they come through a
+  [ground relay](reference.md#ground-relay). A coupled run commanded from the ground cannot
   be restored past the command; the restore's check says where.
 
 ## Phase 4: what is built
@@ -383,12 +384,13 @@ to what a run journals.
   the conductor with it. The run ends; elements report the conductor gone. A plant can be
   moved behind the `socket` kind to isolate it.
 - **The one-instant latency.** Fast loops (a wheel's speed loop at 1 kHz, a thruster pulse)
-  are wrong at a 20 Hz tick. The coupling cannot hide that, and the fidelity page will say it.
+  are wrong at a 20 Hz tick. The coupling cannot hide that ([fidelity.md](fidelity.md)).
 - **Speed.** Bridge requests cost about 1 ms an instant, which is small beside a system's own
   instant (5 ms in the example) but large for a deployment that ticks fast and does little.
 - **42's text protocol.** It is 42's own and changes with its versions. A 42 adapter pins the
   versions it was checked against.
-- **Ground commands are still not journaled** ([snapshots.md](snapshots.md#phases-2-to-4-what-is-built)).
+- **Ground commands are not journaled** unless they come through a ground relay
+  ([snapshots.md](snapshots.md#phases-2-to-4-what-is-built)).
   A coupled run commanded from the ground cannot be restored past the command. That is
   unchanged by this design, but a closed loop makes ground commands more common in tests.
 
