@@ -4,6 +4,8 @@
 // ======================================================================
 #include <Wsts/Core/ElementClient.hpp>
 
+#include <Wsts/Core/Activity.hpp>
+
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -125,6 +127,7 @@ bool ElementClient::connectLocked(std::string& error) {
 
 bool ElementClient::request(const JsonObj& request, JsonObj& answer, std::string& error, unsigned timeoutMs) {
     using Clock = std::chrono::steady_clock;
+    const Activity::OwnWait wait;  // bounded by the time-out: a command keeps the turn while it is answered
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_fd < 0 && !this->connectLocked(error)) {
         return false;

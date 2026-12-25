@@ -35,6 +35,7 @@ struct Entry {
     std::int64_t waiting = 0;   // sent, not yet received
     std::int64_t handling = 0;  // received, handler not yet returned
     bool polled = false;
+    std::uint32_t parked = 0;   // its task waits for a later moment in the middle of a handler (Activity::park)
     std::uint64_t index = 0;    // in order of creation: the order tasks take their turn in
 };
 // Neither is ever destroyed: the queues are members of components with static storage,
@@ -55,6 +56,9 @@ std::string report() {
     std::string text;
     for (const auto& item : entries()) {
         const Entry& entry = item.second;
+        if (entry.parked > 0) {
+            continue;
+        }
         const std::int64_t outstanding = entry.handling + (entry.polled ? 0 : entry.waiting);
         if (outstanding > 0) {
             text += (text.empty() ? "" : ", ") + (entry.name.empty() ? "(unnamed)" : entry.name) + ": " +
@@ -77,7 +81,48 @@ bool finished(const CountedQueue* queue) {
         return false;
     }
     t_handling.erase(it);
+    Activity::get().handling(-1);
     return true;
+}
+
+//! What counts of a queue whose task is not parked
+std::uint64_t outstanding(const Entry& entry) {
+    return static_cast<std::uint64_t>(entry.handling + (entry.polled ? 0 : entry.waiting));
+}
+
+// This thread waits for a later moment (Activity::park): the messages it handles, and those
+// that wait on its queues, are not outstanding until it goes on
+void* parkQueues() {
+    if (t_handling.empty()) {
+        return nullptr;
+    }
+    auto* queues = new std::vector<const CountedQueue*>(t_handling);
+    std::lock_guard<std::mutex> lock(s_mutex);
+    for (const CountedQueue* queue : *queues) {
+        Entry& entry = entries()[queue];
+        if (entry.parked++ == 0) {
+            for (std::uint64_t i = outstanding(entry); i > 0; i--) {
+                Activity::get().end();
+            }
+        }
+    }
+    return queues;
+}
+
+void unparkQueues(void* parked) {
+    auto* queues = static_cast<std::vector<const CountedQueue*>*>(parked);
+    {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        for (const CountedQueue* queue : *queues) {
+            const auto found = entries().find(queue);
+            if (found != entries().end() && found->second.parked > 0 && --found->second.parked == 0) {
+                for (std::uint64_t i = outstanding(found->second); i > 0; i--) {
+                    Activity::get().begin();
+                }
+            }
+        }
+    }
+    delete queues;
 }
 
 }  // namespace
@@ -85,6 +130,7 @@ bool finished(const CountedQueue* queue) {
 CountedQueue::CountedQueue() {
     Activity::get().setCounting();
     Activity::get().setReporter(report);
+    Activity::get().setQueueParking(parkQueues, unparkQueues);
 }
 
 CountedQueue::~CountedQueue() {
@@ -111,13 +157,11 @@ Os::QueueInterface::Status CountedQueue::send(const U8* buffer,
                                               FwQueuePriorityType priority,
                                               BlockingType blockType) {
     // Counted before the message can be received: the receiver may finish it at once
-    bool counted = false;
     {
         std::lock_guard<std::mutex> lock(s_mutex);
         Entry& entry = entries()[this];
         entry.waiting++;
-        counted = !entry.polled;
-        if (counted) {
+        if (!entry.polled && entry.parked == 0) {
             Activity::get().begin();
         }
     }
@@ -139,7 +183,7 @@ Os::QueueInterface::Status CountedQueue::send(const U8* buffer,
         std::lock_guard<std::mutex> lock(s_mutex);
         Entry& entry = entries()[this];
         entry.waiting--;
-        if (counted && !entry.polled) {
+        if (!entry.polled && entry.parked == 0) {
             Activity::get().end();
         }
     } else {
@@ -160,12 +204,14 @@ Os::QueueInterface::Status CountedQueue::receive(U8* destination,
         index = entry.index;
         if (finished(this)) {
             entry.handling--;
-            Activity::get().end();
+            if (entry.parked == 0) {
+                Activity::get().end();
+            }
         }
         if (blockType == BlockingType::NONBLOCKING && !entry.polled) {
             // First seen to be polled: what waits on it was counted as work under way
             entry.polled = true;
-            for (std::int64_t i = 0; i < entry.waiting; i++) {
+            for (std::int64_t i = 0; entry.parked == 0 && i < entry.waiting; i++) {
                 Activity::get().end();
             }
         }
@@ -202,9 +248,10 @@ Os::QueueInterface::Status CountedQueue::receive(U8* destination,
         Entry& entry = entries()[this];
         entry.waiting--;
         entry.handling++;
-        if (entry.polled) {
+        if (entry.polled && entry.parked == 0) {
             Activity::get().begin();  // a waiting message of a polled queue counts from here
         }
+        Activity::get().handling(1);
         t_handling.push_back(this);  // outstanding until this thread asks for the next one
     } else if (received) {
         Activity::get().leave();  // nothing to handle after all (a message that does not fit)

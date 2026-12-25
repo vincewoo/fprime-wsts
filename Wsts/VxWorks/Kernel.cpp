@@ -246,6 +246,7 @@ void Kernel::wake(Waiter& waiter, Waiter::Outcome outcome) {
         return;
     }
     waiter.outcome = outcome;
+    Activity::get().unpark(waiter.parked);
     if (waiter.queue != nullptr) {
         erase(*waiter.queue, &waiter);
         waiter.queue = nullptr;
@@ -277,6 +278,11 @@ Waiter::Outcome Kernel::block(std::unique_lock<std::mutex>& lock, Waiter& waiter
     Activity& activity = Activity::get();
     // Blocked: what it was handed is finished
     activity.releaseHeld();
+    if (!this->readyLocked(waiter)) {
+        // ... and in the middle of a handler, the message it handles and those behind it wait
+        // with it: it may be woken in this tick, or in a later one
+        waiter.parked = activity.park();
+    }
     bool tookTurn = false;
     while (!this->readyLocked(waiter)) {
         if (activity.exclusive()) {

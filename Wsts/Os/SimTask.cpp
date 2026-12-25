@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdio>
+#include <string>
 
 #if defined(__linux__)
 #include <sched.h>
@@ -15,6 +16,7 @@
 #include <Drv/Ip/SocketComponentHelper.hpp>
 #include <Os/Task.hpp>
 #include <Wsts/Core/Activity.hpp>
+#include <Wsts/Core/Control.hpp>
 
 namespace Wsts {
 
@@ -23,6 +25,7 @@ namespace {
 struct Started {
     Os::TaskInterface::taskRoutine routine;
     void* argument;
+    std::string name;
     std::uint64_t order;  // among the tasks, as they were started
 };
 
@@ -45,6 +48,7 @@ void run(void* pointer) {
     const Started task = *started;
     delete started;
     Activity::get().setTaskThread();
+    Activity::get().setThreadName(task.name);
     // While flight code runs one at a time: wait for this task's turn. It is given up when
     // the task first waits for a message, and at the latest when its routine returns.
     (void)Activity::get().enter(Activity::TASK_START_RANK + task.order);
@@ -92,7 +96,8 @@ Os::TaskInterface::Status SimTask::start(const Arguments& requested) {
     if (SocketRoutines::isSocketRoutine(wrapper->m_user_function)) {
         return Os::Posix::Task::PosixTask::start(arguments);  // outside the turn: see SocketRoutines
     }
-    Started* started = new Started{wrapper->m_user_function, wrapper->m_user_argument, s_started.fetch_add(1)};
+    Started* started = new Started{wrapper->m_user_function, wrapper->m_user_argument, requested.m_name.toChar(),
+                                   s_started.fetch_add(1)};
     wrapper->m_user_function = run;
     wrapper->m_user_argument = started;
     // Known before its thread exists: the tasks begin in the order they were started,
@@ -110,8 +115,13 @@ Os::TaskInterface::Status SimTask::start(const Arguments& requested) {
 }
 
 Os::TaskInterface::Status SimTask::_delay(const Fw::TimeInterval& interval) {
+    // Stepped time: a delay is simulated time, and the tick it ends in wakes the task
+    if (Control::get().delay(static_cast<std::uint64_t>(interval.getSeconds()) * 1000000000ull +
+                             static_cast<std::uint64_t>(interval.getUSeconds()) * 1000ull)) {
+        return Status::OP_OK;
+    }
     Activity& activity = Activity::get();
-    // Only where flight code runs one at a time, and only a thread that has the turn: in real
+    // Where there is no stepper to wake it, the host's clock. Only where flight code runs one at a time, and only a thread that has the turn: in real
     // time, or for a thread that never took it, this is the POSIX delay as it was
     const bool hadTurn = activity.exclusive() && activity.hasTurn();
     const std::uint64_t rank = hadTurn ? activity.rank() : 0;

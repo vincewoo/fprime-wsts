@@ -386,6 +386,8 @@ def cmd_status(args: argparse.Namespace) -> int:
               f"rate {status.get('rate')}{links}")
         if status.get("stuck"):
             print(f"  stuck: {status['stuck']}")
+        if status.get("turn_passed_on"):
+            print(f"  blocked in the host, outside the fixed order: {status['turn_passed_on']}")
         print(f"  bus: {status.get('transactions')} transaction(s), {status.get('bytes')} byte(s), "
               f"{status.get('errors')} error(s); faults: {status.get('active_faults')} active, "
               f"{status.get('fault_hits')} hit(s)")

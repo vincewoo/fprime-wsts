@@ -13,13 +13,20 @@
 // Control::flightTimeNs(): the host's clock, or simulated time in stepped time, moved by
 // that offset. A time-out that flight software computed from its clock as an absolute time
 // is waited for until the host's matching time (Control::hostDeadlineNs), so it lasts as
-// long as it would have. Monotonic clocks are left alone, as on the target.
+// long as it would have. Monotonic clocks are not moved by it, as on the target.
+//
+// In stepped time a sleep of one of flight software's tasks (sleep, usleep, nanosleep,
+// clock_nanosleep, std::this_thread::sleep_for) is simulated time (Control::delay): the tick
+// it ends in wakes the task. The monotonic clocks those tasks read run ahead of the host's by
+// the simulated time stepped (Control::monotonicAheadNs), so that a loop that sleeps until a
+// time-out has passed ends when it has, in simulated time.
 //
 // Wrapping reaches what is linked into the executable: flight modules, framework modules and
 // static libraries. Code in a shared library is not wrapped; for that the process gives up
 // the privilege to set the host's clock (CAP_SYS_TIME) before anything runs, so a call that
 // is not caught fails (EPERM) instead of moving the host's clock.
 // ======================================================================
+#include <Wsts/Core/Activity.hpp>
 #include <Wsts/Core/Control.hpp>
 
 #include <cerrno>
@@ -77,6 +84,37 @@ bool isWallClock(clockid_t clock) {
         ;
 }
 
+bool isMonotonicClock(clockid_t clock) {
+    return clock == CLOCK_MONOTONIC || clock == CLOCK_MONOTONIC_RAW || clock == CLOCK_MONOTONIC_COARSE ||
+           clock == CLOCK_BOOTTIME;
+}
+
+//! How far the calling thread's monotonic clock is ahead of the host's: the simulated time
+//! stepped so far, for a task of flight software; nothing for any other thread
+std::uint64_t aheadOfHost() {
+    Inside inside;
+    if (inside.nested() || !Wsts::Activity::get().taskThread()) {
+        return 0;
+    }
+    return Wsts::Control::get().monotonicAheadNs();
+}
+
+//! A deadline of the calling thread's monotonic clock, as the host's
+struct timespec hostMonotonic(const struct timespec* flight) {
+    if (flight->tv_nsec < 0 || flight->tv_nsec >= static_cast<long>(NS)) {
+        return *flight;  // the C library reports EINVAL
+    }
+    const std::uint64_t ahead = aheadOfHost();
+    const std::uint64_t deadline = toNs(*flight);
+    return ahead == 0 ? *flight : toTimespec(deadline > ahead ? deadline - ahead : 0);
+}
+
+//! A sleep of a task of flight software in stepped time is simulated time. False: the host's
+bool sleepSimulated(std::uint64_t nanoseconds) {
+    Inside inside;
+    return !inside.nested() && Wsts::Control::get().delay(nanoseconds);
+}
+
 //! An absolute time of flight software's wall clock, as the host's CLOCK_REALTIME
 struct timespec hostDeadline(const struct timespec* flight) {
     if (flight == nullptr || flight->tv_nsec < 0 || flight->tv_nsec >= static_cast<long>(NS)) {
@@ -123,10 +161,22 @@ int __real_pthread_rwlock_timedrdlock(pthread_rwlock_t* lock, const struct times
 int __real_pthread_rwlock_timedwrlock(pthread_rwlock_t* lock, const struct timespec* deadline);
 int __real_clock_nanosleep(clockid_t clock, int flags, const struct timespec* request, struct timespec* remain);
 std::chrono::system_clock::time_point __real__ZNSt6chrono3_V212system_clock3nowEv() noexcept;
+std::chrono::steady_clock::time_point __real__ZNSt6chrono3_V212steady_clock3nowEv() noexcept;
+int __real_nanosleep(const struct timespec* request, struct timespec* remain);
+int __real_usleep(useconds_t microseconds);
+unsigned int __real_sleep(unsigned int seconds);
 
 // ---- Reading the wall clock ----
 
 int __wrap_clock_gettime(clockid_t clock, struct timespec* time) {
+    if (time != nullptr && isMonotonicClock(clock)) {
+        const int status = __real_clock_gettime(clock, time);
+        const std::uint64_t ahead = status == 0 ? aheadOfHost() : 0;
+        if (ahead != 0) {
+            *time = toTimespec(toNs(*time) + ahead);
+        }
+        return status;
+    }
     if (time == nullptr || !(isWallClock(clock) || clock == CLOCK_TAI)) {
         return __real_clock_gettime(clock, time);
     }
@@ -186,6 +236,38 @@ std::chrono::system_clock::time_point __wrap__ZNSt6chrono3_V212system_clock3nowE
     (void)__wrap_clock_gettime(CLOCK_REALTIME, &now);
     return std::chrono::system_clock::time_point(std::chrono::duration_cast<std::chrono::system_clock::duration>(
         std::chrono::seconds(now.tv_sec) + std::chrono::nanoseconds(now.tv_nsec)));
+}
+
+//! std::chrono::steady_clock::now(), which times the time-outs of C++ code
+std::chrono::steady_clock::time_point __wrap__ZNSt6chrono3_V212steady_clock3nowEv() noexcept {
+    return __real__ZNSt6chrono3_V212steady_clock3nowEv() +
+           std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::nanoseconds(aheadOfHost()));
+}
+
+// ---- Sleeping: simulated time for a task of flight software in stepped time ----
+
+int __wrap_nanosleep(const struct timespec* request, struct timespec* remain) {
+    if (validTimespec(request) && toNs(*request) > 0 && sleepSimulated(toNs(*request))) {
+        if (remain != nullptr) {
+            *remain = toTimespec(0);
+        }
+        return 0;
+    }
+    return __real_nanosleep(request, remain);
+}
+
+int __wrap_usleep(useconds_t microseconds) {
+    if (microseconds > 0 && sleepSimulated(static_cast<std::uint64_t>(microseconds) * 1000ull)) {
+        return 0;
+    }
+    return __real_usleep(microseconds);
+}
+
+unsigned int __wrap_sleep(unsigned int seconds) {
+    if (seconds > 0 && sleepSimulated(static_cast<std::uint64_t>(seconds) * NS)) {
+        return 0;
+    }
+    return __real_sleep(seconds);
 }
 
 // ---- Setting it: the offset in Control, never the host's clock ----
@@ -284,6 +366,10 @@ int __wrap_sem_timedwait(sem_t* sem, const struct timespec* deadline) {
 }
 
 int __wrap_sem_clockwait(sem_t* sem, clockid_t clock, const struct timespec* deadline) {
+    if (clock == CLOCK_MONOTONIC && deadline != nullptr) {
+        const struct timespec host = hostMonotonic(deadline);
+        return __real_sem_clockwait(sem, clock, &host);
+    }
     if (clock != CLOCK_REALTIME || deadline == nullptr) {
         return __real_sem_clockwait(sem, clock, deadline);
     }
@@ -292,7 +378,11 @@ int __wrap_sem_clockwait(sem_t* sem, clockid_t clock, const struct timespec* dea
 }
 
 int __wrap_pthread_cond_timedwait(pthread_cond_t* cond, pthread_mutex_t* mutex, const struct timespec* deadline) {
-    if (deadline == nullptr || cond == nullptr || !condUsesWallClock(cond)) {
+    if (deadline != nullptr && cond != nullptr && !condUsesWallClock(cond)) {
+        const struct timespec host = hostMonotonic(deadline);
+        return __real_pthread_cond_timedwait(cond, mutex, &host);
+    }
+    if (deadline == nullptr || cond == nullptr) {
         return __real_pthread_cond_timedwait(cond, mutex, deadline);
     }
     const struct timespec host = hostDeadline(deadline);
@@ -301,6 +391,10 @@ int __wrap_pthread_cond_timedwait(pthread_cond_t* cond, pthread_mutex_t* mutex, 
 
 int __wrap_pthread_cond_clockwait(pthread_cond_t* cond, pthread_mutex_t* mutex, clockid_t clock,
                                   const struct timespec* deadline) {
+    if (clock == CLOCK_MONOTONIC && deadline != nullptr) {
+        const struct timespec host = hostMonotonic(deadline);
+        return __real_pthread_cond_clockwait(cond, mutex, clock, &host);
+    }
     if (clock != CLOCK_REALTIME || deadline == nullptr) {
         return __real_pthread_cond_clockwait(cond, mutex, clock, deadline);
     }
@@ -317,6 +411,10 @@ int __wrap_pthread_mutex_timedlock(pthread_mutex_t* mutex, const struct timespec
 }
 
 int __wrap_pthread_mutex_clocklock(pthread_mutex_t* mutex, clockid_t clock, const struct timespec* deadline) {
+    if (clock == CLOCK_MONOTONIC && deadline != nullptr) {
+        const struct timespec host = hostMonotonic(deadline);
+        return __real_pthread_mutex_clocklock(mutex, clock, &host);
+    }
     if (clock != CLOCK_REALTIME || deadline == nullptr) {
         return __real_pthread_mutex_clocklock(mutex, clock, deadline);
     }
@@ -341,6 +439,24 @@ int __wrap_pthread_rwlock_timedwrlock(pthread_rwlock_t* lock, const struct times
 }
 
 int __wrap_clock_nanosleep(clockid_t clock, int flags, const struct timespec* request, struct timespec* remain) {
+    if (validTimespec(request) && (isWallClock(clock) || isMonotonicClock(clock))) {
+        std::uint64_t length = toNs(*request);
+        if (flags & TIMER_ABSTIME) {
+            struct timespec now;
+            (void)__wrap_clock_gettime(clock, &now);
+            length = length > toNs(now) ? length - toNs(now) : 0;
+        }
+        if (length > 0 && sleepSimulated(length)) {
+            if (!(flags & TIMER_ABSTIME) && remain != nullptr) {
+                *remain = toTimespec(0);
+            }
+            return 0;
+        }
+    }
+    if (request != nullptr && (flags & TIMER_ABSTIME) && isMonotonicClock(clock)) {
+        const struct timespec monotonic = hostMonotonic(request);
+        return __real_clock_nanosleep(clock, flags, &monotonic, remain);
+    }
     if (!isWallClock(clock) || !(flags & TIMER_ABSTIME) || request == nullptr) {
         return __real_clock_nanosleep(clock, flags, request, remain);
     }

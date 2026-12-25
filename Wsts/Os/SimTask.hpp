@@ -7,7 +7,7 @@
 // code runs on one thread at a time, a task takes the turn before its routine runs: what
 // a task does before it first waits for a message (a rate group announcing itself) then
 // happens in the order the tasks were started, in every run. A task that sleeps in
-// Os::Task::delay does not keep the turn meanwhile. The threads of the framework's socket
+// Os::Task::delay sleeps in simulated time (Control::delay). The threads of the framework's socket
 // drivers take no turn at all: they block in the host until bytes arrive from outside.
 // ======================================================================
 #ifndef WSTS_OS_SIMTASK_HPP

@@ -56,6 +56,7 @@ std::string LinkDatagram::deliverDue(std::uint64_t beforeNs, std::chrono::steady
     std::string late;
     {
         std::unique_lock<std::mutex> lock(m_inboxMutex);
+        const Activity::OwnWait wait;
         if (!m_arrived.wait_until(lock, limit, [this]() { return m_received >= m_expected; })) {
             late = "link " + m_name + ": " + std::to_string(m_received) + " of the " + std::to_string(m_expected) +
                    " messages the other element sent had arrived";

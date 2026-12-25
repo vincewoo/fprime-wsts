@@ -105,13 +105,24 @@ What to know:
 - **Check the report first.** The Time section of `wsts-report.md` lists the code in the
   deployment's components that waits on the host (sleeps, reads the host's clock, starts
   threads of its own, waits for another thread, blocks on a device), and says for each
-  whether it only makes stepped runs slower, keeps two of them from recording the same
-  bytes, or may keep a tick from finishing. `fprime-wsts survey` says the same before
+  whether stepped time serves it, it keeps two runs from recording the same
+  bytes, or it may keep a tick from finishing. `fprime-wsts survey` says the same before
   there is a manifest.
-- If a component never finishes its work (a handler that blocks, a task that sleeps or
-  polls by itself), the tick cannot finish. After ten seconds the simulation pauses, and
-  `status()["stuck"]` and the log name the queues that hold work. Such a component needs
-  a surrogate, or the run real time.
+- **Sleeps are simulated time.** When a task of flight software sleeps (`Os::Task::delay`,
+  `usleep`, `nanosleep`, `std::this_thread::sleep_for`, …) it is woken at its instant of
+  simulated time, within the tick if the sleep is shorter. A handler that sleeps longer
+  overruns its tick, as in flight: the ticks go on, and messages wait on its queue.
+- **A thread that blocks in the host is passed over.** A task that reads a device, or waits
+  for a semaphore another task gives, is noticed after some 20 ms of host time, and
+  everything else goes on without it. The log says so once for each task, and `status` and
+  the run summary count them (`turn_passed_on`). The run steps, but what such a task does is
+  not in a fixed order: give its component a surrogate if you compare recordings, or if the
+  20 ms make a run slow.
+- If a handler never finishes (it waits for a device that stays silent, or for something only
+  a later tick brings), the tick cannot finish. After ten seconds (`WSTS_STEP_LIMIT_MS`) the
+  simulation pauses, and `status()["stuck"]` and the log name the queues that hold work, the
+  task that is blocked and what it is blocked in. Such a component needs a surrogate, or the
+  run real time.
 - `set_rate(1)` paces stepped time for someone watching a GDS; `set_rate(0)` removes the
   limit.
 - **Two runs are the same, byte for byte.** Flight software is given simulated time

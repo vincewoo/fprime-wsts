@@ -4180,7 +4180,7 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
     if setters:
         report["time"]["sets_clock"] = setters
     if manifest.time_mode == "stepped":
-        plan.warnings += [hostwait.warning(item) for item in waiting if item["effect"] != "slower"]
+        plan.warnings += [hostwait.warning(item) for item in waiting if item["effect"] != "simulated"]
     # ---- What the build takes from outside the project ----
     users = module_users(model, plan, topology, owner)
     sdk_modules: Dict[Path, List[str]] = {}

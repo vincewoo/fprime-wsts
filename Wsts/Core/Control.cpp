@@ -69,6 +69,9 @@ JsonObj SimStatus::toJson() const {
     if (!stuck.empty()) {
         obj.set("stuck", stuck);
     }
+    if (!turnPassedOn.empty()) {
+        obj.set("turn_passed_on", turnPassedOn);
+    }
     obj.setNum("active_faults", activeFaults);
     obj.set("scenario_state", SCENARIO_STATE_NAMES[static_cast<std::uint8_t>(scenarioState)]);
     obj.setNum("scenario_step", scenarioStep).setNum("scenario_steps", scenarioSteps);
@@ -124,6 +127,7 @@ Control& Control::get() {
 
 Control::Control() {
     Bus::get().setObserver(this);
+    Activity::get().setWatcher([this](bool stalled) { this->watch(stalled); });
 }
 
 void Control::reset() {
@@ -175,6 +179,15 @@ void Control::reset() {
         m_granted = 0;
         m_stuck.clear();
     }
+    while (this->wakeSleeper()) {
+    }
+    m_instantNs.store(0);
+    m_awaiting.store(false);
+    m_lastAwait.store(0);
+    m_cutSaid.store(false);
+    m_ahead.store(0);
+    m_aheadBase.store(0);
+    m_pacedNs.store(0);
     m_late.clear();
     {
         std::lock_guard<std::mutex> lock(m_inboundMutex);
@@ -266,10 +279,20 @@ void Control::onTick() {
 // Stepped time
 // ----------------------------------------------------------------------
 
+void Control::setStepLimit(std::uint32_t milliseconds) {
+    m_stepLimitMs.store(milliseconds);
+    // Before the tick is given up: a thread that never waits for a message then lets others
+    // go on, and the tick may still finish
+    Activity::get().setTurnLimit(std::chrono::milliseconds(milliseconds / 2));
+}
+
 void Control::setStepped(bool stepped) {
+    const std::uint64_t ahead = this->monotonicAheadNs();
     if (m_stepped.exchange(stepped) == stepped) {
         return;
     }
+    m_aheadBase.store(static_cast<std::int64_t>(this->instantNs()) - static_cast<std::int64_t>(ahead) -
+                      static_cast<std::int64_t>(m_pacedNs.load()));
     m_steppedRate.store(0.0);
     {
         std::lock_guard<std::mutex> lock(m_gateMutex);
@@ -281,12 +304,140 @@ void Control::setStepped(bool stepped) {
     }
     // In stepped time flight code runs on one thread at a time, in a fixed order
     Activity::get().setExclusive(stepped);
+    while (!stepped && this->wakeSleeper()) {
+        // What is left of a delay is not waited for
+    }
     this->post(SimEvent::LOG, "", stepped ? "stepped time: a tick is taken when the last one is finished"
                                           : "real time: ticks are paced by the wall clock");
 }
 
 std::uint64_t Control::simTimeNs() const {
-    return m_epochSeconds.load() * 1000000000ull + m_tick.load() * this->tickPeriodNs();
+    return m_epochSeconds.load() * 1000000000ull + this->instantNs();
+}
+
+std::uint64_t Control::instantNs() const {
+    return std::max(this->elapsedNs(), m_instantNs.load());
+}
+
+std::uint64_t Control::monotonicAheadNs() {
+    std::uint64_t ahead = m_ahead.load();
+    if (!m_stepped.load()) {
+        return ahead;
+    }
+    const std::int64_t now = static_cast<std::int64_t>(this->instantNs()) - m_aheadBase.load() -
+                             static_cast<std::int64_t>(m_pacedNs.load());
+    const std::uint64_t reached = now > 0 ? static_cast<std::uint64_t>(now) : 0;
+    while (ahead < reached && !m_ahead.compare_exchange_weak(ahead, reached)) {
+    }
+    return std::max(ahead, reached);
+}
+
+// ----------------------------------------------------------------------
+// Delays in simulated time
+// ----------------------------------------------------------------------
+
+bool Control::stepperPresent() const {
+    if (!m_startedUp.load() || m_stopping.load() || this->tickPeriodNs() == 0) {
+        return false;
+    }
+    if (m_awaiting.load() || m_tickTaken.load()) {
+        return true;
+    }
+    // Between two calls of the tick source, or it has been stopped
+    const std::int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
+    return now - m_lastAwait.load() < 1000000000ll;
+}
+
+bool Control::delay(std::uint64_t nanoseconds) {
+    Activity& activity = Activity::get();
+    if (!m_stepped.load() || !activity.taskThread() || activity.outsideTurn() || !this->stepperPresent()) {
+        return false;
+    }
+    Sleeper self;
+    const std::uint32_t depth = activity.turnDepth();
+    const std::uint64_t rank = activity.rank();
+    activity.releaseHeld();
+    activity.begin();  // until it is among the sleepers, the tick is not finished
+    self.parked = activity.park();
+    {
+        std::lock_guard<std::mutex> lock(m_sleepMutex);
+        self.dueNs = this->instantNs() + std::max(nanoseconds, std::uint64_t(SHORTEST_DELAY_NS));
+        self.order = m_sleeps++;
+        m_sleepers.push_back(&self);
+    }
+    activity.end();
+    const Activity::Ready ready = [&self]() { return self.woken.load(); };
+    const bool turn = activity.awaitTurn(rank, ready);
+    bool woken = false;
+    {
+        // Taken also when it was woken: whoever woke it is done with it then
+        std::lock_guard<std::mutex> lock(m_sleepMutex);
+        const auto found = std::find(m_sleepers.begin(), m_sleepers.end(), &self);
+        woken = found == m_sleepers.end();
+        if (!woken) {
+            m_sleepers.erase(found);
+        }
+    }
+    if (woken) {
+        activity.hold();  // the piece it was woken with: until it waits again
+    } else {
+        activity.unpark(self.parked);  // the end of stepped time came first
+    }
+    if (turn) {
+        activity.restoreTurn(depth);
+    }
+    return true;
+}
+
+bool Control::nextSleeper(std::uint64_t beforeNs, std::uint64_t& dueNs) {
+    std::lock_guard<std::mutex> lock(m_sleepMutex);
+    bool found = false;
+    for (const Sleeper* sleeper : m_sleepers) {
+        if (sleeper->dueNs < beforeNs && (!found || sleeper->dueNs < dueNs)) {
+            found = true;
+            dueNs = sleeper->dueNs;
+        }
+    }
+    return found;
+}
+
+bool Control::wakeSleeper() {
+    {
+        std::lock_guard<std::mutex> lock(m_sleepMutex);
+        const auto first = std::min_element(m_sleepers.begin(), m_sleepers.end(), [](const Sleeper* a, const Sleeper* b) {
+            return a->dueNs != b->dueNs ? a->dueNs < b->dueNs : a->order < b->order;
+        });
+        if (first == m_sleepers.end()) {
+            return false;
+        }
+        Sleeper* sleeper = *first;
+        m_sleepers.erase(first);
+        // At work from here until it waits again, and what it left in the middle counts again
+        Activity::get().begin();
+        Activity::get().unpark(sleeper->parked);
+        sleeper->woken.store(true);
+    }
+    Activity::get().poke();
+    return true;
+}
+
+void Control::watch(bool stalled) {
+    if (!m_stepped.load()) {
+        return;
+    }
+    if (!this->stepperPresent()) {
+        // The tick source has been stopped, or the deployment stops: no tick will end a delay
+        while (this->wakeSleeper()) {
+        }
+        return;
+    }
+    if (stalled && this->wakeSleeper() && !m_cutSaid.exchange(true)) {
+        // What is to be finished waits for something a sleeping task has (a lock it holds, room
+        // in its queue), and simulated time stands until it is finished: the task goes on now
+        std::fprintf(stderr, "[WSTS] stepped time: tick %llu waits for a task that is in a delay; the delay is cut "
+                             "short so that the tick can finish (said once)\n",
+                     static_cast<unsigned long long>(m_tick.load()));
+    }
 }
 
 std::uint64_t Control::elapsedNs() const {
@@ -445,12 +596,33 @@ std::string Control::stuck() {
     return m_stuck;
 }
 
+bool Control::waitQuiescent(std::chrono::milliseconds timeout) {
+    const auto limit = Clock::now() + timeout;
+    if (m_stepped.load()) {
+        std::unique_lock<std::mutex> lock(m_gateMutex);
+        if (!m_gate.wait_until(lock, limit, [this]() { return !m_tickOpen; })) {
+            return false;
+        }
+    }
+    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(limit - Clock::now());
+    return Activity::get().waitQuiescent(std::max(left, std::chrono::milliseconds(0)));
+}
+
 TickTimes Control::tickTimes() {
     std::lock_guard<std::mutex> lock(m_tickTimesMutex);
     return m_tickTimes;
 }
 
 bool Control::awaitTick(std::uint64_t periodUs, Clock::time_point& next, const std::atomic<bool>& quit) {
+    m_awaiting.store(true);
+    const bool take = this->awaitTickOpen(periodUs, next, quit);
+    m_tickTaken.store(take);
+    m_lastAwait.store(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count());
+    m_awaiting.store(false);
+    return take;
+}
+
+bool Control::awaitTickOpen(std::uint64_t periodUs, Clock::time_point& next, const std::atomic<bool>& quit) {
     if (!m_stepped.load()) {
         // Real time: simulated time advances `rate` times faster than the wall clock
         const double rate = std::max(0.001, m_rate.load());
@@ -544,7 +716,17 @@ bool Control::awaitTick(std::uint64_t periodUs, Clock::time_point& next, const s
     // What was done between two ticks is finished before the next one starts, like the
     // work of the last tick (an action waits for its own work, but whatever else reached
     // flight software meanwhile, the ground link's commands for one, is waited for here)
-    (void)this->waitFinished(Clock::now() + std::chrono::milliseconds(m_stepLimitMs.load()));
+    const auto limit = Clock::now() + std::chrono::milliseconds(m_stepLimitMs.load());
+    bool finished = this->waitFinished(limit);
+    // Delays asked for since the last tick was finished (as the tasks began, or in what an
+    // action caused) may end before this one's instant
+    const std::uint64_t instant = this->elapsedNs() + this->tickPeriodNs();
+    std::uint64_t due = 0;
+    while (finished && m_stepped.load() && !m_stopping.load() && this->nextSleeper(instant, due)) {
+        m_instantNs.store(std::max(m_instantNs.load(), due));
+        (void)this->wakeSleeper();
+        finished = this->waitFinished(limit);
+    }
     const double rate = m_steppedRate.load();
     if (rate > 0.0) {
         // An operator's pace: no faster than this, however quickly ticks finish
@@ -554,6 +736,8 @@ bool Control::awaitTick(std::uint64_t periodUs, Clock::time_point& next, const s
             next = now;
         }
         std::this_thread::sleep_until(next);
+        m_pacedNs += static_cast<std::uint64_t>(std::max<std::int64_t>(
+            0, std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - now).count()));
     } else {
         next = Clock::now();
     }
@@ -561,9 +745,11 @@ bool Control::awaitTick(std::uint64_t periodUs, Clock::time_point& next, const s
 }
 
 void Control::finishTick() {
+    m_lastAwait.store(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count());
     {
         std::lock_guard<std::mutex> lock(m_gateMutex);
         if (!m_tickOpen) {
+            m_tickTaken.store(false);
             return;  // real time, or the mode changed while this tick was being taken
         }
     }
@@ -572,13 +758,28 @@ void Control::finishTick() {
     const auto limit = Clock::now() + std::chrono::milliseconds(m_stepLimitMs.load());
     Activity& activity = Activity::get();
     bool finished = this->waitFinished(limit);
-    // Then the cycles of the simulation's own clocks that lie in this tick, one by one
+    // Then what lies within this tick, one by one in the order of the instants: the cycles of
+    // the simulation's own clocks, and the ends of the delays flight software's tasks are in
+    // (which may ask for the next one, still within this tick)
     std::vector<PendingCycle> cycles;
     cycles.swap(m_cycles);
-    for (const PendingCycle& cycle : cycles) {
-        if (!finished || !m_stepped.load()) {
+    const std::uint64_t start = this->elapsedNs();
+    const std::uint64_t end = start + this->tickPeriodNs();
+    std::size_t nextCycle = 0;
+    while (finished && m_stepped.load() && !m_stopping.load()) {
+        std::uint64_t due = 0;
+        const bool sleeper = this->nextSleeper(end, due);
+        if (sleeper && (nextCycle >= cycles.size() || due < start + cycles[nextCycle].offsetNs)) {
+            m_instantNs.store(std::max(m_instantNs.load(), due));
+            (void)this->wakeSleeper();
+            finished = this->waitFinished(limit);
+            continue;
+        }
+        if (nextCycle >= cycles.size()) {
             break;
         }
+        const PendingCycle& cycle = cycles[nextCycle++];
+        m_instantNs.store(std::max(m_instantNs.load(), start + cycle.offsetNs));
         bool registered = false;
         {
             std::lock_guard<std::mutex> lock(m_clockMutex);
@@ -596,6 +797,10 @@ void Control::finishTick() {
         stuck = activity.holders();
         if (stuck.empty()) {
             stuck = std::to_string(activity.pendingElsewhere()) + " piece(s) of work outside the queues";
+        }
+        const std::string blocked = activity.blockedThreads();
+        if (!blocked.empty()) {
+            stuck += "; " + blocked;
         }
     }
     if (!m_late.empty() && m_lockstep.load()) {
@@ -637,6 +842,7 @@ void Control::finishTick() {
         std::lock_guard<std::mutex> lock(m_gateMutex);
         m_tickOpen = false;
     }
+    m_tickTaken.store(false);
     m_gate.notify_all();
 }
 
@@ -964,6 +1170,7 @@ SimStatus Control::status() {
     status.activity = Activity::get().pending();
     status.work = Activity::get().total();
     status.busyTicks = m_busyTicks.load();
+    status.turnPassedOn = Activity::get().turnPassedOn();
     status.lateTicks = m_lateTicks.load();
     status.stepped = m_stepped.load();
     status.lockstep = m_lockstep.load();

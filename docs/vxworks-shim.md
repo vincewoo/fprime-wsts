@@ -119,6 +119,10 @@ tasks do:
   task holds that piece until it blocks again, so a tick is not finished while a task it
   woke is still at work. A task just spawned is at work until it first blocks.
 
+- A handler of an F´ component that blocks in the shim (`taskDelay` in the middle of a
+  message, a `semTake` that a later tick's work answers) does not keep its tick from
+  finishing. What it handles, and the messages behind it, wait until it is woken.
+
 So a watchdog that gives a semaphore, and the task that takes it, both fall in the tick
 the watchdog was due in, however slowly the host runs the task. Two stepped runs do the
 same thing in the same order. `test_cdh.py::test_in_stepped_time_every_beat_is_counted_in_its_tick`
@@ -136,7 +140,8 @@ holds this for the example, and `Wsts/VxWorks/test/ut` for the shim itself.
   and directory do](reference.md#files), not this.
 - **A task of the shim that waits outside it** (on a POSIX semaphore, in `sleep`, on a
   socket) does what the report's [Time section](stepped-time.md) says of such code: in
-  stepped time it keeps the work it was handed until it blocks in the shim again.
+  stepped time a `sleep` is simulated time, and a task blocked elsewhere is passed over: the
+  tick does not wait for it, and what it does next is not in a fixed order.
 - **A task blocked with `intLock` held** keeps watchdog routines out, in stepped time the
   whole tick: it is an error on the target too.
 - **Priority is not preemption.** In real time the host runs every task that is ready, at

@@ -7,15 +7,25 @@
 // ======================================================================
 #include <gtest/gtest.h>
 
+#include <unistd.h>
+
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "Fw/Types/String.hpp"
+#include "Os/Queue.hpp"
 #include "Os/Task.hpp"
 #include "Wsts/Core/Activity.hpp"
+#include "Wsts/Core/Control.hpp"
 
 using Wsts::Activity;
 
@@ -166,4 +176,334 @@ TEST(SimTask, InRealTimeDelayIsThePosixOne) {
     const auto took = std::chrono::steady_clock::now() - before;
     EXPECT_GE(std::chrono::duration_cast<std::chrono::milliseconds>(took).count(), 290);
     EXPECT_TRUE(s_sleeperBack.load());
+}
+
+// ----------------------------------------------------------------------
+// A deployment of tasks, stepped: what blocks, sleeps or spins does not stop the ticks
+// ----------------------------------------------------------------------
+
+namespace {
+
+using Wsts::Control;
+
+//! A message queue and the task that handles what comes to it, as an active component
+class Worker {
+  public:
+    using Handler = std::function<void(int)>;
+
+    Worker(const char* name, Handler handler) : m_handler(std::move(handler)) {
+        const Fw::String text(name);
+        EXPECT_EQ(m_queue.create(0, text, 10, sizeof(int)), Os::QueueInterface::Status::OP_OK);
+        const Os::Task::Arguments arguments(text, loop, this);
+        EXPECT_EQ(m_task.start(arguments), Os::Task::Status::OP_OK);
+    }
+    ~Worker() {
+        this->send(-1);
+        (void)m_task.join();
+        m_queue.teardown();
+    }
+    void send(int value) {
+        EXPECT_EQ(m_queue.send(reinterpret_cast<const U8*>(&value), sizeof(value), 0, Os::QueueInterface::BLOCKING),
+                  Os::QueueInterface::Status::OP_OK);
+    }
+
+  private:
+    static void loop(void* self) { static_cast<Worker*>(self)->run(); }
+    void run() {
+        for (;;) {
+            int value = 0;
+            FwSizeType size = 0;
+            FwQueuePriorityType priority = 0;
+            (void)m_queue.receive(reinterpret_cast<U8*>(&value), sizeof(value), Os::QueueInterface::BLOCKING, size,
+                                  priority);
+            if (value < 0) {
+                return;
+            }
+            m_handler(value);
+        }
+    }
+
+    Handler m_handler;
+    Os::Queue m_queue;
+    Os::Task m_task;
+};
+
+class Stepped : public ::testing::Test {
+  protected:
+    void SetUp() override {
+        Control::get().reset();
+        Control::get().setStepLimit(3000);
+        Control::get().setStepped(true);
+        this->act(R"({"op": "pause"})");
+        Activity::get().holdTasks(true);
+    }
+    void TearDown() override {
+        s_quit.store(true);
+        Control::get().beginStop();
+        Control::get().stopInternalTicker();
+        for (Os::Task& task : m_tasks) {
+            (void)task.join();
+        }
+        Control::get().reset();
+    }
+    void act(const char* action) {
+        std::string error;
+        EXPECT_TRUE(Control::get().execLine(action, error)) << error;
+    }
+    void startTask(const char* name, void (*routine)(void*), void* argument = nullptr) {
+        m_tasks.emplace_back();
+        const Os::Task::Arguments arguments(Fw::String(name), routine, argument);
+        ASSERT_EQ(m_tasks.back().start(arguments), Os::Task::Status::OP_OK);
+    }
+    //! 10 Hz, paused. What each tick does is `onTick`
+    void startTicks(std::function<void(std::uint64_t)> onTick = nullptr) {
+        s_quit.store(false);
+        if (onTick) {
+            auto last = std::make_shared<std::uint64_t>(0);
+            Control::get().addTickListener([onTick, last](std::uint64_t tick, bool) {
+                if (tick > *last) {  // listeners are told between ticks too
+                    *last = tick;
+                    onTick(tick);
+                }
+            });
+        }
+        Control::get().startInternalTicker(10);
+    }
+    //! False if the ticks were not all taken and finished
+    bool step(int ticks, int withinMs = 8000) {
+        const std::uint64_t target = Control::get().status().tick + static_cast<std::uint64_t>(ticks);
+        std::string error;
+        if (!Control::get().execLine("{\"op\": \"step\", \"ticks\": " + std::to_string(ticks) + "}", error)) {
+            return false;
+        }
+        const auto limit = std::chrono::steady_clock::now() + std::chrono::milliseconds(withinMs);
+        while (std::chrono::steady_clock::now() < limit) {
+            const Wsts::SimStatus status = Control::get().status();
+            if (!Control::get().stuck().empty()) {
+                return false;
+            }
+            if (status.tick >= target && status.paused && Control::get().waitQuiescent(std::chrono::milliseconds(1000))) {
+                return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return false;
+    }
+
+    std::deque<Os::Task> m_tasks;
+    static std::atomic<bool> s_quit;
+};
+std::atomic<bool> Stepped::s_quit{false};
+
+int s_pipe[2] = {-1, -1};
+std::atomic<int> s_loops{0};
+std::atomic<bool> s_stop{false};
+std::vector<std::uint64_t> s_instants;  // ms of simulated time
+std::mutex s_deviceMutex;
+
+std::uint64_t nowMs() {
+    return Control::get().simTimeNs() / 1000000ull - Control::DEFAULT_EPOCH * 1000ull;
+}
+
+Fw::TimeInterval milliseconds(U32 ms) {
+    return Fw::TimeInterval(ms / 1000, (ms % 1000) * 1000);
+}
+
+}  // namespace
+
+TEST_F(Stepped, ATaskThatWaitsOnADeviceDoesNotStopTheTicks) {
+    // A project's own driver: its task reads a device, and nothing ever comes
+    ASSERT_EQ(::pipe(s_pipe), 0);
+    this->startTask("uartRead", [](void*) {
+        char byte = 0;
+        (void)!::read(s_pipe[0], &byte, 1);
+    });
+    std::atomic<int> handled{0};
+    {
+        Worker worker("worker", [&](int) { handled++; });
+        this->startTicks([&](std::uint64_t) { worker.send(1); });
+        EXPECT_TRUE(this->step(50)) << Control::get().stuck();
+        EXPECT_EQ(handled.load(), 50);
+        EXPECT_EQ(Control::get().status().toJson().str("turn_passed_on"), "uartRead (1)");
+        ASSERT_EQ(::write(s_pipe[1], "x", 1), 1);
+        Control::get().beginStop();
+        Control::get().stopInternalTicker();
+    }
+    (void)m_tasks.back().join();
+    m_tasks.clear();
+    (void)::close(s_pipe[0]);
+    (void)::close(s_pipe[1]);
+}
+
+TEST_F(Stepped, AHandlerMayWaitForAnotherTask) {
+    // One gives the semaphore the other waits for, in the same tick
+    std::mutex mutex;
+    std::condition_variable given;
+    int ready = 0;
+    std::atomic<int> done{0};
+    Worker waits("waits", [&](int) {
+        std::unique_lock<std::mutex> lock(mutex);
+        given.wait(lock, [&]() { return ready > 0; });
+        ready--;
+        done++;
+    });
+    Worker gives("gives", [&](int) {
+        std::lock_guard<std::mutex> lock(mutex);
+        ready++;
+        given.notify_one();
+    });
+    this->startTicks([&](std::uint64_t) {
+        waits.send(1);
+        gives.send(1);
+    });
+    EXPECT_TRUE(this->step(20)) << Control::get().stuck();
+    EXPECT_EQ(done.load(), 20);
+    Control::get().beginStop();
+    Control::get().stopInternalTicker();
+}
+
+TEST_F(Stepped, AHandlerThatIsNeverAnsweredIsNamed) {
+    std::mutex mutex;
+    std::condition_variable given;
+    bool ready = false;
+    Control::get().setStepLimit(500);
+    Worker waits("camera", [&](int) {
+        std::unique_lock<std::mutex> lock(mutex);
+        given.wait(lock, [&]() { return ready; });
+    });
+    this->startTicks([&](std::uint64_t) { waits.send(1); });
+    EXPECT_FALSE(this->step(3));
+    EXPECT_NE(Control::get().stuck().find("camera: 1; camera is blocked in the host (a lock"), std::string::npos)
+        << Control::get().stuck();
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        ready = true;
+    }
+    given.notify_all();
+    Control::get().beginStop();
+    Control::get().stopInternalTicker();
+}
+
+TEST_F(Stepped, ALoopThatDelaysRunsInSimulatedTime) {
+    s_loops.store(0);
+    s_stop.store(false);
+    this->startTask("poll", [](void*) {
+        while (!s_stop.load()) {
+            s_loops++;
+            (void)Os::Task::delay(milliseconds(250));
+        }
+    });
+    this->startTicks();
+    const auto before = std::chrono::steady_clock::now();
+    ASSERT_TRUE(this->step(600)) << Control::get().stuck();  // a simulated minute
+    EXPECT_LT(std::chrono::steady_clock::now() - before, std::chrono::seconds(5));
+    // At 0, 250, ... 59750 ms after start-up, and 60000 ms (in the tick at 60 s)
+    EXPECT_EQ(s_loops.load(), 241);
+    EXPECT_EQ(Control::get().status().turnPassedOn, "");
+    s_stop.store(true);
+    Control::get().stopInternalTicker();  // no more ticks: the delay ends all the same
+    (void)m_tasks.back().join();
+    m_tasks.clear();
+}
+
+TEST_F(Stepped, ADelayWithinATickEndsAtItsInstantInThatTick) {
+    s_instants.clear();
+    Worker driver("driver", [&](int) {
+        for (int i = 0; i < 3; i++) {
+            (void)Os::Task::delay(milliseconds(5));
+            s_instants.push_back(nowMs());
+        }
+    });
+    this->startTicks([&](std::uint64_t) { driver.send(1); });
+    ASSERT_TRUE(this->step(2)) << Control::get().stuck();
+    EXPECT_EQ(s_instants, (std::vector<std::uint64_t>{105, 110, 115, 205, 210, 215}));
+    Control::get().beginStop();
+    Control::get().stopInternalTicker();
+}
+
+TEST_F(Stepped, AHandlerThatDelaysPastItsTickOverrunsAsItWouldInFlight) {
+    // 250 ms of work in a handler asked every 100 ms: the ticks go on, the messages wait
+    s_instants.clear();
+    Worker slow("slow", [&](int) {
+        (void)Os::Task::delay(milliseconds(250));
+        s_instants.push_back(nowMs());
+    });
+    this->startTicks([&](std::uint64_t tick) {
+        if (tick <= 3) {
+            slow.send(1);
+        }
+    });
+    ASSERT_TRUE(this->step(12)) << Control::get().stuck();
+    EXPECT_EQ(s_instants, (std::vector<std::uint64_t>{350, 600, 850}));
+    Control::get().beginStop();
+    Control::get().stopInternalTicker();
+}
+
+TEST_F(Stepped, ADelayWithALockHeldDoesNotStopTheTickThatWantsTheLock) {
+    // A guarded driver that sleeps in the middle of a transaction, and another user of it
+    std::atomic<int> used{0};
+    Worker holder("holder", [&](int) {
+        std::lock_guard<std::mutex> lock(s_deviceMutex);
+        (void)Os::Task::delay(milliseconds(1000));
+    });
+    Worker user("user", [&](int) {
+        std::lock_guard<std::mutex> lock(s_deviceMutex);
+        used++;
+    });
+    this->startTicks([&](std::uint64_t tick) {
+        if (tick == 1) {
+            holder.send(1);
+        }
+        user.send(1);
+    });
+    ASSERT_TRUE(this->step(5)) << Control::get().stuck();
+    EXPECT_EQ(used.load(), 5);
+    Control::get().beginStop();
+    Control::get().stopInternalTicker();
+}
+
+TEST_F(Stepped, ATaskThatNeverWaitsDoesNotKeepTheTurnForEver) {
+    Control::get().setStepLimit(1000);  // the turn: 500 ms
+    s_stop.store(false);
+    this->startTask("spin", [](void*) {
+        while (!s_stop.load()) {
+        }
+    });
+    this->startTicks();
+    EXPECT_TRUE(this->step(10)) << Control::get().stuck();
+    s_stop.store(true);
+}
+
+TEST_F(Stepped, TwoRunsWithDelaysHandleTheSameInTheSameOrder) {
+    const auto run = [this]() {
+        std::vector<std::pair<std::uint64_t, int>> trace;
+        Control::get().reset();
+        this->SetUp();
+        {
+            std::vector<std::unique_ptr<Worker>> workers;
+            for (int id = 0; id < 4; id++) {
+                workers.push_back(std::make_unique<Worker>("w", [id, &trace](int value) {
+                    for (int i = 0; i < 3; i++) {
+                        trace.emplace_back(nowMs(), id * 100 + i);  // one at a time: no lock
+                        (void)Os::Task::delay(milliseconds(static_cast<U32>(7 * (id + 1) + value % 5)));
+                    }
+                }));
+            }
+            this->startTicks([&](std::uint64_t tick) {
+                for (auto& worker : workers) {
+                    if (tick <= 60) {
+                        worker->send(static_cast<int>(tick));
+                    }
+                }
+            });
+            EXPECT_TRUE(this->step(200)) << Control::get().stuck();
+            Control::get().beginStop();
+            Control::get().stopInternalTicker();
+        }
+        return trace;
+    };
+    const auto first = run();
+    EXPECT_EQ(first.size(), 4u * 3u * 60u);
+    EXPECT_EQ(run(), first);
+    EXPECT_EQ(run(), first);
 }

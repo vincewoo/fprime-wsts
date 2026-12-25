@@ -194,6 +194,16 @@ def with_traffic(bridge, status: dict) -> dict:
     return status
 
 
+def describe_turn_passed_on(status: dict) -> Optional[str]:
+    """One line on the threads that blocked in the host in the middle of a stepped run, for the
+    text summary; None when there were none"""
+    threads = status.get("turn_passed_on")
+    if not threads:
+        return None
+    return (f"blocked in the host, and passed over so that the ticks could go on (times): {threads}. What they did "
+            "is not in a fixed order: two runs may differ")
+
+
 def describe_tick_times(times: Optional[dict], period_ns: int = 0) -> Optional[str]:
     """One line on the slowest ticks of a stepped run, for the text summary; None when none
     were timed"""
@@ -1419,6 +1429,9 @@ def _run_system_cli(args) -> int:
             line = describe_tick_times(status.get("tick_times"), int(status.get("tick_period_ns", 0) or 0))
             if line:
                 print(f"{name}: {line}")
+            line = describe_turn_passed_on(statuses.get(name, {}))
+            if line:
+                print(f"{name}: {line}")
         if system.record_merged and system.merged_lines is not None:
             print(f"merged recording: {system.merged_lines} lines of {len(system.records)} element(s) in "
                   f"{system.record_merged}")
@@ -1681,9 +1694,13 @@ def _run_cli(args) -> int:
         line = describe_tick_times(timing.get("tick_times"), int(status.get("tick_period_ns", 0) or 0))
         if line:
             print(line)
+        line = describe_turn_passed_on(status)
+        if line:
+            print(line)
     if stuck:
-        print(f"stepped time: a tick did not finish, and the simulation paused. Work outstanding: {stuck}. A component "
-              "that waits on the host (sleeps, polls, blocks in a handler) cannot be stepped: give it a surrogate, or "
+        print(f"stepped time: a tick did not finish, and the simulation paused. Work outstanding: {stuck}. A handler "
+              "that waits for something no thread of this tick brings (a device of the host, a later tick) cannot be "
+              "stepped: give the component a surrogate, or "
               f"run in real time; see {simulation.log_dir / 'sim.log'}", file=sys.stderr)
         return 1
     if lockstep_error:

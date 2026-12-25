@@ -36,6 +36,7 @@
 #include <thread>
 #include <vector>
 
+#include <Wsts/Core/Activity.hpp>
 #include <Wsts/Core/Clock.hpp>
 
 #include <msgQLib.h>
@@ -86,6 +87,7 @@ struct Waiter {
     std::uint64_t deadline = 0;   //!< system clock ticks
     bool suspension = false;      //!< a task waiting to be resumed
     Outcome outcome = WAITING;
+    Activity::Parked parked;      //!< the handler it blocked in the middle of: goes on when it is woken
     bool counted = false;         //!< a piece of work was begun for it when it was woken
     std::vector<char> message;    //!< message queues: what it sends, or what it received
     bool urgent = false;

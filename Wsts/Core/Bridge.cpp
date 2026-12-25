@@ -57,6 +57,7 @@ class Bridge::Client : public std::enable_shared_from_this<Bridge::Client> {
         std::lock_guard<std::mutex> lock(m_sendMutex);
         std::size_t sent = 0;
         while (sent < line.size()) {
+            const Activity::OwnWait wait;
             const ssize_t n = ::send(m_fd, line.data() + sent, line.size() - sent, MSG_NOSIGNAL);
             if (n <= 0) {
                 return;
@@ -77,6 +78,7 @@ class Bridge::Client : public std::enable_shared_from_this<Bridge::Client> {
         this->send(request);
 
         std::unique_lock<std::mutex> lock(m_rpcMutex);
+        const Activity::OwnWait wait;
         const bool answered = m_rpcCv.wait_for(lock, std::chrono::milliseconds(m_rpcTimeoutMs), [this, rid]() {
             return m_pending[rid].answered || m_done.load();
         });
@@ -102,6 +104,7 @@ class Bridge::Client : public std::enable_shared_from_this<Bridge::Client> {
         request.setNum("rid", rid).setNum("rlen", 0);
         this->send(request);
         std::unique_lock<std::mutex> lock(m_rpcMutex);
+        const Activity::OwnWait wait;
         const bool answered = m_rpcCv.wait_for(lock, std::chrono::milliseconds(m_rpcTimeoutMs), [this, rid]() {
             return m_pending[rid].answered || m_done.load();
         });
@@ -326,7 +329,7 @@ class Bridge::Client : public std::enable_shared_from_this<Bridge::Client> {
         } else if (op == "wait_quiescent") {
             // Block until flight software has finished what it was given, or the time is up
             const std::int64_t timeout = std::max<std::int64_t>(0, std::min<std::int64_t>(request.num("timeout_ms", 1000), 60000));
-            const bool quiet = Activity::get().waitQuiescent(std::chrono::milliseconds(timeout));
+            const bool quiet = Control::get().waitQuiescent(std::chrono::milliseconds(timeout));
             response.setBool("quiescent", quiet).setBool("counting", Activity::get().counting());
             response.setNum("activity", static_cast<std::int64_t>(Activity::get().pending()));
             if (!quiet) {

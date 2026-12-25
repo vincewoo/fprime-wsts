@@ -127,13 +127,13 @@ def test_the_most_serious_effect_decides_and_comes_first():
     ground = hostwait.Entry("framework", ["Drv.TcpClient"], ["comDriver"], known=hostwait.FRAMEWORK["Drv.TcpClient"])
     listed = hostwait.describe([sleeper, quiet, ground, waiter], lambda p: p.relative_to("/p").as_posix())
     assert [(i["components"], i["effect"]) for i in listed] == [
-        (["App.Waiter"], "may_stall"), (["Drv.TcpClient"], "not_repeatable"), (["App.Sleeper"], "slower")]
+        (["App.Waiter"], "may_stall"), (["Drv.TcpClient"], "not_repeatable"), (["App.Sleeper"], "simulated")]
     assert listed[0]["kinds"] == ["host_clock", "waits_for_thread"]
     assert listed[0]["calls"][1] == {"kind": "waits_for_thread", "call": "sem_wait", "file": "Waiter/W.cpp", "line": 9}
     assert "module" not in listed[1] and "calls" not in listed[1] and "recv()" in listed[1]["known"]
     assert hostwait.verdict(listed).startswith(
         "3 modules of this deployment do something that waits on the host: one may keep a tick from finishing, "
-        "one keeps two stepped runs from recording the same bytes, one only makes stepped runs slower.")
+        "one keeps two stepped runs from recording the same bytes, one sleeps in simulated time, which stepped time serves.")
     text = "\n".join(hostwait.render(listed))
     assert "| `waiter` | `App.Waiter` (flight code) | `Waiter` | `clock_gettime` at `Waiter/W.cpp:7`; `sem_wait` at " \
            "`Waiter/W.cpp:9` | may stall a tick |" in text
