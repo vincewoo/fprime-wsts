@@ -31,7 +31,7 @@ pip install -r lib/fprime/requirements.txt -e ./python     # once, in a virtual 
 ```
 
 ```bash
-pytest python/tests                                     # generator, manifest, systems, bridge (about ten minutes)
+pytest python/tests -n auto --dist worksteal            # generator, manifest, systems, bridge (about ten minutes on four cores; needs pytest-xdist)
 ```
 
 ```bash
