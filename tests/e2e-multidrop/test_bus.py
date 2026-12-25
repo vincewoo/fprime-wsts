@@ -85,11 +85,16 @@ def test_a_fault_on_the_bus_reaches_every_board(gds, wsts_system):
     assert {board: traffic(wsts_system, board)[0] for board in BOARDS} == before, "no board heard it"
 
 
-def test_a_board_that_stops_is_silent_and_the_others_answer(gds, wsts_system_simulation):
+def test_a_board_that_stops_is_silent_and_the_others_answer(gds, wsts_system_simulation, conducted):
     """Last: the board's process is stopped and stays stopped for the rest of the session"""
     from fprime_wsts.bridge import WstsBridge
 
+    if conducted:
+        conducted.stop()
     wsts_system_simulation.elements["nodeC"].stop()
+    if conducted:
+        conducted.leave_out("nodeC")
+        conducted.start()
     with WstsBridge(wsts_system_simulation.elements["host"].bridge) as host:
         deadline = time.monotonic() + T
         while host.status()["links_up"] != 2:

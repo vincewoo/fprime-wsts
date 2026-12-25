@@ -78,7 +78,15 @@ def test_what_a_board_refuses_fails_the_command_with_its_reason(gds):
     assert "'data' is not valid hex" in event.get_display_text()
 
 
-def test_each_boards_simulation_is_telemetry_on_the_host(gds, wsts_system):
+def test_each_boards_simulation_is_telemetry_on_the_host(gds, wsts_system, stepped):
+    if stepped:
+        # It would depend on the host's timing, and two runs would differ: left out
+        # (docs/systems.md). The host's own telemetry comes; none of a board's does
+        gds.assert_telemetry("Host.wstsControl.SimTicks", timeout=T)
+        gds.clear_histories()
+        gds.await_telemetry_count(2, "Host.wstsControl.SimTicks", timeout=T)
+        assert not [c for c in gds.get_telemetry_test_history().retrieve() if ".wstsNode" in c.get_str()]
+        return
     # Read from the board's bridge and published with the host's wstsControl, once a second
     assert gds.assert_telemetry("Host.wstsNodeA.Reachable", value=True, timeout=T)
     assert gds.assert_telemetry("Host.wstsNodeA.LinksUp", value=1, timeout=T)

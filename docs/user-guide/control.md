@@ -126,8 +126,7 @@ What to know:
   (see [Flight software's clock](#flight-softwares-clock)), and `Svc.PosixTime`,
   `Svc.ChronoTime` and `Svc.OsTime` are replaced for you. The report flags a surrogate that
   reads the host's clock.
-- A whole system is not stepped yet (`run --stepped` refuses one): step one element
-  through its bridge.
+- A whole system is stepped together, in [lockstep](systems.md#run-a-system-in-lockstep).
 
 The design, and what is still to come, is in [Stepped time](../stepped-time.md).
 
