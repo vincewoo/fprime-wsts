@@ -18,6 +18,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -124,6 +125,71 @@ class Activity {
     void releaseHeld();
     //! Pieces this thread holds
     std::uint64_t held() const;
+    //! Whether this thread is a task of flight software
+    bool taskThread() const;
+    //! What this thread is called in reports: the task's name
+    void setThreadName(const std::string& name);
+    //! The counting queue: this thread took a message (+1), or is finished with one (-1)
+    void handling(int change);
+
+    // ---- Threads that wait ----
+    //
+    // A task that waits for a later moment of simulated time (Control::delay, a VxWorks
+    // semaphore) in the middle of a handler has not finished its work, and nothing can be
+    // done about it now: a tick that waited for it would never end. While it waits, its work
+    // is parked: neither what it handles nor what waits on its queue is outstanding. Whoever
+    // wakes it unparks it first.
+
+    struct Parked {
+        std::uint64_t scopes = 0;  //!< scopes the thread was in
+        void* queues = nullptr;    //!< what the counting queue parked
+    };
+    //! Park this thread's work. Nothing for a thread that is not a task: a tick, or a
+    //! delivery, is not put off.
+    Parked park();
+    //! From any thread: the work is outstanding again
+    void unpark(Parked& parked);
+    using ParkQueues = void* (*)();
+    using UnparkQueues = void (*)(void* queues);
+    void setQueueParking(ParkQueues park, UnparkQueues unpark);
+
+    //! How often this thread has taken the turn over: 0 without it. A thread that gives the
+    //! turn up to wait takes it back once; restoreTurn() makes that as often as it had it.
+    std::uint32_t turnDepth();
+    void restoreTurn(std::uint32_t depth);
+
+    // ---- The watch on the turn ----
+    //
+    // A thread that has the turn and blocks in the host (a read of a device, a lock or a
+    // semaphore another thread has to give) would keep every other thread, and the tick,
+    // from ever running. A thread of the simulation looks at the one that has the turn, and
+    // passes the turn on when it is blocked: it goes on outside the turn once the host lets
+    // it, until it next waits for a message. What it does then is not in a fixed order.
+
+    //! Held around a wait of the simulation's own that ends by itself (an answer of a bridge
+    //! client, what a link brings), on a thread that may have the turn: it keeps it, however
+    //! long the host takes, so that a slow host does not change the order of things.
+    class OwnWait {
+      public:
+        OwnWait();
+        ~OwnWait();
+        OwnWait(const OwnWait&) = delete;
+        OwnWait& operator=(const OwnWait&) = delete;
+    };
+
+    //! Whether the turn was taken away from this thread and it has not had it again
+    bool outsideTurn() const;
+    //! The threads the turn was taken away from, as "<task> (<times>), ...". Empty: none.
+    std::string turnPassedOn();
+    //! Where the threads are that keep work from being finished outside the turn, as
+    //! "<task> is blocked in the host (<what>)"
+    std::string blockedThreads();
+    //! Wall-clock time a thread may keep the turn while others want it, blocked or not
+    void setTurnLimit(std::chrono::milliseconds limit) { m_turnLimitMs.store(limit.count()); }
+    //! Called every few milliseconds while flight code runs one at a time. `stalled`: work is
+    //! outstanding, and for a while no thread has been able to go on with any of it.
+    using Watcher = std::function<void(bool stalled)>;
+    void setWatcher(Watcher watcher);
 
     //! Back to the initial state (unit tests)
     void reset();
@@ -150,6 +216,15 @@ class Activity {
     std::condition_variable m_quiet;
     Reporter m_reporter;
 
+    struct ThreadInfo;
+    struct ThreadGuard;
+    static ThreadInfo& info();
+    void takeLocked();
+    void passOnLocked(ThreadInfo& thread, const std::string& why);
+    void rejoinLocked(ThreadInfo& thread);
+    void watch();
+    bool stalledLocked() const;
+
     struct Contender {
         std::uint64_t rank;
         const Ready* ready;  //!< null: ready as soon as the turn is free
@@ -162,6 +237,15 @@ class Activity {
     std::condition_variable m_turn;
     std::thread::id m_owner;
     std::uint32_t m_depth = 0;
+    ThreadInfo* m_ownerInfo = nullptr;
+    std::uint64_t m_turns = 0;             //!< turns taken: tells one from the next
+    std::vector<ThreadInfo*> m_outside;    //!< threads the turn was taken away from
+    std::map<std::string, std::uint64_t> m_passedOn;  //!< ... how often, by name
+    bool m_watching = false;               //!< the watching thread has been started
+    std::atomic<std::int64_t> m_turnLimitMs{5000};
+    Watcher m_watcher;
+    std::atomic<ParkQueues> m_parkQueues{nullptr};
+    std::atomic<UnparkQueues> m_unparkQueues{nullptr};
     std::vector<const Contender*> m_contenders;
     std::vector<std::uint64_t> m_expected;  //!< ranks of tasks started whose thread has not taken the turn yet
 };

@@ -5,8 +5,9 @@
 settled as recommended. [Phase 0: what it showed](#phase-0-what-it-showed) has the results
 of the spike, and one correction to the design that came out of it;
 [Phase 1](#phase-1-what-is-built), [Phase 2](#phase-2-what-is-built),
-[Phase 3](#phase-3-what-is-built) and [Phase 4](#phase-4-what-is-built) say what stepped
-time does today and what it leaves undone.
+[Phase 3](#phase-3-what-is-built) and [Phase 4](#phase-4-what-is-built) say what each phase
+built. [What blocks, sleeps or spins](#what-blocks-sleeps-or-spins) came after them, and
+supersedes what they say of sleeps and of handlers that wait.
 
 ## The problem
 
@@ -440,6 +441,59 @@ What it is **not**:
 - **Python device models** answer between instants, whenever their process gets to it,
   except those attached as I2C, SPI or register devices, which answer within the
   transaction.
+
+## What blocks, sleeps or spins
+
+After phase 4 a deployment stepped only if every one of its tasks came back to its queue. A
+task that did not, and held the turn, stopped everything: no other task could run, the tick
+thread waited for the turn before its time limit began, and nothing was reported. A driver
+with a read loop of its own was enough. Three things changed.
+
+**Delays are simulated time** (`Control::delay`). `Os::Task::delay` and, through the wrappers
+of `Wsts/Os/HostClock.cpp`, `sleep`, `usleep`, `nanosleep`, `clock_nanosleep` and
+`std::this_thread::sleep_for`, on a task of flight software:
+
+- The stepper wakes sleepers at their instants, merged with the clocks' cycles, each when the
+  work of the one before is finished. `Control::simTimeNs()` moves to each instant, so what a
+  task reads after a 5 ms delay is 5 ms later. (`elapsedNs()`, which links and signals use,
+  stays the tick's.) The shortest delay is 50 µs.
+- A handler asleep has not finished, and nothing can be done about it in this tick. Its work is
+  *parked* (`Activity::park`): neither the message it handles nor those behind it on its queue
+  count until it is woken. The tick finishes, and the handler overruns it as it would in flight.
+  The VxWorks shim parks a handler that blocks in it in the same way.
+- A sleeper can hold what a tick needs: a lock, or room in its queue. When work is outstanding
+  and nothing has been able to go on for 100 ms of host time, the delay that ends first is cut
+  short (said once in the log).
+- The monotonic clocks a task reads run ahead of the host's by the simulated time stepped
+  (`Control::monotonicAheadNs`). Without that, a loop that sleeps 1 ms at a time until
+  `steady_clock` reaches a time-out would take as many simulated sleeps as fit in the host's
+  time. The host's own time still counts, so a busy loop ends too, and such readings are not
+  repeatable.
+- Other threads (the tick source, `std::thread`, socket drivers' tasks) sleep by the host's
+  clock, as do tasks before the first tick is asked for and once the tick source has stopped.
+
+**The turn is watched** (`Activity::watch`). A thread looks every 4 ms at the thread that has the
+turn. Found in the same wait in the kernel five times in a row (`/proc/self/task/<tid>`; twice,
+for a thread caught before), it loses the turn, and the others go on. It keeps running outside
+the turn until it next waits for a message. A slow host does not cause this: a thread that is
+ready to run, or waits for the disk, is not blocked. Waits of the simulation's own (a bridge
+client's answer, a link's messages) are marked (`Activity::OwnWait`) and keep the turn. A thread
+that keeps the turn for half of `WSTS_STEP_LIMIT_MS` without blocking loses it as well. A task in
+a loop of its own is not waited for by any tick; a handler is.
+
+**A tick that does not finish says who.** `stuck` names the blocked task and what it is blocked in,
+beside the queue.
+
+What is left:
+
+- What a thread does outside the turn is not in a fixed order. `turn_passed_on` in `status` and the
+  run summary lists such threads: empty means that the order was fixed throughout.
+- A handler blocked on something of the host's that only a later tick brings (a semaphore given by
+  the next tick's work) still leaves its tick unfinished. Os::ConditionVariable and POSIX
+  semaphores could take part in the turn as the VxWorks shim's do.
+- The watch needs Linux's `/proc`. Elsewhere only the limit on the turn applies.
+
+`Wsts/Os/test/ut/SimTaskTests.cpp` (`Stepped.*`) holds each case.
 
 ## Risks
 

@@ -5,12 +5,17 @@
 // ======================================================================
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <ctime>
+#include <functional>
 #include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
 
 #include <pthread.h>
 #include <semaphore.h>
@@ -19,6 +24,7 @@
 #include <sys/timex.h>
 #include <unistd.h>
 
+#include "Wsts/Core/Activity.hpp"
 #include "Wsts/Core/Control.hpp"
 
 using Wsts::Control;
@@ -224,6 +230,131 @@ TEST_F(HostClock, InSteppedTimeTheWallClockIsSimulatedTime) {
     EXPECT_LT(took, 2000.0);
     (void)sem_destroy(&sem);
     control.setStepped(false);
+}
+
+namespace {
+
+//! Runs `body` as a task of flight software, in stepped time at 10 Hz, for `ticks` ticks
+void asSteppedTask(int ticks, const std::function<void()>& body) {
+    using Wsts::Activity;
+    Control& control = Control::get();
+    std::string error;
+    ASSERT_TRUE(control.execLine(R"({"op": "pause"})", error));
+    control.setStepped(true);
+    Activity::get().holdTasks(true);
+    std::atomic<bool> done{false};
+    Activity::get().expectTask(Activity::TASK_START_RANK);
+    std::thread task([&]() {
+        Activity::get().setTaskThread();
+        (void)Activity::get().enter(Activity::TASK_START_RANK);
+        body();
+        done.store(true);
+        Activity::get().abandon();
+    });
+    control.startInternalTicker(10);
+    ASSERT_TRUE(control.execLine("{\"op\": \"step\", \"ticks\": " + std::to_string(ticks) + "}", error));
+    for (int i = 0; i < 10000 && !(done.load() && control.paused()); i++) {
+        ::usleep(1000);
+    }
+    EXPECT_TRUE(done.load()) << "after " << control.tick() << " ticks";
+    control.stopInternalTicker();
+    task.join();
+}
+
+std::int64_t simulatedMs() {
+    return static_cast<std::int64_t>(Control::get().simTimeNs() / 1000000ull - Control::DEFAULT_EPOCH * 1000ull);
+}
+
+}  // namespace
+
+TEST_F(HostClock, InSteppedTimeATaskSleepsInSimulatedTime) {
+    std::vector<std::int64_t> at;
+    const double took = millisecondsOf([&]() {
+        asSteppedTask(400, [&]() {
+            const auto mark = [&at]() { at.push_back(simulatedMs()); };
+            (void)::usleep(20000);
+            mark();
+            (void)::sleep(2);
+            mark();
+            const struct timespec request = {1, 500000000};
+            struct timespec remain = {7, 7};
+            EXPECT_EQ(::nanosleep(&request, &remain), 0);
+            EXPECT_EQ(ns(remain), 0);
+            mark();
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            mark();
+            // Until a time of its wall clock, and of its monotonic clock
+            struct timespec until = {static_cast<time_t>(Control::DEFAULT_EPOCH) + 10, 0};
+            EXPECT_EQ(::clock_nanosleep(CLOCK_REALTIME, TIMER_ABSTIME, &until, nullptr), 0);
+            mark();
+            const struct timespec tenSeconds = {10, 0};
+            EXPECT_EQ(::clock_nanosleep(CLOCK_MONOTONIC, 0, &tenSeconds, nullptr), 0);
+            mark();
+        });
+    });
+    EXPECT_EQ(at, (std::vector<std::int64_t>{20, 2020, 3520, 3550, 10000, 20000}));
+    EXPECT_LT(took, 5000.0) << "20 simulated seconds";
+}
+
+TEST_F(HostClock, InSteppedTimeAPollingLoopTimesOutInSimulatedTime) {
+    // while (steady_clock::now() < deadline) { look; sleep }: the most common wait of a driver
+    std::int64_t steady = 0;
+    std::int64_t periodic = 0;
+    int looks = 0;
+    int cycles = 0;
+    const double took = millisecondsOf([&]() {
+        asSteppedTask(300, [&]() {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (std::chrono::steady_clock::now() < deadline) {
+                looks++;
+                (void)::usleep(10000);
+            }
+            steady = simulatedMs();
+            // A cycle kept on absolute times of the monotonic clock
+            struct timespec next = {0, 0};
+            (void)clock_gettime(CLOCK_MONOTONIC, &next);
+            for (; cycles < 100; cycles++) {
+                next.tv_nsec += 100000000;
+                next.tv_sec += next.tv_nsec / SECOND;
+                next.tv_nsec %= SECOND;
+                (void)::clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, nullptr);
+            }
+            periodic = simulatedMs();
+        });
+    });
+    // What the host takes to compute it counts too, so not to the look
+    EXPECT_LE(steady, 5010);
+    EXPECT_GT(steady, 5010 - static_cast<std::int64_t>(took));
+    EXPECT_LE(periodic - steady, 10001);
+    EXPECT_GT(periodic - steady, 10000 - static_cast<std::int64_t>(took));
+    EXPECT_LT(took, 4000.0) << "15 simulated seconds";
+}
+
+TEST_F(HostClock, InSteppedTimeATimedWaitOfATaskEnds) {
+    bool given = true;
+    const double took = millisecondsOf([&]() {
+        asSteppedTask(20, [&]() {
+            (void)::sleep(1);  // its monotonic clock is a second ahead of the host's by now
+            std::mutex mutex;
+            std::condition_variable never;
+            std::unique_lock<std::mutex> lock(mutex);
+            given = never.wait_for(lock, std::chrono::milliseconds(150), []() { return false; });
+        });
+    });
+    EXPECT_FALSE(given);
+    EXPECT_GT(took, 20.0);
+    EXPECT_LT(took, 3000.0);
+}
+
+TEST_F(HostClock, AThreadThatIsNoTaskReadsAndSleepsByTheHost) {
+    Control& control = Control::get();
+    control.setTickPeriod(1000000000);
+    control.setStepped(true);
+    const std::int64_t before = monotonicNs();
+    control.onTick();
+    control.onTick();
+    EXPECT_LT(monotonicNs() - before, SECOND) << "two simulated seconds do not move it";
+    EXPECT_GT(millisecondsOf([]() { (void)::usleep(30000); }), 29.0);
 }
 
 TEST_F(HostClock, WhatEscapesTheWrappersCannotSetTheHostsClock) {

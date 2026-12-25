@@ -17,6 +17,8 @@
 #include <thread>
 #include <vector>
 
+#include <Fw/Types/String.hpp>
+#include <Os/Queue.hpp>
 #include <Wsts/Core/Activity.hpp>
 #include <Wsts/Core/Control.hpp>
 #include <Wsts/VxWorks/Kernel.hpp>
@@ -633,4 +635,52 @@ TEST_F(RealTime, SteppedTimeRepeatsAndATickWaitsForTheTasksItWakes) {
         all += entry + " ";
     }
     std::printf("stepped run: %s\n", all.c_str());
+}
+
+TEST_F(RealTime, InSteppedTimeAHandlerThatWaitsInTheShimDoesNotHoldItsTickUp) {
+    // An active component whose handler calls taskDelay(): it goes on in a later tick, and
+    // the messages that came meanwhile wait behind it
+    Control& control = Control::get();
+    std::string error;
+    control.stopInternalTicker();
+    EXPECT_TRUE(eventually([]() { return Kernel::get().clockPending() == 0; }));
+    EXPECT_TRUE(control.execLine(R"({"op": "pause"})", error));
+    control.setStepLimit(1000);
+    control.setStepped(true);
+    control.startInternalTicker(60);
+    Os::Queue queue;
+    ASSERT_EQ(queue.create(0, Fw::String("driver"), 10, sizeof(int)), Os::QueueInterface::Status::OP_OK);
+    std::atomic<int> handled{0};
+    std::function<void()> dispatch = [&]() {
+        for (;;) {
+            int value = 0;
+            FwSizeType size = 0;
+            FwQueuePriorityType priority = 0;
+            (void)queue.receive(reinterpret_cast<U8*>(&value), sizeof(value), Os::QueueInterface::BLOCKING, size, priority);
+            if (value < 0) {
+                return;
+            }
+            taskDelay(5);
+            handled++;
+        }
+    };
+    const auto send = [&queue](int value) {
+        (void)queue.send(reinterpret_cast<const U8*>(&value), sizeof(value), 0, Os::QueueInterface::BLOCKING);
+    };
+    const TASK_ID task = spawn("tDispatch", 100, &dispatch);
+    const std::uint64_t from = control.tick();
+    send(1);
+    send(2);
+    send(3);
+    EXPECT_TRUE(control.execLine(R"({"op": "step", "ticks": 40})", error));
+    EXPECT_TRUE(eventually([&control, from]() { return control.paused(); }, std::chrono::seconds(20)));
+    EXPECT_EQ(control.stuck(), "");
+    EXPECT_EQ(control.tick(), from + 40);
+    EXPECT_EQ(handled.load(), 3);
+    send(-1);
+    EXPECT_TRUE(eventually([=]() { return finished(task); }));
+    queue.teardown();
+    control.setStepped(false);
+    control.setStepLimit(10000);
+    EXPECT_TRUE(control.execLine(R"({"op": "resume"})", error));
 }

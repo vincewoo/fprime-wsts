@@ -140,6 +140,12 @@ version, unset `JAVA_HOME` so the bundled JRE is used.
   the host (`hostwait.py`, the Time section of the report; warnings only with
   `time.mode: stepped`). Framework components are not read: a new one that waits on the
   host goes in `hostwait.FRAMEWORK`.
+- What blocks in stepped time (`docs/stepped-time.md`, "What blocks, sleeps or spins"): a task's sleep
+  is simulated time (`Control::delay`), and its work is parked meanwhile (`Activity::park`). A
+  thread found blocked in the kernel with the turn loses it (`Activity::watch`). So a wait of the
+  toolkit's own on a thread that may have the turn (an answer over a socket, a condition variable)
+  needs an `Activity::OwnWait`, or a slow host changes the order of a run. Toolkit code on a task
+  thread reads a `steady_clock` that runs ahead with simulated time, and sleeps in simulated time.
 - Lockstep (`run <system> --stepped`, `WstsSystem.set_stepped/step`; phase 4 of
   `docs/stepped-time.md`): an element with `Control::lockstep()` takes a tick only when
   granted (`Control::grant`, the bridge's `advance`, which is handled outside the

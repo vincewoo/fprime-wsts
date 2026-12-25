@@ -32,5 +32,6 @@ register_fprime_ut(
         Wsts_Core
         Wsts_VxWorks
     CHOOSES_IMPLEMENTATIONS
+        Wsts_Os_Queue
         Wsts_Os_Task
 )

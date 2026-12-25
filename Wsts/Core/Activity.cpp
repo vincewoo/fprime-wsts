@@ -5,53 +5,268 @@
 #include <Wsts/Core/Activity.hpp>
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+
+#if defined(__linux__)
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 namespace Wsts {
 
 namespace {
-thread_local std::uint64_t t_scopes = 0;  // scopes this thread holds
 thread_local std::uint64_t t_rank = Activity::SIMULATION_RANK;  // rank this thread last took the turn with
 
-// Pieces of work handed to this thread (hold()). A thread that ends while it holds some
-// gives them up: nothing else would.
-struct Held {
-    std::uint64_t count = 0;
-    ~Held() {
-        while (count > 0) {
-            count--;
-            Activity::get().end();
+constexpr std::chrono::milliseconds WATCH_PERIOD(4);
+constexpr unsigned BLOCKED_LOOKS = 5;    // looks in a row that find a thread blocked in the same wait
+constexpr unsigned BLOCKED_AGAIN = 2;    // ... for a thread that was found blocked before
+constexpr unsigned STALLED_LOOKS = 25;   // ... that find nothing able to go on
+constexpr std::int64_t AGAIN_LIMIT_MS = 100;  // the turn limit of a thread that has reached it before
+
+//! What a thread is doing, as the kernel sees it
+struct HostState {
+    bool known = false;
+    bool sleeping = false;       // waiting in the kernel, not running or ready to
+    std::uint64_t waits = 0;     // how often it has waited: the same number is the same wait
+    long call = -1;              // the system call it waits in; -1: not known
+};
+
+HostState hostState(long tid) {
+    HostState state;
+#if defined(__linux__)
+    const std::string base = "/proc/self/task/" + std::to_string(tid) + "/";
+    std::FILE* file = std::fopen((base + "status").c_str(), "r");
+    if (file == nullptr) {
+        return state;
+    }
+    char line[256];
+    while (std::fgets(line, sizeof(line), file) != nullptr) {
+        char letter = 0;
+        unsigned long long count = 0;
+        if (std::sscanf(line, "State: %c", &letter) == 1) {
+            state.sleeping = letter == 'S';
+            state.known = true;
+        } else if (std::sscanf(line, "voluntary_ctxt_switches: %llu", &count) == 1) {
+            state.waits = count;
         }
     }
-};
-thread_local Held t_held;
-thread_local bool t_task = false;  // a task of flight software, which holds what it is handed
+    (void)std::fclose(file);
+    if (state.sleeping) {
+        file = std::fopen((base + "syscall").c_str(), "r");
+        if (file != nullptr) {
+            if (std::fgets(line, sizeof(line), file) != nullptr && line[0] >= '0' && line[0] <= '9') {
+                state.call = std::strtol(line, nullptr, 10);
+            }
+            (void)std::fclose(file);
+        }
+    }
+#else
+    (void)tid;
+#endif
+    return state;
+}
+
+//! It waits for the clock alone, and comes back by itself
+bool waitsForClock(long call) {
+    bool is = false;
+#if defined(SYS_nanosleep)
+    is = is || call == SYS_nanosleep;
+#endif
+#if defined(SYS_clock_nanosleep)
+    is = is || call == SYS_clock_nanosleep;
+#endif
+    (void)call;
+    return is;
+}
+
+//! It waits for another thread (a lock, a semaphore, a condition variable)
+bool waitsForThread(long call) {
+#if defined(SYS_futex)
+    return call == SYS_futex;
+#else
+    (void)call;
+    return false;
+#endif
+}
+
+std::string callName(long call) {
+    if (call < 0) {
+        return "a system call";
+    }
+    if (waitsForThread(call)) {
+        return "a lock, semaphore or condition variable another thread has to give";
+    }
+    if (waitsForClock(call)) {
+        return "a sleep";
+    }
+#if defined(SYS_read)
+    if (call == SYS_read) {
+        return "read";
+    }
+#endif
+#if defined(SYS_recvfrom)
+    if (call == SYS_recvfrom) {
+        return "recv";
+    }
+#endif
+#if defined(SYS_poll)
+    if (call == SYS_poll) {
+        return "poll";
+    }
+#endif
+#if defined(SYS_ppoll)
+    if (call == SYS_ppoll) {
+        return "poll";
+    }
+#endif
+#if defined(SYS_select)
+    if (call == SYS_select) {
+        return "select";
+    }
+#endif
+#if defined(SYS_pselect6)
+    if (call == SYS_pselect6) {
+        return "select";
+    }
+#endif
+    return "system call " + std::to_string(call);
+}
 }  // namespace
+
+// What the watch on the turn needs to know of a thread. Changed by the thread itself, except
+// where the lock of the turn is named
+struct Activity::ThreadInfo {
+    std::string name;                        // set before the thread first takes the turn
+    long tid = 0;
+    bool task = false;                       // a task of flight software, which holds what it is handed
+    std::atomic<std::uint64_t> held{0};      // pieces handed to it (hold()); the watch may end them
+    std::atomic<std::uint64_t> scopes{0};    // scopes it is in
+    std::atomic<std::uint64_t> handling{0};  // messages it handles
+    std::atomic<std::uint32_t> ownWaits{0};  // waits of the simulation's own it is in (OwnWait)
+    std::atomic<bool> outside{false};        // the turn was taken away from it (lock of the turn)
+    bool blockedBefore = false;              // ... at some time, because it blocked (lock of the turn)
+    bool keptBefore = false;                 // ... because it kept it too long (lock of the turn)
+
+    bool working() const { return scopes.load() > 0 || handling.load() > 0; }
+};
+
+// A thread that ends while it holds work gives it up, and is no longer looked at
+struct Activity::ThreadGuard {
+    ThreadInfo* info = nullptr;
+    ~ThreadGuard();
+};
+
+namespace {
+thread_local void* t_info = nullptr;  // plain: destructors of other thread-local objects may still ask
+}
+
+Activity::ThreadInfo& Activity::info() {
+    if (t_info == nullptr) {
+        thread_local ThreadGuard guard;
+        ThreadInfo* created = new ThreadInfo;
+#if defined(__linux__)
+        created->tid = static_cast<long>(::syscall(SYS_gettid));
+#endif
+        guard.info = created;
+        t_info = created;
+    }
+    return *static_cast<ThreadInfo*>(t_info);
+}
+
+Activity::ThreadGuard::~ThreadGuard() {
+    if (info == nullptr) {
+        return;
+    }
+    Activity& activity = Activity::get();
+    activity.releaseHeld();
+    {
+        std::lock_guard<std::mutex> lock(activity.m_turnMutex);
+        activity.rejoinLocked(*info);
+        if (activity.m_ownerInfo == info) {
+            activity.m_ownerInfo = nullptr;  // it ends with the turn: abandon() gives that up
+        }
+    }
+    t_info = nullptr;
+    delete info;
+}
 
 std::uint64_t Activity::rank() const {
     return t_rank;
 }
 
 void Activity::hold() {
-    if (t_task) {
-        t_held.count++;
+    ThreadInfo& self = info();
+    if (self.task) {
+        self.held++;
     } else {
         this->end();
     }
 }
 
 void Activity::setTaskThread() {
-    t_task = true;
+    info().task = true;
 }
 
 void Activity::releaseHeld() {
-    while (t_held.count > 0) {
-        t_held.count--;
+    for (std::uint64_t held = info().held.exchange(0); held > 0; held--) {
         this->end();
     }
 }
 
 std::uint64_t Activity::held() const {
-    return t_held.count;
+    return info().held.load();
+}
+
+bool Activity::taskThread() const {
+    return info().task;
+}
+
+void Activity::setThreadName(const std::string& name) {
+    ThreadInfo& self = info();
+    std::lock_guard<std::mutex> lock(m_turnMutex);
+    self.name = name;
+}
+
+void Activity::handling(int change) {
+    if (change > 0) {
+        info().handling++;
+    } else {
+        info().handling--;
+    }
+}
+
+Activity::Parked Activity::park() {
+    Parked parked;
+    ThreadInfo& self = info();
+    if (!self.task) {
+        return parked;
+    }
+    const ParkQueues queues = m_parkQueues.load();
+    if (queues != nullptr) {
+        parked.queues = queues();
+    }
+    parked.scopes = self.scopes.load();
+    for (std::uint64_t i = 0; i < parked.scopes; i++) {
+        this->end();
+    }
+    return parked;
+}
+
+void Activity::unpark(Parked& parked) {
+    for (; parked.scopes > 0; parked.scopes--) {
+        this->begin();
+    }
+    const UnparkQueues queues = m_unparkQueues.load();
+    if (parked.queues != nullptr && queues != nullptr) {
+        queues(parked.queues);
+        parked.queues = nullptr;
+    }
+}
+
+void Activity::setQueueParking(ParkQueues park, UnparkQueues unpark) {
+    m_unparkQueues.store(unpark);
+    m_parkQueues.store(park);
 }
 
 Activity& Activity::get() {
@@ -79,7 +294,8 @@ void Activity::end() {
 
 std::uint64_t Activity::pendingElsewhere() const {
     const std::uint64_t pending = m_pending.load();
-    return pending > t_scopes ? pending - t_scopes : 0;
+    const std::uint64_t own = info().scopes.load();
+    return pending > own ? pending - own : 0;
 }
 
 bool Activity::waitQuiescent(std::chrono::milliseconds timeout) {
@@ -109,6 +325,10 @@ void Activity::setExclusive(bool exclusive) {
     {
         std::lock_guard<std::mutex> lock(m_turnMutex);
         m_exclusive.store(exclusive);
+        if (exclusive && !m_watching) {
+            m_watching = true;  // for the rest of the process: it rests while this is off
+            std::thread([this]() { this->watch(); }).detach();
+        }
     }
     m_turn.notify_all();
 }
@@ -146,7 +366,9 @@ bool Activity::tasksSettled() {
         return false;
     }
     for (const Contender* other : m_contenders) {
-        if (other->rank >= TASK_START_RANK && other->rank < TASK_RANK) {
+        // One that waits for something (a delay in its routine, before it ever came to a
+        // queue) has begun, whatever its rank
+        if (other->ready == nullptr && other->rank >= TASK_START_RANK && other->rank < TASK_RANK) {
             return false;  // a task that has not begun yet
         }
     }
@@ -170,6 +392,7 @@ void Activity::poke() {
 void Activity::releaseLocked() {
     if (m_depth > 0 && m_owner == std::this_thread::get_id() && --m_depth == 0) {
         m_owner = std::thread::id();
+        m_ownerInfo = nullptr;
     }
 }
 
@@ -199,6 +422,9 @@ bool Activity::grantedLocked(const Contender* self) {
 
 bool Activity::enter(std::uint64_t rank) {
     const bool starting = rank >= TASK_START_RANK && rank < TASK_RANK;
+    if (starting) {
+        t_rank = rank;  // also when it does not take the turn: the mode may change while it runs
+    }
     if (!m_exclusive.load() && !starting) {
         return false;
     }
@@ -229,8 +455,7 @@ bool Activity::enter(std::uint64_t rank) {
         m_turn.notify_all();
         return false;
     }
-    m_owner = std::this_thread::get_id();
-    m_depth = 1;
+    this->takeLocked();
     t_rank = rank;
     return true;
 }
@@ -249,6 +474,7 @@ void Activity::abandon() {
         if (m_depth > 0 && m_owner == std::this_thread::get_id()) {
             m_depth = 0;
             m_owner = std::thread::id();
+            m_ownerInfo = nullptr;
         }
     }
     m_turn.notify_all();
@@ -261,6 +487,7 @@ bool Activity::awaitTurn(std::uint64_t rank, const Ready& ready) {
     if (m_depth > 0 && m_owner == std::this_thread::get_id()) {
         m_depth = 0;
         m_owner = std::thread::id();
+        m_ownerInfo = nullptr;
     }
     if (!m_exclusive.load()) {
         lock.unlock();
@@ -277,10 +504,195 @@ bool Activity::awaitTurn(std::uint64_t rank, const Ready& ready) {
         m_turn.notify_all();
         return false;
     }
-    m_owner = std::this_thread::get_id();
-    m_depth = 1;
+    this->takeLocked();
     t_rank = rank;
     return true;
+}
+
+// ----------------------------------------------------------------------
+// The watch on the turn
+// ----------------------------------------------------------------------
+
+void Activity::takeLocked() {
+    m_owner = std::this_thread::get_id();
+    m_ownerInfo = &info();
+    m_depth = 1;
+    m_turns++;
+    this->rejoinLocked(*m_ownerInfo);
+}
+
+void Activity::rejoinLocked(ThreadInfo& thread) {
+    if (thread.outside.exchange(false)) {
+        m_outside.erase(std::remove(m_outside.begin(), m_outside.end(), &thread), m_outside.end());
+    }
+}
+
+void Activity::passOnLocked(ThreadInfo& thread, const std::string& why) {
+    m_owner = std::thread::id();
+    m_ownerInfo = nullptr;
+    m_depth = 0;
+    thread.outside.store(true);
+    m_outside.push_back(&thread);
+    const std::string name = thread.name.empty() ? "a thread of the simulation" : thread.name;
+    if (++m_passedOn[name] == 1) {
+        std::fprintf(stderr, "[WSTS] stepped time: %s %s, and the turn goes on without it. What it does until it "
+                             "next waits for a message is not in a fixed order: two runs may differ\n",
+                     name.c_str(), why.c_str());
+    }
+}
+
+bool Activity::outsideTurn() const {
+    return info().outside.load();
+}
+
+std::string Activity::turnPassedOn() {
+    std::lock_guard<std::mutex> lock(m_turnMutex);
+    std::string text;
+    for (const auto& entry : m_passedOn) {
+        text += (text.empty() ? "" : ", ") + entry.first + " (" + std::to_string(entry.second) + ")";
+    }
+    return text;
+}
+
+std::string Activity::blockedThreads() {
+    std::lock_guard<std::mutex> lock(m_turnMutex);
+    std::string text;
+    for (const ThreadInfo* thread : m_outside) {
+        if (!thread->working()) {
+            continue;  // a loop of its own: no tick waits for it
+        }
+        const HostState state = hostState(thread->tid);
+        text += (text.empty() ? "" : ", ") + (thread->name.empty() ? "a thread of the simulation" : thread->name) +
+                (state.known && !state.sleeping ? " is still running" : " is blocked in the host (" + callName(state.call) + ")");
+    }
+    if (m_ownerInfo != nullptr && m_ownerInfo != t_info) {
+        text += (text.empty() ? "" : ", ") +
+                (m_ownerInfo->name.empty() ? "a thread of the simulation" : m_ownerInfo->name) + " has the turn";
+    }
+    return text;
+}
+
+std::uint32_t Activity::turnDepth() {
+    std::lock_guard<std::mutex> lock(m_turnMutex);
+    return m_depth > 0 && m_owner == std::this_thread::get_id() ? m_depth : 0;
+}
+
+void Activity::restoreTurn(std::uint32_t depth) {
+    std::lock_guard<std::mutex> lock(m_turnMutex);
+    if (depth > 0 && m_depth > 0 && m_owner == std::this_thread::get_id()) {
+        m_depth = depth;
+    }
+}
+
+void Activity::setWatcher(Watcher watcher) {
+    std::lock_guard<std::mutex> lock(m_turnMutex);
+    m_watcher = std::move(watcher);
+}
+
+bool Activity::stalledLocked() const {
+    if (m_pending.load() == 0 || m_depth != 0 || m_holdTasks.load() || !m_expected.empty()) {
+        return false;
+    }
+    for (const Contender* contender : m_contenders) {
+        if (contender->ready == nullptr || (*contender->ready)()) {
+            return false;
+        }
+    }
+    for (const ThreadInfo* thread : m_outside) {
+        if (thread->working()) {
+            const HostState state = hostState(thread->tid);
+            if (!state.sleeping || (state.call >= 0 && !waitsForThread(state.call))) {
+                return false;  // it runs, or it waits for the host and will come back
+            }
+        }
+    }
+    return true;
+}
+
+void Activity::watch() {
+    std::uint64_t turn = 0;    // the turn looked at last
+    std::uint64_t waits = 0;   // ... and the wait its thread was found in
+    unsigned blocked = 0;      // looks in a row that found it there
+    unsigned stalled = 0;
+    std::uint64_t total = 0;
+    auto since = std::chrono::steady_clock::now();  // when this turn was first seen
+    std::unique_lock<std::mutex> lock(m_turnMutex);
+    for (;;) {
+        if (!m_exclusive.load()) {
+            turn = 0;
+            blocked = stalled = 0;
+            m_turn.wait(lock, [this]() { return m_exclusive.load(); });
+        }
+        lock.unlock();
+        std::this_thread::sleep_for(WATCH_PERIOD);
+        lock.lock();
+        if (!m_exclusive.load()) {
+            continue;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (m_depth == 0 || m_ownerInfo == nullptr) {
+            blocked = 0;
+            turn = 0;
+        } else if (m_turns != turn) {
+            turn = m_turns;
+            blocked = 0;
+            since = now;
+        } else {
+            // The same turn as at the last look. The kernel is asked with the lock released:
+            // the thread may give the turn up meanwhile, and is then left alone
+            const long tid = m_ownerInfo->tid;
+            lock.unlock();
+            const HostState state = hostState(tid);
+            lock.lock();
+            if (m_turns == turn && m_ownerInfo != nullptr && m_ownerInfo->ownWaits.load() > 0) {
+                blocked = 0;
+                since = now;
+            } else if (m_turns == turn && m_depth != 0 && m_ownerInfo != nullptr) {
+                ThreadInfo& owner = *m_ownerInfo;
+                // A sleep in the middle of work ends by itself, and what comes after it is in
+                // order: it keeps the turn (a task's own sleep is simulated time, Control::delay)
+                const bool counts = state.sleeping && !(waitsForClock(state.call) && (owner.working() || !owner.task));
+                blocked = counts ? (blocked > 0 && state.waits == waits ? blocked + 1 : 1) : 0;
+                waits = state.waits;
+                const std::int64_t kept = std::chrono::duration_cast<std::chrono::milliseconds>(now - since).count();
+                const std::int64_t limit = m_turnLimitMs.load();
+                std::string why;
+                if (blocked >= (owner.blockedBefore ? BLOCKED_AGAIN : BLOCKED_LOOKS)) {
+                    owner.blockedBefore = true;
+                    why = "is blocked in the host (" + callName(state.call) + ")";
+                } else if (!m_contenders.empty() && kept >= (owner.keptBefore ? std::min(limit, AGAIN_LIMIT_MS) : limit)) {
+                    owner.keptBefore = true;
+                    why = "has run for " + std::to_string(kept) + " ms without waiting for a message";
+                }
+                if (!why.empty()) {
+                    this->passOnLocked(owner, why);
+                    // A task in a loop of its own has nothing a tick has to wait for
+                    const std::uint64_t held = owner.working() ? 0 : owner.held.exchange(0);
+                    blocked = 0;
+                    turn = 0;
+                    lock.unlock();
+                    m_turn.notify_all();
+                    for (std::uint64_t i = 0; i < held; i++) {
+                        this->end();
+                    }
+                    lock.lock();
+                }
+            }
+        }
+        const bool same = m_total.load() == total;
+        total = m_total.load();
+        stalled = (this->stalledLocked() && same) ? stalled + 1 : 0;
+        const bool report = stalled >= STALLED_LOOKS;
+        if (report) {
+            stalled = 0;
+        }
+        const Watcher watcher = m_watcher;
+        lock.unlock();
+        if (watcher) {
+            watcher(report);
+        }
+        lock.lock();
+    }
 }
 
 void Activity::reset() {
@@ -290,7 +702,14 @@ void Activity::reset() {
         m_holdTasks.store(false);
         m_expected.clear();
         m_owner = std::thread::id();
+        m_ownerInfo = nullptr;
         m_depth = 0;
+        for (ThreadInfo* thread : m_outside) {
+            thread->outside.store(false);
+        }
+        m_outside.clear();
+        m_passedOn.clear();
+        m_turnLimitMs.store(5000);
     }
     m_turn.notify_all();
     m_pending.store(0);
@@ -300,8 +719,16 @@ void Activity::reset() {
     m_quiet.notify_all();
 }
 
+Activity::OwnWait::OwnWait() {
+    info().ownWaits++;
+}
+
+Activity::OwnWait::~OwnWait() {
+    info().ownWaits--;
+}
+
 Activity::Scope::Scope() : m_entered(false) {
-    t_scopes++;
+    info().scopes++;
     Activity::get().begin();  // outstanding from here, also while it waits for the turn
     m_entered = Activity::get().enter();
 }
@@ -311,7 +738,7 @@ Activity::Scope::~Scope() {
         Activity::get().leave();
     }
     Activity::get().end();
-    t_scopes--;
+    info().scopes--;
 }
 
 }  // namespace Wsts

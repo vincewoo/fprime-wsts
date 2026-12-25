@@ -136,8 +136,10 @@ register_fprime_ut(
     DEPENDS
         Fw_Types
         Wsts_Core
+        Wsts_Os_CountedQueue
         Wsts_Os_SimTask
     CHOOSES_IMPLEMENTATIONS
+        Wsts_Os_Queue
         Wsts_Os_Task
 )
 register_fprime_ut(
@@ -255,6 +257,7 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
         sem_timedwait sem_clockwait pthread_cond_timedwait pthread_cond_clockwait
         pthread_mutex_timedlock pthread_mutex_clocklock pthread_rwlock_timedrdlock
         pthread_rwlock_timedwrlock clock_nanosleep
+        nanosleep usleep sleep _ZNSt6chrono3_V212steady_clock3nowEv
     )
     list(TRANSFORM WSTS_HOST_CLOCK_WRAPPED PREPEND "--wrap=")
     list(JOIN WSTS_HOST_CLOCK_WRAPPED "," WSTS_HOST_CLOCK_WRAP_OPTIONS)

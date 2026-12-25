@@ -21,22 +21,24 @@ from typing import Callable, Dict, Iterable, List, Optional, Tuple
 from . import flight_cmake
 
 #: What a kind of call does in stepped time, from least to most serious. `effect` is what
-#: it costs: `slower` (the same result each time, later), `not_repeatable` (two stepped
+#: it costs: `simulated` (nothing: it waits in simulated time), `not_repeatable` (two stepped
 #: runs no longer record the same bytes), `may_stall` (a tick may never finish).
 KINDS: Dict[str, dict] = {
     "sleeps": {
-        "title": "sleeps on the wall clock",
-        "effect": "slower",
-        "stepped": "It waits for the host's clock, not for simulated time, and keeps the turn meanwhile: two "
-                   "runs still give the same result, each as slowly as the sleeps add up. `Os::Task::delay` "
-                   "is no different yet.",
+        "title": "sleeps",
+        "effect": "simulated",
+        "stepped": "A task sleeps in simulated time: it is woken at its instant, in the tick that lies in, and a "
+                   "handler that sleeps past the end of its tick overruns it, as in flight. A handler that runs on "
+                   "the thread of the tick itself (a passive component a passive rate group calls) sleeps on the "
+                   "host's clock: the same result each time, later.",
     },
     "host_clock": {
         "title": "reads the host's clock",
         "effect": "not_repeatable",
         "stepped": "What is computed from it (time stamps, time-outs, rates) follows the host, not the "
                    "simulated time flight software is given, and differs from run to run: two stepped runs "
-                   "no longer record the same bytes. Simulated time comes from `Os::RawTime`, the time "
+                   "no longer record the same bytes. (The monotonic clock of a task runs ahead with simulated time, "
+                   "so a loop that sleeps until a time-out ends when it should.) Simulated time comes from `Os::RawTime`, the time "
                    "port or the wall clock (`CLOCK_REALTIME`, `gettimeofday`, `time`, "
                    "`std::chrono::system_clock`, which a simulated deployment gives flight software's own "
                    "clock); simulation code can ask `Wsts::Control::flightTime()`.",
@@ -65,13 +67,14 @@ KINDS: Dict[str, dict] = {
     "waits_for_thread": {
         "title": "waits for another thread",
         "effect": "may_stall",
-        "stepped": "In stepped time one thread runs at a time. A handler that waits for another task to give "
-                   "it something waits for ever: the tick does not finish, and is reported stuck after "
-                   "`WSTS_STEP_LIMIT_MS`. A blocking send to a full queue is the one wait that lets go of "
-                   "the turn.",
+        "stepped": "In stepped time one thread runs at a time. A handler that waits for another task is found "
+                   "blocked after some 20 ms of host time, and the others go on (`turn_passed_on` in `status`): "
+                   "slow, and not in a fixed order. Where what it waits for comes only with a later tick, the tick "
+                   "does not finish, and is reported stuck after `WSTS_STEP_LIMIT_MS`. A blocking send to a "
+                   "full queue lets go of the turn by itself.",
     },
 }
-EFFECTS = ("slower", "not_repeatable", "may_stall")
+EFFECTS = ("simulated", "not_repeatable", "may_stall")
 
 # A call of a free function: not a member (`.x(`, `->x(`) and not another scope's (`Foo::x(`),
 # though `::x(` is the global one
@@ -125,7 +128,7 @@ FRAMEWORK: Dict[str, Tuple[str, str]] = {
     "Drv.Udp": ("waits_on_io", "a socket driver: its receive task waits in recv() between messages"),
     "Drv.PosixUartDriver": ("waits_on_io", "a serial driver: its receive task waits in read() on the device"),
     "Drv.LinuxGpioDriver": ("waits_on_io", "a GPIO driver: its interrupt task waits in poll() on the line"),
-    "Svc.LinuxTimer": ("sleeps", "ticks by the wall clock, and does not take its ticks from the stepper"),
+    "Svc.LinuxTimer": ("host_clock", "ticks by the wall clock, and does not take its ticks from the stepper"),
     "Svc.SystemResources": ("host_state", "processor and memory use, read from the host"),
 }
 
@@ -254,7 +257,7 @@ def describe(entries: Iterable[Entry], rel: Callable[[Path], str]) -> List[dict]
 
 ROLE_NAMES = {"flight": "flight code", "surrogate": "a surrogate of the simulation project",
               "simulator": "a simulator", "framework": "framework"}
-EFFECT_NAMES = {"slower": "slower", "not_repeatable": "not repeatable", "may_stall": "may stall a tick"}
+EFFECT_NAMES = {"simulated": "simulated time", "not_repeatable": "not repeatable", "may_stall": "may stall a tick"}
 
 
 def _count(number: int) -> str:
@@ -273,8 +276,9 @@ def verdict(listed: List[dict]) -> str:
     if counts["not_repeatable"]:
         parts.append(f"{_count(counts['not_repeatable'])} keep{'s' if counts['not_repeatable'] == 1 else ''} two "
                      "stepped runs from recording the same bytes")
-    if counts["slower"]:
-        parts.append(f"{_count(counts['slower'])} only make{'s' if counts['slower'] == 1 else ''} stepped runs slower")
+    if counts["simulated"]:
+        parts.append(f"{_count(counts['simulated'])} sleep{'s' if counts['simulated'] == 1 else ''} in simulated time, "
+                     "which stepped time serves")
     many = len(listed) != 1
     return (f"{_count(len(listed)).capitalize()} module{'s' if many else ''} of this deployment do{'' if many else 'es'} something that "
             "waits on the host: "
@@ -288,7 +292,7 @@ def warning(item: dict) -> str:
     shown = "; ".join(f"{c['call']} at {c['file']}:{c['line']}" for c in calls[:3])
     shown += f" and {len(calls) - 3} more" if len(calls) > 3 else ""
     what = item.get("known") or shown
-    consequences = " ".join(KINDS[kind]["stepped"] for kind in item["kinds"] if KINDS[kind]["effect"] != "slower") \
+    consequences = " ".join(KINDS[kind]["stepped"] for kind in item["kinds"] if KINDS[kind]["effect"] != "simulated") \
         or KINDS["sleeps"]["stepped"]
     return (f"time.mode is stepped, and {who} ({', '.join(item['components'])}, {ROLE_NAMES[item['role']]}) "
             f"{' and '.join(KINDS[k]['title'] for k in item['kinds'])}: {what}. {consequences} Substitute it, "

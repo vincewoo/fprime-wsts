@@ -45,6 +45,7 @@
 
 #include <ctime>
 
+#include <Wsts/Core/Activity.hpp>
 #include <Wsts/Core/Bus.hpp>
 
 namespace Wsts {
@@ -127,6 +128,7 @@ struct SimStatus {
     bool counting = false;       //!< the deployment's queues count outstanding work (Wsts_Os_Queue)
     std::uint64_t activity = 0;  //!< work flight software has been given and not finished
     std::uint64_t work = 0;      //!< pieces of work since start-up
+    std::string turnPassedOn;    //!< stepped time: threads that blocked with the turn, and how often
     std::uint64_t busyTicks = 0; //!< ticks taken while work of an earlier one was outstanding
     std::uint64_t lateTicks = 0; //!< real time: ticks taken after the next was already due (the host fell behind)
     bool stepped = false;        //!< stepped time: a tick is taken when the last one is finished
@@ -248,11 +250,30 @@ class Control : public BusObserver {
     static std::uint64_t hostRealtimeNs();
     using HostClockReader = int (*)(clockid_t, struct timespec*);
     static void setHostClockReader(HostClockReader reader);
+    //! Stepped time: a task of flight software waits `nanoseconds` of simulated time
+    //! (Os::Task::delay, and the C library's sleeps in a deployment). It is woken at its
+    //! instant, in the tick that instant lies in, and the tick waits for what it does then; a
+    //! handler that waits past the end of a tick does not keep that tick from finishing. At
+    //! once false, and nothing waited, where time is not stepped for the calling thread: in
+    //! real time, on a thread that is no task or that runs outside the turn, before the
+    //! first tick is asked for and once the deployment is stopping. The caller then waits for
+    //! the host's clock.
+    bool delay(std::uint64_t nanoseconds);
+    //! Shortest delay in simulated time: what a kernel's timer makes of a shorter one
+    static constexpr std::uint64_t SHORTEST_DELAY_NS = 50000;
+    //! How far the monotonic clock of flight software's tasks is ahead of the host's: the
+    //! simulated time that has been stepped. A loop that sleeps until such a clock reaches a
+    //! time-out then ends when as much simulated time has passed. Never decreases.
+    std::uint64_t monotonicAheadNs();
     //! Longest a tick may take to finish in stepped time before it is reported and the
     //! simulation pauses (wall-clock milliseconds)
-    void setStepLimit(std::uint32_t milliseconds) { m_stepLimitMs.store(milliseconds); }
+    void setStepLimit(std::uint32_t milliseconds);
     //! Where the work of a tick that did not finish is; empty when none has been stuck
     std::string stuck();
+    //! Wait until flight software has finished what it was given and, in stepped time, the
+    //! tick being taken is finished: between two of the instants within a tick (cycles, ends of
+    //! delays) nothing is outstanding either. False if the time came first.
+    bool waitQuiescent(std::chrono::milliseconds timeout);
     //! How long the ticks taken in stepped time took in host time
     TickTimes tickTimes();
 
@@ -394,6 +415,33 @@ class Control : public BusObserver {
     void notifyListeners(bool paused);
     void grantClocks();
     bool waitFinished(Clock::time_point limit);
+    //! Simulated time since start-up, to the cycle or delay being issued within the tick
+    std::uint64_t instantNs() const;
+    struct Sleeper {
+        std::uint64_t dueNs = 0;
+        std::uint64_t order = 0;  //!< among those due at one instant
+        Activity::Parked parked;
+        std::atomic<bool> woken{false};
+    };
+    //! The delay that ends first, if it ends before `beforeNs`
+    bool nextSleeper(std::uint64_t beforeNs, std::uint64_t& dueNs);
+    //! Wake the task whose delay ends first. False when none is waiting.
+    bool wakeSleeper();
+    //! Whether a tick source that brackets its ticks is there to end a delay
+    bool stepperPresent() const;
+    void watch(bool stalled);
+    bool awaitTickOpen(std::uint64_t periodUs, Clock::time_point& next, const std::atomic<bool>& quit);
+    std::mutex m_sleepMutex;
+    std::vector<Sleeper*> m_sleepers;
+    std::uint64_t m_sleeps = 0;
+    std::atomic<std::uint64_t> m_instantNs{0};     //!< last cycle or delay issued within a tick
+    std::atomic<bool> m_awaiting{false};           //!< the tick source is in awaitTick()
+    std::atomic<std::int64_t> m_lastAwait{0};      //!< ... or left it then (steady clock, ns)
+    std::atomic<bool> m_tickTaken{false};          //!< ... which let a tick be taken that has not finished
+    std::atomic<bool> m_cutSaid{false};
+    std::atomic<std::uint64_t> m_ahead{0};         //!< monotonicAheadNs() so far
+    std::atomic<std::int64_t> m_aheadBase{0};      //!< taken from the simulated time for it
+    std::atomic<std::uint64_t> m_pacedNs{0};       //!< host time waited to keep the pace of stepped time
     //! Wait until nothing is outstanding and every task that was started has come to its
     //! queue (Activity::tasksSettled()). False if the limit came first.
     bool waitSettled(Clock::time_point limit);

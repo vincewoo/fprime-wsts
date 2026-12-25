@@ -70,7 +70,7 @@ runs record the same bytes, as long as nothing in the deployment waits on the ho
 
 ## Code that waits on the host
 
-Stepped time sees what flight software does through the OSAL. Code that sleeps, reads the
+Stepped time sees what flight software does through the OSAL, and the C library's sleeps. Code that reads the
 host's clock, starts a thread of its own, waits for another thread or blocks on a device
 works around it. Each generated `wsts-report.md` has a **Time** section that lists such
 code in the components the deployment builds, read from their sources, with what each
@@ -78,11 +78,11 @@ costs in stepped time:
 
 | What the code does | In stepped time |
 |---|---|
-| Sleeps on the wall clock | The same result, more slowly: the sleep holds the turn |
-| Reads the host's clock, or the host's state | Two runs differ; time stamps and time-outs follow the host |
+| Sleeps (`Os::Task::delay`, `usleep`, `nanosleep`, `std::this_thread::sleep_for`, …) | A task sleeps in simulated time, and is woken at its instant. On the thread of the tick itself (a passive component a passive rate group calls) it is a sleep of the host: the same result, more slowly |
+| Reads the host's monotonic clock, or the host's state | Two runs differ. A task's monotonic clock runs ahead of the host's by the simulated time stepped, so a loop that sleeps until a time-out ends when it should |
 | Waits on a device or socket | What arrives lands in whichever tick is being taken |
 | Starts a thread outside `Os::Task` | Its work is not counted and does not wait for the turn: two runs differ |
-| Waits for another thread from a handler | The tick never finishes, and is reported stuck |
+| Waits for another thread from a handler | Found blocked after some 20 ms of host time, and the other tasks go on: the order is not fixed any more. If only a later tick brings what it waits for, the tick does not finish and is reported stuck |
 
 The list is read from text, so it shows calls whether or not a run reaches them, and does
 not see a wait reached through another module. `fprime-wsts survey` gives the same list

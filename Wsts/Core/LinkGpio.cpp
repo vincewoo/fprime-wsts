@@ -41,6 +41,7 @@ bool unixAddress(const std::string& path, sockaddr_un& address) {
 bool writeFully(int fd, const std::uint8_t* data, std::size_t size) {
     std::size_t done = 0;
     while (done < size) {
+        const Activity::OwnWait wait;
         const ssize_t sent = ::send(fd, data + done, size - done, MSG_NOSIGNAL);
         if (sent <= 0) {
             return false;
@@ -89,6 +90,7 @@ std::string LinkGpio::deliverDue(std::uint64_t beforeNs, std::chrono::steady_clo
     std::string late;
     {
         std::unique_lock<std::mutex> lock(m_inboxMutex);
+        const Activity::OwnWait wait;
         if (!m_arrived.wait_until(lock, limit, [this]() { return m_received >= m_expected; })) {
             late = "link " + m_name + ": " + std::to_string(m_received) + " of the " + std::to_string(m_expected) +
                    " messages the other element sent had arrived";
