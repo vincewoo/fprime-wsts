@@ -314,6 +314,9 @@ the bridge, and send commands and read events and telemetry through its GDS, as 
 pytest python/tests
 ```
 
+That takes about half an hour, one test at a time. With `pip install pytest-xdist`, `-n auto --dist worksteal` runs
+them on every core.
+
 ```bash
 fprime-util generate --ut && (cd Wsts/Core && fprime-util check) && (cd Wsts/Os && fprime-util check) && (cd Wsts/VxWorks && fprime-util check)
 ```

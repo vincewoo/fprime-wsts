@@ -10,7 +10,7 @@ place to keep that guidance up to date:
 
 ## Additions for Claude Code
 
-Running part of the Python suite (the whole of `pytest python/tests` takes about ten minutes):
+Running part of the Python suite (the whole of `pytest python/tests -n auto --dist worksteal` takes about ten minutes on four cores):
 
 ```bash
 pytest python/tests/test_manifest.py
