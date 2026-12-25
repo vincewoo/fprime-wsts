@@ -1,6 +1,6 @@
 # Your First Simulation
 
-The repository has one example, *Mission*, and it uses every part of the toolkit. In this
+The repository's main example, *Mission*, uses nearly every part of the toolkit. In this
 tutorial you generate, build and run it, then command it from the ground system and from
 Python, inject a fault, and watch the flight software respond.
 
@@ -28,7 +28,7 @@ from opcode `0x20000000` up through the hub to the payload computer.
 **Payload** is a Linux single-board computer with no ground link of its own. It has an IMU
 and a power monitor on one I2C bus, a converter on SPI, a serial temperature sensor, a
 heater pin and an over-temperature switch, an FPGA block behind memory-mapped registers,
-and a camera.
+a sun sensor on SpaceWire, and a camera.
 
 The example is split the way your own project will be:
 

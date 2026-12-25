@@ -1,7 +1,12 @@
-# The example: Mission
+# The examples
 
-One example exercises everything the toolkit does. It is a spacecraft with two flight
-computers joined by an F´ `GenericHub` over Ethernet, and its simulation:
+The repository has two: **Mission**, which exercises nearly everything the toolkit does, and
+[**MultiDrop**](#multidrop-a-shared-serial-line), several boards on one shared serial line.
+
+## Mission
+
+A spacecraft with two flight computers joined by an F´ `GenericHub` over Ethernet, and its
+simulation:
 
 ```
 ground  <--TCP-->  Cdh (VxWorks)  <==hub over Ethernet==>  Payload (Linux)
@@ -25,11 +30,11 @@ definition that both entry points check.
 
 **`Payload`** is a Linux single-board computer with no ground link: its commands, events
 and telemetry all travel through the hub. It has an IMU and a power monitor on one I2C
-bus, the library's serial temperature sensor on a UART, a heater pin and an
+bus, a converter on SPI, the library's serial temperature sensor on a UART, a heater pin and an
 over-temperature switch, an FPGA housekeeping block behind memory-mapped registers, a sun
 sensor on a SpaceWire link, and an instrument. Its timer ticks at 20 Hz, Cdh's at 10 Hz.
 
-## Build and run
+### Build and run
 
 ```bash
 fprime-wsts generate examples/mission-sim/wsts-system.yaml
@@ -65,7 +70,7 @@ fprime-wsts build examples/mission-sim/wsts/CdhRadio
 D=examples/mission-sim/wsts/CdhRadio; pytest tests/e2e-radio -p fprime_wsts.pytest_plugin --wsts-deployment $D --wsts-gds --dictionary $D/build-artifacts/Linux/Cdh/dict/CdhTopologyDictionary.json
 ```
 
-## Where each feature is
+### Where each feature is
 
 | Feature | In the example | End-to-end test |
 |---|---|---|
@@ -116,7 +121,7 @@ D=examples/mission-sim/wsts/CdhRadio; pytest tests/e2e-radio -p fprime_wsts.pyte
 | The fidelity report | `mission-sim/wsts/Mission/<element>/wsts-report.md` | Python tests |
 | A ground link that is not a socket, carried to the GDS by a ground relay, with a model between | `cdh-radio.yaml` (`wsts/CdhRadio`, a deployment of its own): Cdh's `comDriver` replaced by `Wsts.SimByteStream` on `radio`, `Sim::Transceiver` (`mission-sim/Models`) the device there and the flight side of the relay's endpoint `radioGround` (`ground_relay: {endpoint, model}`) | `tests/e2e-radio/test_ground_relay.py` (commands and telemetry, a fault on the relay's endpoint, a GDS command journaled and restored) |
 
-## The second example: MultiDrop, a shared serial line
+## MultiDrop: a shared serial line
 
 A flight computer and three small boards on one half-duplex serial line (RS-485-like), each
 board running flight software of its own:
@@ -151,7 +156,7 @@ checks that only the addressed board answers, a board cut off by
 fault on `pwrbus` reaches every board.
 
 What the examples do not show is covered by the Python tests instead: a manifest kept
-inside the flight project (`test_generate.py`), `control: none`, SPI, surrogates with other
+inside the flight project (`test_generate.py`), `control: none`, surrogates with other
 port names, `cmake.include_early`, statements of the flight root `CMakeLists.txt` that
 are reported and not carried over, modules that link SDK files, the assert that
 `fprime-wsts run` resolves (`test_flight_shapes.py`), and `BUILD_TESTING` set for the whole

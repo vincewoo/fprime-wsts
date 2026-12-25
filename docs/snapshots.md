@@ -200,7 +200,7 @@ reproduced by the elements themselves, as lockstep already guarantees.
 
 ```bash
 fprime-wsts run wsts/MyDeployment --stepped --journal      # a run that can be snapshotted
-fprime-wsts ctl wsts/MyDeployment snapshot path=after-boot  # between two ticks
+fprime-wsts snapshot wsts/MyDeployment after-boot          # between two ticks
 fprime-wsts run wsts/MyDeployment --from after-boot --gds   # paused at that tick
 ```
 
@@ -239,8 +239,8 @@ for fault in campaign:
 
 ## What to decide
 
-*Settled: 1 on request, with `time.journal` for a default; 2 through the toolkit, though no
-ground command is journaled yet ([above](#phases-2-to-4-what-is-built)); 3 yes, and built;
+*Settled: 1 on request, with `time.journal` for a default; 2 through a ground relay
+only ([above](#phases-2-to-4-what-is-built)); 3 yes, and built;
 4 systems too.*
 
 1. **Journal always, or on request?** Always (every stepped run can be snapshotted later)

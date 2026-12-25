@@ -50,7 +50,7 @@ which manifest key settles it: `generate` names ambiguous instances and unmatche
 
     What answers behind the surrogates: [device models](device-models.md),
     [dynamics simulators](dynamics.md) in the loop, [register blocks and interrupts](registers.md),
-    [simulators as F´ components](simulators.md), and
+    [SpaceWire](spacewire.md), [simulators as F´ components](simulators.md), and
     [your own surrogates](surrogates.md).
 
 -   :material-gamepad-variant-outline:{ .lg .middle } **Operating a simulation**
@@ -58,7 +58,7 @@ which manifest key settles it: `generate` names ambiguous instances and unmatche
     ---
 
     [Control and fault injection](control.md),
-    [scenarios, recording and replay](scenarios.md), and
+    [scenarios, recording and replay](scenarios.md), [snapshots](snapshots.md), and
     [testing with pytest](testing.md).
 
 -   :material-sitemap-outline:{ .lg .middle } **Larger projects**

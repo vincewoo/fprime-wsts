@@ -1,7 +1,7 @@
-# Stepped Time (design draft)
+# Stepped Time (design)
 
-**Status: phases 0 to 4 are built (stepped time is experimental).** It is item 1 of the
-[roadmap](design.md#roadmap). The choices under [What to decide](#what-to-decide) were
+**Status: phases 0 to 4 are built (stepped time is experimental).** How to use it is in the user guide
+([Stepped time](user-guide/control.md#stepped-time-experimental)). The choices under [What to decide](#what-to-decide) were
 settled as recommended. [Phase 0: what it showed](#phase-0-what-it-showed) has the results
 of the spike, and one correction to the design that came out of it;
 [Phase 1](#phase-1-what-is-built), [Phase 2](#phase-2-what-is-built),
@@ -46,7 +46,7 @@ Stepped mode is chosen per run, not per build where that can be had (see
 
 - **Not the flight scheduler.** Priorities, preemption and a rate group overrunning into
   the next cycle are properties of the target's scheduler. Stepped time removes the
-  overlap instead of reproducing it. [fidelity.md](fidelity.md) will say so.
+  overlap instead of reproducing it ([fidelity.md](fidelity.md)).
 - **Not a single-threaded execution.** Within one tick, several active components may
   still run at once on separate host threads. What is fixed is the set of work in each
   tick, and with the bus serialised (below) the order of bus transactions. Two components
@@ -435,7 +435,8 @@ What it is **not**:
   races it: pause the system first, then step it.
 - **An element restarted in the middle** comes back with its link counts at zero: the
   other end then waits for messages that will not come, and the tick is reported stuck.
-- **No merged recording.** Each element records its own, at its own ticks.
+- **No common tick in a recording.** Each element records its own, at its own ticks;
+  `--record-merged` puts them in one file without sorting them by time.
 - **Python device models** answer between instants, whenever their process gets to it,
   except those attached as I2C, SPI or register devices, which answer within the
   transaction.
