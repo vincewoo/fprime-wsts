@@ -1,0 +1,13 @@
+name: Set up F Prime and fprime-wsts
+description: Python, the F Prime tools and fprime-wsts, for a job that has checked out the repository with its submodules
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Install F Prime tools and fprime-wsts
+      shell: bash
+      run: pip install -r lib/fprime/requirements.txt -e './python[mcp]' pytest pytest-xdist jsonschema

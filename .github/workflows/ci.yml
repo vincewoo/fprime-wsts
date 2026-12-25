@@ -5,10 +5,39 @@ on:
     branches: [main]
   pull_request:
 
+env:
+  # The FPP tools are short runs of a JVM, started hundreds of times. Without the optimizing
+  # compiler and the parallel collector each takes as long but half the CPU, so that as many
+  # can run at once as there are cores.
+  JAVA_TOOL_OPTIONS: -XX:TieredStopAtLevel=1 -XX:+UseSerialGC
+
 jobs:
-  test:
+  python:
+    name: Python tests (${{ matrix.shard }} of 3)
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: ./.github/actions/setup
+
+      # Every third test file, so that a new file is in one of the jobs without being listed
+      - name: Python tests (manifest, patching, bridge client, generator)
+        run: |
+          files=$(ls python/tests/test_*.py | awk 'NR % 3 == ${{ matrix.shard }} % 3')
+          echo "$files"
+          pytest $files -n auto --dist worksteal --durations=15
+
+  core:
+    name: Generated examples and C++ unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -17,15 +46,7 @@ jobs:
       - name: Check out googletest for the F Prime unit-test build
         run: git -C lib/fprime submodule update --init --depth 1 googletest
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install F Prime tools and fprime-wsts
-        run: pip install -r lib/fprime/requirements.txt -e './python[mcp]' pytest jsonschema
-
-      - name: Python tests (manifest, patching, bridge client, generator)
-        run: pytest python/tests
+      - uses: ./.github/actions/setup
 
       - name: Generated example is up to date
         run: |
@@ -43,43 +64,56 @@ jobs:
           (cd Wsts/Os && fprime-util check -j"$(nproc)")
           (cd Wsts/VxWorks && fprime-util check -j"$(nproc)")
 
-      - name: Build the simulated Mission system (a VxWorks and a Linux computer joined by a hub)
-        run: fprime-wsts build examples/mission-sim/wsts/Mission
+  e2e:
+    name: End-to-end tests, ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # A VxWorks and a Linux computer joined by a hub
+          - name: Mission system
+            id: mission
+            tests: tests/e2e
+            directory: examples/mission-sim/wsts/Mission
+            options: --wsts-system examples/mission-sim/wsts/Mission
+            dictionary: wsts-logs/MissionDictionary.json
+          # Cdh with a radio-like ground link
+          - name: ground relay
+            id: radio
+            tests: tests/e2e-radio
+            directory: examples/mission-sim/wsts/CdhRadio
+            options: --wsts-deployment examples/mission-sim/wsts/CdhRadio --wsts-auto-ports
+            dictionary: build-artifacts/Linux/Cdh/dict/CdhTopologyDictionary.json
+          # A host and three boards on one shared serial line
+          - name: bus link
+            id: multidrop
+            tests: tests/e2e-multidrop
+            directory: examples/multidrop-sim/wsts/MultiDrop
+            options: --wsts-system examples/multidrop-sim/wsts/MultiDrop --wsts-auto-ports
+            dictionary: wsts-logs/MultiDropDictionary.json
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
 
-      - name: End-to-end tests, Mission system
+      - uses: ./.github/actions/setup
+
+      - name: Build
+        run: fprime-wsts build ${{ matrix.directory }}
+
+      - name: End-to-end tests
         run: |
-          D=examples/mission-sim/wsts/Mission
-          pytest tests/e2e -p fprime_wsts.pytest_plugin \
-            --wsts-system "$D" --wsts-gds \
-            --dictionary "$D/wsts-logs/MissionDictionary.json"
-
-      - name: Build Cdh with a radio-like ground link (a ground relay)
-        run: fprime-wsts build examples/mission-sim/wsts/CdhRadio
-
-      - name: End-to-end tests, ground relay
-        run: |
-          D=examples/mission-sim/wsts/CdhRadio
-          pytest tests/e2e-radio -p fprime_wsts.pytest_plugin \
-            --wsts-deployment "$D" --wsts-gds --wsts-auto-ports \
-            --dictionary "$D/build-artifacts/Linux/Cdh/dict/CdhTopologyDictionary.json"
-
-      - name: Build the multi-drop system (a host and three boards on one shared serial line)
-        run: fprime-wsts build examples/multidrop-sim/wsts/MultiDrop
-
-      - name: End-to-end tests, bus link
-        run: |
-          D=examples/multidrop-sim/wsts/MultiDrop
-          pytest tests/e2e-multidrop -p fprime_wsts.pytest_plugin \
-            --wsts-system "$D" --wsts-gds --wsts-auto-ports \
-            --dictionary "$D/wsts-logs/MultiDropDictionary.json"
+          pytest ${{ matrix.tests }} -p fprime_wsts.pytest_plugin \
+            ${{ matrix.options }} --wsts-gds \
+            --dictionary "${{ matrix.directory }}/${{ matrix.dictionary }}"
 
       - name: Keep simulation logs when something fails
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: wsts-logs
+          name: wsts-logs-${{ matrix.id }}
           path: |
-            examples/mission-sim/wsts/Mission/wsts-logs
-            examples/mission-sim/wsts/CdhRadio/wsts-logs
-            examples/multidrop-sim/wsts/MultiDrop/wsts-logs
-            !examples/mission-sim/wsts/Mission/wsts-logs/*Dictionary*.json
+            ${{ matrix.directory }}/wsts-logs
+            !${{ matrix.directory }}/wsts-logs/*Dictionary*.json
