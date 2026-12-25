@@ -186,12 +186,17 @@ receives, `both` cuts the link. A bus by its name is faulted at its master (`hos
 `boards_to_host`); `<bus>.<board>` at that board's end (`host_to_board`, `board_to_host`).
 
 In pytest, `--wsts-system <dir> --wsts-gds` starts the system for the session, and the
-`wsts_system` fixture is a `WstsSystem` (add `--wsts-stepped` to start the system in
-lockstep, held until a test steps it):
+`wsts_system` fixture is a `WstsSystem`:
 
 ```bash
 D=my-mission-sim/wsts/Mission; pytest tests -p fprime_wsts.pytest_plugin --wsts-system $D --wsts-gds --dictionary $D/wsts-logs/MissionDictionary.json
 ```
+
+Add `--wsts-stepped` to start the system in lockstep. It then stands still until a test calls
+`wsts_system.step()`: commands are taken, but no reply crosses a link, no time-out runs down and
+nothing reaches the GDS, so a test that only waits fails. To run tests written for real time in
+lockstep too, step the system in the background while they wait, as the `conducted` fixture of
+`tests/e2e-multidrop/conftest.py` does.
 
 ## Things to know
 

@@ -93,6 +93,7 @@ jobs:
             directory: examples/multidrop-sim/wsts/MultiDrop
             options: --wsts-system examples/multidrop-sim/wsts/MultiDrop --wsts-auto-ports
             dictionary: wsts-logs/MultiDropDictionary.json
+            stepped: true
     steps:
       - uses: actions/checkout@v4
         with:
@@ -107,6 +108,14 @@ jobs:
         run: |
           pytest ${{ matrix.tests }} -p fprime_wsts.pytest_plugin \
             ${{ matrix.options }} --wsts-gds \
+            --dictionary "${{ matrix.directory }}/${{ matrix.dictionary }}"
+
+      # The same tests on simulated time, against the same build
+      - name: End-to-end tests in stepped time
+        if: matrix.stepped
+        run: |
+          pytest ${{ matrix.tests }} -p fprime_wsts.pytest_plugin \
+            ${{ matrix.options }} --wsts-gds --wsts-stepped \
             --dictionary "${{ matrix.directory }}/${{ matrix.dictionary }}"
 
       - name: Keep simulation logs when something fails
