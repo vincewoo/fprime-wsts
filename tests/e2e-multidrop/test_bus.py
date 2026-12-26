@@ -77,6 +77,41 @@ def test_a_board_cut_off_by_a_fault_is_silent_and_the_others_answer(gds, wsts_sy
     gds.assert_event("Host.busMaster.ReplyReceived", args=[2, None], timeout=T)
 
 
+def test_a_reply_that_takes_too_long_on_the_line_is_too_late(gds, wsts_system):
+    # At 10 baud a frame of 40 bits is four seconds on the line: longer than the host waits
+    wsts_system.set_link_timing("pwrbus.nodeB", baud=10)
+    try:
+        ping(gds, 2)
+        gds.assert_event("Host.busMaster.ReplyTimeout", args=[2, None], timeout=T)
+        assert wsts_system["nodeB"].model_get("link.pwrbus.nodeB", "baud") == "10"
+        assert wsts_system["nodeB"].status()["link_traffic"]["pwrbus.nodeB"]["queue_us"] > 0
+        gds.assert_event("Host.busMaster.FrameDropped", args=[2, True, None], timeout=T)
+    finally:
+        wsts_system.set_link_timing("pwrbus.nodeB", baud=115200)
+    gds.clear_histories()
+    ping(gds, 2)
+    gds.assert_event("Host.busMaster.ReplyReceived", args=[2, None], timeout=T)
+
+
+def test_boards_that_answer_at_once_garble_each_other(gds, wsts_system):
+    def garbled():
+        traffic = wsts_system["host"].status()["link_traffic"]
+        return sum(traffic[f"pwrbus.{board}"]["collisions"] for board in ("nodeA", "nodeB"))
+
+    before = garbled()
+    # Two boards that take a second over a frame talk over each other, however far apart they start
+    wsts_system.set_link_timing("pwrbus", baud=40)
+    try:
+        for board in ("nodeA", "nodeB"):
+            wsts_system[board].inject_bytes("busUart", frame(BOARDS[board], 1, reply=False))
+        deadline = time.monotonic() + T
+        while garbled() < before + 2:
+            assert time.monotonic() < deadline, "the host heard two garbled replies"
+            time.sleep(0.1)
+    finally:
+        wsts_system.set_link_timing("pwrbus", baud=115200)
+
+
 def test_a_fault_on_the_bus_reaches_every_board(gds, wsts_system):
     wsts_system.fault_set("pwrbus", "drop", direction="host_to_boards")
     before = {board: traffic(wsts_system, board)[0] for board in BOARDS}

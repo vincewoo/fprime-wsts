@@ -56,10 +56,16 @@ SYSTEM_KEYS = {"system", "ground", "elements", "links", "output", "dynamics", "m
 # The options of fprime-merge-dictionary that `merge` passes on (--prefix takes a value and is not offered)
 MERGE_OPTIONS = ("--permissive", "--prefer-primary", "--namespace-all", "--no-namespace")
 ELEMENT_KEYS = {"manifest", "bridge", "ids", "gds", "env"}
-LINK_KEYS = {"name", "kind", "a", "b", "wait"}
+# The timing of a link's line (Wsts/Core/LinkTiming.hpp), and of a bus's
+TIMING_KEYS = ("baud", "bits_per_byte", "latency_ms", "tx_buffer")
+BUS_TIMING_KEYS = ("duplex", "collisions")
+LINK_KEYS = {"name", "kind", "a", "b", "wait", *TIMING_KEYS, *BUS_TIMING_KEYS}
 LINK_KINDS = {"bytestream", "gpio", "datagram", "bus"}
 # When `fprime-wsts run` takes a bus to be up: every board connected to the master, or one
 BUS_WAITS = ("all", "any")
+BUS_DUPLEXES = ("half", "full")
+MAX_BAUD = 10**12
+MAX_LATENCY_MS = 24 * 3600 * 1000
 FIRST_BRIDGE_PORT = 50100
 ELEMENT_NAME = re.compile(r"[A-Za-z_]\w*")
 LINK_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*")
@@ -91,6 +97,15 @@ class LinkSpec:
     # A bus: every board end, in the order given, and when the bus counts as up
     boards: List[Tuple[str, str]] = field(default_factory=list)
     wait: str = "all"
+    # The timing of the line, as given: `baud`, `bits_per_byte`, `latency_ms`, `tx_buffer`, and for a bus
+    # `duplex` and `collisions`. Empty: what is sent has arrived at once.
+    timing: Dict[str, object] = field(default_factory=dict)
+
+    @property
+    def line(self) -> str:
+        """The line the ends of a bus share and collide on, or an empty string"""
+        shared = self.kind == "bus" and self.timing.get("baud") and self.timing.get("collisions", True)
+        return self.name if shared else ""
 
     def branch(self, board: str) -> str:
         """The name of a bus's point-to-point link to the board in element `board`"""
@@ -137,6 +152,37 @@ def find_project(start: Path) -> Path:
         if (directory / "settings.ini").is_file():
             return directory
     raise WstsError(f"no F Prime project (settings.ini) found at or above {start}")
+
+
+def parse_timing(entry: dict, kind: str, where: str) -> Dict[str, object]:
+    """The timing a link's entry gives its line, checked"""
+    found = {key: entry[key] for key in (*TIMING_KEYS, *BUS_TIMING_KEYS) if key in entry}
+    if kind == "gpio" and set(found) - {"latency_ms"}:
+        raise WstsError(f"{where}: a gpio link takes 'latency_ms' only, not '{next(k for k in found if k != 'latency_ms')}'")
+    for key in BUS_TIMING_KEYS:
+        if key in found and kind != "bus":
+            raise WstsError(f"{where}: '{key}' is for a link of kind bus")
+
+    def whole(key: str, lowest: int, highest: int) -> None:
+        value = found.get(key)
+        if key in found and (isinstance(value, bool) or not isinstance(value, int) or not lowest <= value <= highest):
+            raise WstsError(f"{where}: '{key}' is a whole number from {lowest} to {highest}, not {value!r}")
+
+    whole("baud", 1, MAX_BAUD)
+    whole("bits_per_byte", 1, 64)
+    whole("tx_buffer", 0, 2**32)
+    latency = found.get("latency_ms")
+    if "latency_ms" in found and (isinstance(latency, bool) or not isinstance(latency, (int, float))
+                                  or not 0 <= latency <= MAX_LATENCY_MS):
+        raise WstsError(f"{where}: 'latency_ms' is a number of milliseconds from 0 to {MAX_LATENCY_MS}, not {latency!r}")
+    if "duplex" in found and found["duplex"] not in BUS_DUPLEXES:
+        raise WstsError(f"{where}: 'duplex' is one of {', '.join(BUS_DUPLEXES)}, not {found['duplex']!r}")
+    if "collisions" in found and not isinstance(found["collisions"], bool):
+        raise WstsError(f"{where}: 'collisions' must be true or false")
+    for key in ("bits_per_byte", "tx_buffer", *BUS_TIMING_KEYS):
+        if key in found and "baud" not in found:
+            raise WstsError(f"{where}: '{key}' needs 'baud': without one, messages take no time on the line")
+    return found
 
 
 def is_system_manifest(path: Path) -> bool:
@@ -249,6 +295,7 @@ def parse_system(data: dict, path: Optional[Path] = None) -> SystemManifest:
             if "wait" in entry:
                 raise WstsError(f"{where}: link '{name}': 'wait' is for a link of kind bus")
             link = LinkSpec(name=name, kind=kind, a=end(name, "a", entry["a"]), b=end(name, "b", entry["b"]))
+        link.timing = parse_timing(entry, kind, f"{where}: link '{name}'")
         if not LINK_NAME.fullmatch(link.name):
             raise WstsError(f"{where}: link name '{link.name}' may only contain letters, digits, '_' and '-'")
         if link.name in names or any(link.name == other.name for other in system.links):
@@ -296,20 +343,21 @@ def _element_manifests(system: SystemManifest) -> Dict[str, Manifest]:
         # The system's environment for the element wins over its manifest's (run.env)
         manifest.run_env = {**manifest.run_env, **element.env}
         for link in system.links:
+            timing = dict(timing=link.timing, line=link.line)
             if link.kind == "bus":
                 if link.a[0] == element.name:
                     manifest.links.append(LinkEnd(link=link.name, kind="bus", instance=link.a[1], role="master",
                                                   peer=", ".join(".".join(board) for board in link.boards),
-                                                  branches=[board for board, _ in link.boards]))
+                                                  branches=[board for board, _ in link.boards], **timing))
                 for board, instance in link.boards:
                     if board == element.name:
                         manifest.links.append(LinkEnd(link=link.branch(board), kind="bus", instance=instance,
-                                                      role="connect", peer=".".join(link.a)))
+                                                      role="connect", peer=".".join(link.a), **timing))
                 continue
             for (name, instance), role, peer in ((link.a, "listen", link.b), (link.b, "connect", link.a)):
                 if name == element.name:
                     manifest.links.append(LinkEnd(link=link.name, kind=link.kind, instance=instance, role=role,
-                                                  peer=".".join(peer)))
+                                                  peer=".".join(peer), **timing))
         manifests[element.name] = manifest
     return manifests
 
@@ -490,6 +538,8 @@ def generate_system(system: SystemManifest, output: Optional[Path] = None, check
                            "endpoint": endpoints[element][link.name]["endpoint"]}
                     for side, (element, _) in (("a", link.a), ("b", link.b))
                 },
+                # Written only when given, so descriptions of links without it stay as they were
+                **({"timing": link.timing} if link.timing else {}),
             }
             for link in system.links if link.name not in dropped and link.kind != "bus"
         ] + [
@@ -501,6 +551,7 @@ def generate_system(system: SystemManifest, output: Optional[Path] = None, check
                 "bus": link.name,
                 "a": end_description(link.a[0], link.name),
                 "b": end_description(board, link.branch(board)),
+                **({"timing": link.timing} if link.timing else {}),
             }
             for link in system.links if link.kind == "bus" and link.name not in dropped
             for board, _ in link.boards if link.branch(board) not in dropped

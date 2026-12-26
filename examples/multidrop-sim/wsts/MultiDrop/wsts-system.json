@@ -53,6 +53,9 @@
         "element": "nodeA",
         "instance": "Board.busUart",
         "endpoint": "busUart"
+      },
+      "timing": {
+        "baud": 115200
       }
     },
     {
@@ -68,6 +71,9 @@
         "element": "nodeB",
         "instance": "Board.busUart",
         "endpoint": "busUart"
+      },
+      "timing": {
+        "baud": 115200
       }
     },
     {
@@ -83,6 +89,9 @@
         "element": "nodeC",
         "instance": "Board.busUart",
         "endpoint": "busUart"
+      },
+      "timing": {
+        "baud": 115200
       }
     }
   ],

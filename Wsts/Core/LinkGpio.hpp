@@ -23,7 +23,6 @@
 #define WSTS_CORE_LINK_GPIO_HPP
 
 #include <atomic>
-#include <condition_variable>
 #include <deque>
 #include <mutex>
 #include <string>
@@ -34,6 +33,7 @@
 #include <Wsts/Core/Control.hpp>
 #include <Wsts/Core/Link.hpp>
 #include <Wsts/Core/LinkRegistry.hpp>
+#include <Wsts/Core/LinkTiming.hpp>
 
 namespace Wsts {
 
@@ -48,6 +48,7 @@ class LinkGpio : public Model, public GpioDevice, public Inbound, public LinkEnd
     LinkGpio& operator=(const LinkGpio&) = delete;
 
     bool set(const std::string& key, const std::string& value) override;
+    bool get(const std::string& key, std::string& value) override;
     //! Bus side: flight software wrote the pin at end `a`. Sends one message.
     void onWrite(bool level) override;
     std::string deliverDue(std::uint64_t beforeNs, std::chrono::steady_clock::time_point limit) override;
@@ -64,15 +65,18 @@ class LinkGpio : public Model, public GpioDevice, public Inbound, public LinkEnd
 
     //! Levels sent to the peer (or waiting for it, in lockstep), and received from it
     std::uint64_t sent() const override { return m_sent.load(); }
-    std::uint64_t received() const override;
+    std::uint64_t received() const override { return m_inbox.received(); }
     //! Lockstep: this many messages will have arrived before the next tick takes what is due
-    void expect(std::uint64_t received) override;
+    void expect(std::uint64_t received) override { m_inbox.expect(received); }
 
     //! LinkEnd: how the bridge and the conductor see this link
     bool isUp() const override { return m_up.load(); }
     const std::string& name() const override { return m_name; }
 
   private:
+    //! Hand a level that has arrived to flight software
+    void deliver(const Bytes& data);
+    void deliverArrived();
     void run();
     int listenSocket();
     int connectSocket();
@@ -80,10 +84,10 @@ class LinkGpio : public Model, public GpioDevice, public Inbound, public LinkEnd
     void serve(int fd);
     bool readFully(int fd, std::uint8_t* data, std::size_t size);
     //! Write one message (m_sendMutex held). False if the peer is not there.
-    bool writeMessage(std::uint64_t timeNs, bool level);
+    bool writeMessage(const LinkStamp& stamp, bool level);
 
     struct Message {
-        std::uint64_t timeNs;  //!< simulated time it was sent at
+        LinkStamp stamp;
         bool level;
     };
 
@@ -101,11 +105,8 @@ class LinkGpio : public Model, public GpioDevice, public Inbound, public LinkEnd
     int m_fd = -1;
     std::deque<Message> m_outbox;  //!< lockstep: sent before the peer was connected
 
-    mutable std::mutex m_inboxMutex;  //!< the three below
-    std::condition_variable m_arrived;
-    std::deque<Message> m_inbox;  //!< lockstep: arrived, not yet due
-    std::uint64_t m_received = 0;
-    std::uint64_t m_expected = 0;
+    LinkInbox m_inbox;  //!< arrived, not yet delivered: one level byte each
+    LinkTimer m_timer;  //!< a wire has a latency only
 };
 
 }  // namespace Wsts

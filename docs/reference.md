@@ -846,6 +846,11 @@ links:
     a: cdh.hubDriver             # <element>.<instance>: a byte stream driver instance;
                                  # qualified names work too (cdh.RadioLink.uart)
     b: payload.hubDriver
+    baud: 115200                 # the line's timing, all optional (see "Link timing" in systems.md): bits a second,
+    bits_per_byte: 10            # bits on the line per byte (default 10, a UART's 8N1),
+    latency_ms: 2.5              # propagation; the only one a gpio link takes,
+    tx_buffer: 65536             # bytes that may wait for the line at an end before a message is lost
+                                 # (a bus also: duplex: half or full, collisions: true or false)
 ```
 
 An instance at the end of a link is substituted even if no catalog entry replaces its
@@ -863,7 +868,7 @@ sensor what it sees. They go to `wsts-system.json`, and the system's conductor s
 
 A `datagram` link carries the same traffic over connectionless Unix datagram sockets: a
 `Wsts::LinkDatagram` model instead of `Wsts::LinkByteStream`, one `sendto()` per message
-(length, `Control::elapsedNs()`, bytes), each end bound at
+(length, the times it is on the line and has arrived at, bytes), each end bound at
 `<WSTS_LINK_DIR>/<link>.a.sock` (`a`) and `<link>.b.sock` (`b`) — `address` and
 `address_b` set the two paths. It has no connection: a send with no peer's socket is
 dropped in real time and held in an outbox in lockstep. Faults, recording and replay apply
@@ -1021,7 +1026,7 @@ Newline-delimited JSON. A client sends `{"id": n, "op": …}` and receives
 
 | `op` | Purpose |
 |---|---|
-| `status` | Tick, run state, fault and scenario state, bus counters, endpoint names, and `links` / `links_up` (link ends of a system element, and how many have a connected peer: a datagram link counts in `links` and never in `links_up`). Also what flight software has been given and not finished: `counting` (the deployment's queue counts it), `activity` (messages waiting for a task or being handled, and work of the simulation's own threads, now), `work` (the total since start-up) and `busy_ticks` (ticks taken while work of an earlier one was outstanding). `exchange_in_grant`: `advance` takes a plant's actions and queries (an element built by an older toolkit lacks it, and the conductor asks it separately). For stepped time: `lockstep`, `settled` (start-up has settled), `turn_passed_on` (the threads that blocked in the host in the middle of the run and were passed over, `<task> (<times>), …`; absent when there were none), `stuck` (where the work of a tick that did not finish is), and for each link `link.<name>.sent` and `link.<name>.received`, the messages its end sent (or holds for a peer not yet connected, in lockstep) and received (`WstsBridge.status()` gathers them into `link_traffic`) |
+| `status` | Tick, run state, fault and scenario state, bus counters, endpoint names, and `links` / `links_up` (link ends of a system element, and how many have a connected peer: a datagram link counts in `links` and never in `links_up`). Also what flight software has been given and not finished: `counting` (the deployment's queue counts it), `activity` (messages waiting for a task or being handled, and work of the simulation's own threads, now), `work` (the total since start-up) and `busy_ticks` (ticks taken while work of an earlier one was outstanding). `exchange_in_grant`: `advance` takes a plant's actions and queries (an element built by an older toolkit lacks it, and the conductor asks it separately). For stepped time: `lockstep`, `settled` (start-up has settled), `turn_passed_on` (the threads that blocked in the host in the middle of the run and were passed over, `<task> (<times>), …`; absent when there were none), `stuck` (where the work of a tick that did not finish is), and for each link `link.<name>.sent` and `link.<name>.received`, the messages its end sent (or holds for a peer not yet connected, in lockstep) and received (`WstsBridge.status()` gathers them into `link_traffic`). A link with timing adds, in microseconds of simulated time, `.busy_us` (the line has carried what this end sent for), `.queue_us` (until all it has sent is on its way) and `.longest_wait_us`, and the messages `.lost` (no room in the transmit buffer) and received garbled by `.collisions` |
 | `advance` (`ticks`=1, `expect.<link>`, `timeout_ms`=30000, `actions`, `queries`) | Lockstep only: the conductor of a system grants ticks and waits until they are taken and finished. `expect.<link>`: the messages that link will have received before the tick (what the other end had sent); the tick waits for them, and if they do not come within `WSTS_STEP_LIMIT_MS` it does not finish (`stuck` names the link). Answers the status, with `done` and `applied`. It carries the exchange of the [plants](#dynamics) with the element: `actions`, applied before the grant as a `batch` is (if one fails, nothing is granted and `applied` says how many were), and `queries`, one per line (`gpio_get`, `model_get`, `reg_get` with their fields), answered after the ticks as `query.<i>`, from 0, as the query itself would answer (`level` or `value`). Both are checked before anything is applied or granted; a query that fails after the ticks fails the request, with the ticks taken |
 | `model_get` (`model`, `key`) | A model's value as text, `value` (`Model::get`: `text`, `hex`, `period` of `Wsts::ScriptedByteStream`; a register of `Wsts::RegisterMapI2c`, by number; `reg.<offset>` of `Wsts::RegisterFile`; `mem.<address>` of `Wsts::RmapTarget`, a byte). Reading changes nothing and is not recorded |
 | `reg_get` (`endpoint`, `offset`) | A register of the block on a register endpoint, as `"0x…"`, without a flight read: no read hook, a read-clears register not cleared, nothing on the bus. Fails at an offset the block has not defined |
@@ -1228,6 +1233,8 @@ has no room, they are left out with a warning. See [Systems](systems.md#commandi
 | | `LateTicks` (U64) | Real time: ticks taken after the next was already due, the host not keeping up (not the first after a pause) |
 | | `Speed` (F32) | Real time only: simulated seconds per second of the host's clock since the last publication. Not written in stepped time, where a system's telemetry crosses its links and two runs must send the same bytes |
 | `links` | `<link>_Sent`, `_Received` (U64), `_Up` (bool) | Messages each way on a link to another element; the other end is connected |
+| | `<link>_Load`, `_Queue` (F32), `_Lost` (U64) | A link with timing: percent of the time since the last publication the line carried what this element sent; milliseconds until all it has sent is on its way; messages its transmit buffer had no room for |
+| | `<link>_Collisions` (U64) | A bus with collisions: messages received that another end garbled |
 
 The endpoints are those of the bound surrogates (not `Wsts.SimTick`'s) and the GPIO ends of
 links; the links are the system's. Every group is on; the manifest turns them off:

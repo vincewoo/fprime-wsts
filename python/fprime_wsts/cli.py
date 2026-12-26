@@ -14,7 +14,7 @@ from .fpp import WstsError
 
 def cmd_generate(args: argparse.Namespace, hint: bool = True) -> int:
     from .generate import generate
-    from .manifest import load_manifest
+    from .manifest import describe_timing, load_manifest
     from .system import find_project, generate_system, is_system_manifest, load_system
 
     manifest_path = Path(args.manifest).resolve()
@@ -38,7 +38,8 @@ def cmd_generate(args: argparse.Namespace, hint: bool = True) -> int:
                 _host_summary(report, outputs[name], write=not args.check)
             for link in result.description["links"]:
                 print(f"link {link['name']}: {link['a']['element']}.{link['a']['endpoint']} <-> "
-                      f"{link['b']['element']}.{link['b']['endpoint']}")
+                      f"{link['b']['element']}.{link['b']['endpoint']}"
+                      + (f" ({describe_timing(link['timing'])})" if link.get("timing") else ""))
             for link in result.description.get("skipped_links", []):
                 print(f"link {link['name']}: left out, {link['missing']} is not in its element's topology")
         options = {name: report.get("configure_options", []) for name, report in reports.items()}
@@ -395,6 +396,11 @@ def cmd_status(args: argparse.Namespace) -> int:
               + (f" (step {status.get('scenario_step')} of {status.get('scenario_steps')})"
                  if status.get("scenario_steps") else "")
               + f"; recording: {'yes' if status.get('recording') else 'no'}")
+        for link, line in status.get("link_traffic", {}).items():
+            if "busy_us" in line:
+                print(f"  link {link}: {line['sent']} sent, on the line for {line['busy_us'] / 1e6:g} s; "
+                      f"{line['queue_us'] / 1e3:g} ms waiting, longest wait {line['longest_wait_us'] / 1e3:g} ms; "
+                      f"{line['lost']} lost, {line['collisions']} received garbled")
         print(f"  endpoints: {', '.join(status.get('endpoints', [])) or 'none'}")
         if "bus_traffic" in status:
             print("\n".join(render_traffic(status["bus_traffic"])))

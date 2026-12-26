@@ -25,7 +25,7 @@ namespace {
 const int POLL_MS = 100;                           //!< How often blocked calls look at the stop flag
 const std::uint32_t MAX_MESSAGE = 16 * 1024 * 1024;  //!< Larger lengths mean a corrupted stream
 const std::size_t MAX_WAITING = 65536;               //!< Lockstep: messages kept for a peer not yet connected
-const std::size_t HEADER = 12;                       //!< Length (4 bytes), then the time it was sent at (8)
+const std::size_t HEADER = LinkHeader::SIZE;           //!< The message's length and its times
 const std::uint32_t LEVEL_MESSAGE = 1;               //!< The one level byte each message carries
 
 bool unixAddress(const std::string& path, sockaddr_un& address) {
@@ -57,7 +57,15 @@ LinkGpio::~LinkGpio() {
     this->stop();
 }
 
+bool LinkGpio::get(const std::string& key, std::string& value) {
+    return key == "latency_ms" && m_timer.get(key, value);
+}
+
 bool LinkGpio::set(const std::string& key, const std::string& value) {
+    // The timing may change while the link runs: it holds for what is sent from then on
+    if (key == "latency_ms") {
+        return m_timer.set(key, value);
+    }
     if (m_running.load()) {
         return false;  // the link is configured before it starts
     }
@@ -75,37 +83,16 @@ bool LinkGpio::set(const std::string& key, const std::string& value) {
     return true;
 }
 
-std::uint64_t LinkGpio::received() const {
-    std::lock_guard<std::mutex> lock(m_inboxMutex);
-    return m_received;
-}
-
-void LinkGpio::expect(std::uint64_t received) {
-    std::lock_guard<std::mutex> lock(m_inboxMutex);
-    m_expected = received;
-}
-
 std::string LinkGpio::deliverDue(std::uint64_t beforeNs, std::chrono::steady_clock::time_point limit) {
-    std::vector<bool> due;
-    std::string late;
-    {
-        std::unique_lock<std::mutex> lock(m_inboxMutex);
-        const Activity::OwnWait wait;
-        if (!m_arrived.wait_until(lock, limit, [this]() { return m_received >= m_expected; })) {
-            late = "link " + m_name + ": " + std::to_string(m_received) + " of the " + std::to_string(m_expected) +
-                   " messages the other element sent had arrived";
-        }
-        // In the order they arrived, which is the order they were sent in, and so of their times
-        while (!m_inbox.empty() && m_inbox.front().timeNs < beforeNs) {
-            due.push_back(m_inbox.front().level);
-            m_inbox.pop_front();
-        }
-    }
-    for (bool level : due) {
-        Bus::get().gpioSetInput(m_endpoint, level, "link");
-        Control::get().settleDelivery();
-    }
-    return late;
+    return m_inbox.deliverDue(m_name, beforeNs, limit, [this](Bytes& data, const LinkStamp&, bool) {
+        this->deliver(data);
+    });
+}
+
+void LinkGpio::deliverArrived() {
+    m_inbox.deliverArrived([this](Bytes& data, const LinkStamp&, bool) {
+        this->deliver(data);
+    });
 }
 
 void LinkGpio::start() {
@@ -150,33 +137,32 @@ void LinkGpio::stop() {
     }
 }
 
-bool LinkGpio::writeMessage(std::uint64_t timeNs, bool level) {
+bool LinkGpio::writeMessage(const LinkStamp& stamp, bool level) {
     if (m_fd < 0) {
         return false;
     }
     std::uint8_t header[HEADER];
-    const std::uint32_t size = LEVEL_MESSAGE;
-    for (std::size_t i = 0; i < 4; i++) {
-        header[i] = static_cast<std::uint8_t>(size >> (8 * i));
-    }
-    for (std::size_t i = 0; i < 8; i++) {
-        header[4 + i] = static_cast<std::uint8_t>(timeNs >> (8 * i));
-    }
+    LinkHeader::encode(LEVEL_MESSAGE, stamp, header);
     const std::uint8_t payload = level ? 1 : 0;
     return writeFully(m_fd, header, sizeof(header)) && writeFully(m_fd, &payload, 1);
 }
 
+void LinkGpio::deliver(const Bytes& data) {
+    Bus::get().gpioSetInput(m_endpoint, data.at(0) != 0, "link");
+}
+
 void LinkGpio::onWrite(bool level) {
-    const std::uint64_t now = Control::get().sendTimeNs();
     std::lock_guard<std::mutex> lock(m_sendMutex);
-    if (this->writeMessage(now, level)) {
+    LinkStamp stamp;
+    (void)m_timer.plan(LEVEL_MESSAGE, stamp);  // a wire has no transmit buffer to overflow
+    if (this->writeMessage(stamp, level)) {
         m_sent++;
         return;
     }
     if (Control::get().lockstep() && m_running.load() && m_outbox.size() < MAX_WAITING) {
         // Lockstep: whether the peer is there yet must not decide what it gets. It is
         // connected before the conductor takes the first instant.
-        m_outbox.push_back(Message{now, level});
+        m_outbox.push_back(Message{stamp, level});
         m_sent++;
         return;
     }
@@ -245,7 +231,7 @@ void LinkGpio::serve(int fd) {
         std::lock_guard<std::mutex> lock(m_sendMutex);
         m_fd = fd;
         // What waited for the peer goes first, in order
-        while (!m_outbox.empty() && this->writeMessage(m_outbox.front().timeNs, m_outbox.front().level)) {
+        while (!m_outbox.empty() && this->writeMessage(m_outbox.front().stamp, m_outbox.front().level)) {
             m_outbox.pop_front();
         }
     }
@@ -253,18 +239,19 @@ void LinkGpio::serve(int fd) {
     std::fprintf(stderr, "[WSTS] link %s: up\n", m_name.c_str());
 
     while (m_running.load()) {
+        // What came in is delivered when it has arrived: at once, but for a link with timing
+        this->deliverArrived();
+        const int ready = waitReadable(fd, m_inbox.untilNext(std::chrono::milliseconds(POLL_MS)));
+        if (ready == 0 || (ready < 0 && errno == EINTR)) {
+            continue;
+        }
         std::uint8_t header[HEADER];
         if (!this->readFully(fd, header, sizeof(header))) {
             break;
         }
         std::uint32_t size = 0;
-        for (std::size_t i = 0; i < 4; i++) {
-            size |= static_cast<std::uint32_t>(header[i]) << (8 * i);
-        }
-        std::uint64_t timeNs = 0;
-        for (std::size_t i = 0; i < 8; i++) {
-            timeNs |= static_cast<std::uint64_t>(header[4 + i]) << (8 * i);
-        }
+        LinkStamp stamp;
+        LinkHeader::decode(header, size, stamp);
         if (size != LEVEL_MESSAGE) {
             break;
         }
@@ -272,22 +259,7 @@ void LinkGpio::serve(int fd) {
         if (!this->readFully(fd, &payload, 1)) {
             break;
         }
-        const Message message{timeNs, payload != 0};
-        bool hold = false;
-        {
-            std::lock_guard<std::mutex> lock(m_inboxMutex);
-            m_received++;
-            // Lockstep: held for the tick it belongs to. Decided under the lock, so that
-            // the end of lockstep, which delivers what is held, misses nothing.
-            hold = Control::get().lockstep();
-            if (hold) {
-                m_inbox.push_back(message);
-            }
-        }
-        m_arrived.notify_all();
-        if (!hold) {
-            Bus::get().gpioSetInput(m_endpoint, message.level, "link");
-        }
+        m_inbox.put(stamp, Bytes(1, payload));
     }
 
     m_up.store(false);
@@ -298,6 +270,11 @@ void LinkGpio::serve(int fd) {
     (void)::close(fd);
     if (m_running.load()) {
         std::fprintf(stderr, "[WSTS] link %s: down\n", m_name.c_str());
+    }
+    // The peer is gone, but not what it had put on the line
+    while (m_running.load() && !Control::get().lockstep() && !m_inbox.empty()) {
+        std::this_thread::sleep_for(m_inbox.untilNext(std::chrono::milliseconds(POLL_MS)));
+        this->deliverArrived();
     }
 }
 

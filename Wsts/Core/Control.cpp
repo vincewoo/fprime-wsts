@@ -176,6 +176,7 @@ void Control::reset() {
         std::lock_guard<std::mutex> lock(m_gateMutex);
         m_tickOpen = false;
         m_actionOpen = false;
+        m_grantTaken.store(false);
         m_granted = 0;
         m_stuck.clear();
     }
@@ -225,6 +226,7 @@ void Control::onTick() {
     // The tick is work itself, from here until its source has cycled the rate groups
     Activity::Scope tickWork;
     const std::uint64_t tick = ++m_tick;
+    m_grantTaken.store(false);
     Bus::get().setTick(tick);
 
     std::vector<Fault> expired;
@@ -446,7 +448,13 @@ std::uint64_t Control::elapsedNs() const {
 
 std::uint64_t Control::sendTimeNs() const {
     const std::uint64_t now = this->elapsedNs();
-    return (m_lockstep.load() && m_actionHeld.load()) ? now + this->tickPeriodNs() : now;
+    const bool betweenTicks = m_actionHeld.load() || m_grantTaken.load();
+    return (m_lockstep.load() && betweenTicks) ? now + this->tickPeriodNs() : now;
+}
+
+std::uint64_t Control::sendInstantNs() const {
+    const std::uint64_t now = this->sendTimeNs();
+    return m_lockstep.load() ? std::max(now, m_instantNs.load()) : now;
 }
 
 void Control::setLockstep(bool lockstep) {
@@ -696,6 +704,7 @@ bool Control::awaitTickOpen(std::uint64_t periodUs, Clock::time_point& next, con
             return false;
         }
         m_granted--;
+        m_grantTaken.store(true);
         m_tickOpen = true;
     } else if (m_paused.load()) {
         // Nothing to wait for but a step or a resume: look again shortly

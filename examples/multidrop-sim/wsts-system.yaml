@@ -30,8 +30,10 @@ elements:
 
 links:
   # What the host sends reaches every board; what a board sends reaches the host. Faults
-  # address one board as pwrbus.nodeB, and all of them as pwrbus.
+  # address one board as pwrbus.nodeB, and all of them as pwrbus. The line has a baud rate: a
+  # frame of four bytes takes 0.35 ms, and two ends that send at once garble each other.
   - name: pwrbus
     kind: bus
     a: host.busUart
     b: [nodeA.busUart, nodeB.busUart, nodeC.busUart]
+    baud: 115200

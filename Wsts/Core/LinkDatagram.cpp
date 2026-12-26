@@ -23,7 +23,7 @@ namespace {
 const int POLL_MS = 100;                             //!< How often blocked calls look at the stop flag
 const std::uint32_t MAX_MESSAGE = 16 * 1024 * 1024;  //!< Larger lengths mean a corrupted datagram
 const std::size_t MAX_WAITING = 65536;               //!< Lockstep: messages kept for a peer not yet bound
-const std::size_t HEADER = 12;                       //!< Length (4 bytes), then the time it was sent at (8)
+const std::size_t HEADER = LinkHeader::SIZE;           //!< The message's length and its times
 
 bool unixAddress(const std::string& path, sockaddr_un& address) {
     std::memset(&address, 0, sizeof(address));
@@ -41,40 +41,27 @@ LinkDatagram::~LinkDatagram() {
     this->stop();
 }
 
-std::uint64_t LinkDatagram::received() const {
-    std::lock_guard<std::mutex> lock(m_inboxMutex);
-    return m_received;
-}
-
-void LinkDatagram::expect(std::uint64_t received) {
-    std::lock_guard<std::mutex> lock(m_inboxMutex);
-    m_expected = received;
-}
-
 std::string LinkDatagram::deliverDue(std::uint64_t beforeNs, std::chrono::steady_clock::time_point limit) {
-    std::vector<Bytes> due;
-    std::string late;
-    {
-        std::unique_lock<std::mutex> lock(m_inboxMutex);
-        const Activity::OwnWait wait;
-        if (!m_arrived.wait_until(lock, limit, [this]() { return m_received >= m_expected; })) {
-            late = "link " + m_name + ": " + std::to_string(m_received) + " of the " + std::to_string(m_expected) +
-                   " messages the other element sent had arrived";
-        }
-        // In the order they arrived, which is the order they were sent in, and so of their times
-        while (!m_inbox.empty() && m_inbox.front().timeNs < beforeNs) {
-            due.push_back(std::move(m_inbox.front().data));
-            m_inbox.pop_front();
-        }
-    }
-    for (const Bytes& data : due) {
+    return m_inbox.deliverDue(m_name, beforeNs, limit, [this](Bytes& data, const LinkStamp&, bool) {
         Bus::get().byteStreamInject(m_endpoint, data, "link");
-        Control::get().settleDelivery();
-    }
-    return late;
+    });
+}
+
+void LinkDatagram::deliverArrived() {
+    m_inbox.deliverArrived([this](Bytes& data, const LinkStamp&, bool) {
+        Bus::get().byteStreamInject(m_endpoint, data, "link");
+    });
+}
+
+bool LinkDatagram::get(const std::string& key, std::string& value) {
+    return LinkTimer::isKey(key) && m_timer.get(key, value);
 }
 
 bool LinkDatagram::set(const std::string& key, const std::string& value) {
+    // The timing may change while the link runs: it holds for what is sent from then on
+    if (LinkTimer::isKey(key)) {
+        return m_timer.set(key, value);
+    }
     if (m_running.load()) {
         return false;  // the link is configured before it starts
     }
@@ -182,7 +169,7 @@ void LinkDatagram::stop() {
     (void)::unlink(m_address.c_str());
 }
 
-bool LinkDatagram::sendDatagram(const std::string& path, std::uint64_t timeNs, const Bytes& data) {
+bool LinkDatagram::sendDatagram(const std::string& path, const LinkStamp& stamp, const Bytes& data) {
     if (m_fd < 0) {
         return false;
     }
@@ -190,14 +177,10 @@ bool LinkDatagram::sendDatagram(const std::string& path, std::uint64_t timeNs, c
     if (!unixAddress(path, peer)) {
         return false;
     }
+    std::uint8_t header[HEADER];
+    LinkHeader::encode(static_cast<std::uint32_t>(data.size()), stamp, header);
     std::vector<std::uint8_t> datagram(HEADER + data.size());
-    const std::uint32_t size = static_cast<std::uint32_t>(data.size());
-    for (std::size_t i = 0; i < 4; i++) {
-        datagram[i] = static_cast<std::uint8_t>(size >> (8 * i));
-    }
-    for (std::size_t i = 0; i < 8; i++) {
-        datagram[4 + i] = static_cast<std::uint8_t>(timeNs >> (8 * i));
-    }
+    (void)std::memcpy(datagram.data(), header, HEADER);
     if (!data.empty()) {
         (void)std::memcpy(datagram.data() + HEADER, data.data(), data.size());
     }
@@ -210,27 +193,38 @@ bool LinkDatagram::sendDatagram(const std::string& path, std::uint64_t timeNs, c
 void LinkDatagram::flushOutbox() {
     std::lock_guard<std::mutex> lock(m_sendMutex);
     while (!m_outbox.empty()) {
-        if (!this->sendDatagram(m_peerAddress, m_outbox.front().timeNs, m_outbox.front().data)) {
+        if (!this->sendDatagram(m_peerAddress, m_outbox.front().stamp, m_outbox.front().data)) {
             return;  // the peer's socket is still not there
         }
         m_outbox.pop_front();
     }
 }
 
+bool LinkDatagram::use(LinkUse& use) const {
+    if (!m_timer.timed()) {
+        return false;
+    }
+    use = m_timer.use();
+    return true;
+}
+
 void LinkDatagram::onBytes(const Bytes& tx, ByteSink& reply) {
     (void)reply;
-    const std::uint64_t now = Control::get().sendTimeNs();
     std::lock_guard<std::mutex> lock(m_sendMutex);
+    LinkStamp stamp;
+    if (!m_timer.plan(tx.size(), stamp)) {
+        return;  // no room in the transmit buffer: counted by the timer
+    }
     // An older message still waits for the peer's socket: this one goes behind it, so that
     // the order flight software sent them in is the order the peer reads them in
-    if (m_outbox.empty() && this->sendDatagram(m_peerAddress, now, tx)) {
+    if (m_outbox.empty() && this->sendDatagram(m_peerAddress, stamp, tx)) {
         m_sent++;
         return;
     }
     if (Control::get().lockstep() && m_running.load() && m_outbox.size() < MAX_WAITING) {
         // Lockstep: whether the peer has bound its socket yet must not decide what it gets.
         // It is there before the conductor takes the first instant.
-        m_outbox.push_back(Message{now, tx});
+        m_outbox.push_back(Message{stamp, tx});
         m_sent++;
         return;
     }
@@ -252,8 +246,9 @@ void LinkDatagram::run() {
         // Only lockstep ever holds messages (real time drops a send the peer cannot take):
         // they go the moment the peer's socket is there
         this->flushOutbox();
-        pollfd waiting{fd, POLLIN, 0};
-        const int ready = ::poll(&waiting, 1, POLL_MS);
+        // What came in is delivered when it has arrived: at once, but for a link with timing
+        this->deliverArrived();
+        const int ready = waitReadable(fd, m_inbox.untilNext(std::chrono::milliseconds(POLL_MS)));
         if (!m_running.load()) {
             break;
         }
@@ -274,34 +269,14 @@ void LinkDatagram::run() {
             continue;
         }
         std::uint32_t size = 0;
-        for (std::size_t i = 0; i < 4; i++) {
-            size |= static_cast<std::uint32_t>(buffer[i]) << (8 * i);
-        }
-        std::uint64_t timeNs = 0;
-        for (std::size_t i = 0; i < 8; i++) {
-            timeNs |= static_cast<std::uint64_t>(buffer[4 + i]) << (8 * i);
-        }
+        LinkStamp stamp;
+        LinkHeader::decode(buffer.data(), size, stamp);
         if (size > MAX_MESSAGE || HEADER + size != static_cast<std::size_t>(got)) {
             std::fprintf(stderr, "[WSTS] link %s: datagram of %zd bytes holds a message of %u\n", m_name.c_str(), got,
                          size);
             continue;
         }
-        Message message{timeNs, Bytes(buffer.begin() + HEADER, buffer.begin() + HEADER + size)};
-        bool hold = false;
-        {
-            std::lock_guard<std::mutex> lock(m_inboxMutex);
-            m_received++;
-            // Lockstep: held for the tick it belongs to. Decided under the lock, so that
-            // the end of lockstep, which delivers what is held, misses nothing.
-            hold = Control::get().lockstep();
-            if (hold) {
-                m_inbox.push_back(std::move(message));
-            }
-        }
-        m_arrived.notify_all();
-        if (!hold) {
-            Bus::get().byteStreamInject(m_endpoint, message.data, "link");
-        }
+        m_inbox.put(stamp, Bytes(buffer.begin() + HEADER, buffer.begin() + HEADER + size));
     }
 }
 

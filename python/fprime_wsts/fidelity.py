@@ -164,7 +164,8 @@ def _endpoints(report: dict, project: Optional[Path], sources: List[Path]) -> Li
     for link in report.get("links", []):
         e = entry(link["endpoint"])
         e["kind"] = e["kind"] or "bytestream"
-        e["served_by"].append({"what": "link", "fidelity": "link", "peer": link.get("peer"), "link": link["link"]})
+        e["served_by"].append({"what": "link", "fidelity": "link", "peer": link.get("peer"), "link": link["link"],
+                               **({"timing": link["timing"]} if link.get("timing") else {})})
     for device in report.get("simulators", {}).get("devices", []):
         e = entry(device["endpoint"])
         e["kind"] = e["kind"] or device.get("kind")

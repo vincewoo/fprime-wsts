@@ -428,7 +428,8 @@ What it is **not**:
 
 - **Not the wire.** What a link carries reaches the receiver at its next tick: a latency of
   up to one of its tick periods (100 ms for Cdh) that a UART or Ethernet does not have, and
-  none of the wire's own. A `delay` fault still sleeps on the wall clock.
+  the wire's own only where the link is given one (`baud`, `latency_ms`:
+  [Link timing](systems.md#link-timing)). A `delay` fault still sleeps on the wall clock.
 - **The ground link is still outside input.** A command from the GDS reaches Cdh whenever
   the GDS sends it. Through the hub it then goes on in simulated time, and only while the
   system is stepped.

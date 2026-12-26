@@ -136,6 +136,45 @@
             ],
             "default": "all",
             "description": "A bus: when `fprime-wsts run` and links_up() take it to be up: every board connected to the master (all), or one of them (any)"
+          },
+          "baud": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000000000,
+            "description": "Bits a second on the line. A message takes its bytes times bits_per_byte, waits for the one before it, and is delivered when its last byte has arrived. Left out: no time on the line"
+          },
+          "bits_per_byte": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 64,
+            "default": 10,
+            "description": "Bits on the line for each byte: 10 for a UART with 8 data bits, no parity and 1 stop bit; 8 for a line rate given in payload bits"
+          },
+          "latency_ms": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 86400000,
+            "description": "Milliseconds from a bit leaving one end to its arrival at the other"
+          },
+          "tx_buffer": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967296,
+            "default": 65536,
+            "description": "Bytes that may wait for the line at an end; a message that does not fit behind them is lost whole"
+          },
+          "duplex": {
+            "enum": [
+              "half",
+              "full"
+            ],
+            "default": "half",
+            "description": "A bus with a baud: half: every end sends on one pair, and any two collide. full: the master sends on a pair of its own, and only boards collide"
+          },
+          "collisions": {
+            "type": "boolean",
+            "default": true,
+            "description": "A bus with a baud: what one end sends while another is sending is garbled for whoever hears it"
           }
         },
         "additionalProperties": false,

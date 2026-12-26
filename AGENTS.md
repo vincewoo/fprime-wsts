@@ -7,7 +7,7 @@ Start with [README.md](README.md); the design is in [docs/design.md](docs/design
 
 | Path | Contents |
 |---|---|
-| `Wsts/Core/` | Plain C++: bus (byte stream, I2C, SPI, GPIO, registers, packets), faults, control core, cycle clocks, scenario player, recorder, bridge, reference models, links between elements, `RegisterSurrogate` (the bus side of a register interface surrogate), `Dma` (address translation a project registers), `Signal` (values of simulated time for model parameters: `sine(...) as u16be`), `GroundRelay` (a ground link that is not a socket, carried to the GDS over TCP), `ElementClient` (a connection to another element's bridge, for the ground element's commands for it). No F´ dependencies |
+| `Wsts/Core/` | Plain C++: bus (byte stream, I2C, SPI, GPIO, registers, packets), faults, control core, cycle clocks, scenario player, recorder, bridge, reference models, links between elements and their timing, `RegisterSurrogate` (the bus side of a register interface surrogate), `Dma` (address translation a project registers), `Signal` (values of simulated time for model parameters: `sine(...) as u16be`), `GroundRelay` (a ground link that is not a socket, carried to the GDS over TCP), `ElementClient` (a connection to another element's bridge, for the ground element's commands for it). No F´ dependencies |
 | `Wsts/Os/` | The `Os::Queue`, `Os::Task` and `Os::RawTime` of a simulated deployment (`Wsts_Os_Queue`, `Wsts_Os_Task`, `Wsts_Os_RawTime`, chosen by the overlay's `register_fprime_deployment()`): the framework's generic priority queue and POSIX task and raw time, with what stepped time needs around them (the count of outstanding messages, the turn, simulated time). `docs/stepped-time.md` |
 | `Wsts/VxWorks/` | The VxWorks API shim (`shims: [vxworks]`, `docs/vxworks-shim.md`): `include/` has `vxWorks.h`, `taskLib.h`, `semLib.h`, `msgQLib.h`, `wdLib.h`, … for project code; `Kernel.cpp` tasks (as `Os::Task`s), waiting and the system clock (a `CycleClock` at `sysClkRate`); `Objects.cpp` the semaphores, queues, watchdogs and the small libraries |
 | `Wsts/Drv/`, `Wsts/Svc/` | F´ components: surrogates (`SimRegister` is the one for register interface components, `SimSpaceWire` the one for SpaceWire drivers on `Drv.PassiveBufferDriver`), the bus device adapters `BusByteStreamDevice`/`BusI2cDevice`/`BusSpiDevice`/`BusGpioDevice` (each puts an F´ simulator on the endpoint of its bus kind), `SimCycle` (cycle source with its own rate), `SimTime` (the time source: host clock, or simulated time in stepped time), `SimControl` (commands/events/telemetry), `SimSetup` (anchor) |
@@ -299,6 +299,17 @@ version, unset `JAVA_HOME` so the bundled JRE is used.
   status, telemetry and scenarios need nothing of their own; faults on `<bus>.<board>` act at
   the board's end, on `<bus>` at the master's (`WstsSystem.resolve`), and `wait: any` changes
   only `links_expected_up`. Anything that reads `links` of a description sees branches.
+- Link timing (`baud`, `latency_ms`, `tx_buffer`; `Wsts/Core/LinkTiming`): the sender stamps each
+  message with the times it is on the line and has arrived at (`LinkTimer::plan`), the receiver
+  holds it until then (`LinkInbox`). In lockstep the stamps are simulated time
+  (`Control::sendInstantNs`), else the host's `CLOCK_MONOTONIC` read by system call (a task's own
+  runs ahead), since elements' tick counts agree only in lockstep. All three transports use both
+  classes and `LinkHeader`: a new one must too. A bus's ends log what they send in a shared file
+  (`LinkLine`, `<bus>.line` in the link directory); the receiver looks for overlaps when it
+  delivers, which in lockstep is after every tick that could have sent one. So `sendTimeNs` must
+  never be before an instant others may already be taking (`m_grantTaken`). A link with timing is
+  registered as the model `link.<name>`, so `model_set` changes it. New keys go in
+  `system.TIMING_KEYS`, the schema, `manifest.describe_timing` and `LinkTimer`.
 - `I2C_ANY_ADDRESS` (`address: any`): the device for the addresses of an endpoint that have none.
 - `Bus` counts traffic per endpoint and per I2C address or register offset in `emit()`
   (`traffic()`, the bridge's `bus_stats`, `status --bus`, `final_status.bus_traffic`). A record

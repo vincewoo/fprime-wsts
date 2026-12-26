@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from .fpp import WstsError
+from .manifest import describe_timing
 
 BOOTSTRAP = "import sys; from fprime_wsts.cli import main; sys.exit(main())"
 
@@ -199,8 +200,9 @@ def diff_reports(old: dict, new: dict) -> List[dict]:
     changes += _compare("models", _keyed(old.get("models"), "name", ("class", "endpoint", "kind", "address")),
                         _keyed(new.get("models"), "name", ("class", "endpoint", "kind", "address")),
                         lambda v: f"{v[0]} on {v[1]} ({v[2]})")
-    changes += _compare("links", _keyed(old.get("links"), "link", ("endpoint", "peer")),
-                        _keyed(new.get("links"), "link", ("endpoint", "peer")), lambda v: f"{v[0]} <-> {v[1]}")
+    changes += _compare("links", _keyed(old.get("links"), "link", ("endpoint", "peer", "timing")),
+                        _keyed(new.get("links"), "link", ("endpoint", "peer", "timing")),
+                        lambda v: f"{v[0]} <-> {v[1]}" + (f" ({describe_timing(v[2])})" if v[2] else ""))
     changes += _compare("left out", _keyed(old.get("skipped"), "name", ("key", "missing")),
                         _keyed(new.get("skipped"), "name", ("key", "missing")),
                         lambda v: f"{v[0]}, {v[1]} not in the flight topology",

@@ -30,7 +30,7 @@ from . import sim_tlm
 from . import registers
 from . import simulators as sims
 from .fpp import MissingFlightName, WstsError
-from .manifest import ALL_MODULES, DEFAULT_CATALOG, I2C_ANY_ADDRESS, SHIMS, TOOLKIT_ROOT, LinkEnd, Manifest, ModelSpec, Requirement, Surrogate, join_code, load_catalog
+from .manifest import ALL_MODULES, DEFAULT_CATALOG, I2C_ANY_ADDRESS, SHIMS, TOOLKIT_ROOT, LinkEnd, Manifest, ModelSpec, Requirement, Surrogate, describe_timing, join_code, load_catalog
 
 SETUP_COMPONENT = "Wsts.SimSetup"
 CONTROL_COMPONENT = "Wsts.SimControl"
@@ -111,6 +111,11 @@ class PlannedLink:
     @property
     def header(self) -> str:
         return BUS_MASTER_HEADER if self.master else LINK_HEADER[self.kind]
+
+    @property
+    def model_name(self) -> str:
+        """What model_set calls this end, if it has timing: `link.<name>`"""
+        return f"link.{self.end.link}"
 
     @property
     def registered(self) -> List[str]:
@@ -1147,6 +1152,11 @@ def make_plan(model: fpp.Model, manifest: Manifest, catalog: List[Surrogate], to
             bus if manifest.telemetry["bus"] else [],
             sorted({name for link in plan.links for name in link.registered}) if manifest.telemetry["links"] else [],
             manifest.telemetry["timing"])
+        if manifest.telemetry["links"]:
+            # A wire (gpio) has a latency, and no line to load
+            timed = [link for link in plan.links if link.end.timing and link.kind != "gpio"]
+            plan.sim_channels.timed = sorted(name for link in timed for name in link.registered)
+            plan.sim_channels.colliding = sorted(name for link in timed if link.end.line for name in link.registered)
         problem = sim_tlm.check(plan.sim_channels)
         if problem:
             raise WstsError(problem)
@@ -2162,12 +2172,18 @@ def render_setup(plan: Plan, manifest: Manifest, topology_header: str) -> str:
         var = f"link_{_identifier(link.end.link)}"
         name = _cpp_string(f"link {link.end.link}")
         branches = (("branches", ",".join(link.end.branches)),) if link.master else ()
-        for key, value in (("endpoint", link.endpoint), ("link", link.end.link), ("role", link.end.role), *branches):
+        timing = tuple((key, str(value)) for key, value in link.end.timing.items() if key != "collisions")
+        line = (("line", link.end.line),) if link.end.line else ()
+        for key, value in (("endpoint", link.endpoint), ("link", link.end.link), ("role", link.end.role), *branches,
+                           *timing, *line):
             lines.append(
                 f"    configure({name}, Wsts::configureModel(&{var}, {_cpp_string(key)}, {_cpp_string(value)}), {_cpp_string(key)});"
             )
         attach = "attachGpio" if link.kind == "gpio" else "attachByteStream"
         lines.append(f"    Wsts::Bus::get().{attach}({_cpp_string(link.endpoint)}, &{var});")
+        if link.end.timing:
+            # model_set changes its timing during a run
+            lines.append(f"    Wsts::registerModel({_cpp_string(link.model_name)}, &{var});")
     if plan.ground_relay:
         endpoint = _cpp_string(plan.ground_relay.endpoint)
         lines += [
@@ -2438,7 +2454,8 @@ def build_report(plan: Plan, model: fpp.Model, manifest: Manifest, libraries: Di
                  "role": link.end.role, "peer": link.end.peer,
                  # Only for a bus, so that reports of other links are unchanged
                  **({"kind": "bus"} if link.kind == "bus" else {}),
-                 **({"branches": link.registered} if link.master else {})}
+                 **({"branches": link.registered} if link.master else {}),
+                 **({"timing": link.end.timing} if link.end.timing else {})}
                 for link in plan.links
             ],
         }
@@ -2707,7 +2724,8 @@ def render_report(report: dict) -> str:
         for link in report["links"]:
             where = (f"`{link['instance']}` (endpoint `{link['endpoint']}`" if link["instance"]
                      else f"endpoint `{link['endpoint']}` (declared in `gpio_endpoints`")
-            lines.append(f"- `{link['link']}`: {where}, {link['role']}s) to `{link['peer']}`")
+            timing = f". Timing: {describe_timing(link['timing'])}" if link.get("timing") else ""
+            lines.append(f"- `{link['link']}`: {where}, {link['role']}s) to `{link['peer']}`{timing}")
         if not report["links"]:
             lines.append("- none")
     if report.get("simulators"):

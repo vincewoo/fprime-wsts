@@ -33,7 +33,10 @@ void setup() {
     configure("link pwrbus.nodeB", Wsts::configureModel(&link_pwrbus_nodeB, "endpoint", "busUart"), "endpoint");
     configure("link pwrbus.nodeB", Wsts::configureModel(&link_pwrbus_nodeB, "link", "pwrbus.nodeB"), "link");
     configure("link pwrbus.nodeB", Wsts::configureModel(&link_pwrbus_nodeB, "role", "connect"), "role");
+    configure("link pwrbus.nodeB", Wsts::configureModel(&link_pwrbus_nodeB, "baud", "115200"), "baud");
+    configure("link pwrbus.nodeB", Wsts::configureModel(&link_pwrbus_nodeB, "line", "pwrbus"), "line");
     Wsts::Bus::get().attachByteStream("busUart", &link_pwrbus_nodeB);
+    Wsts::registerModel("link.pwrbus.nodeB", &link_pwrbus_nodeB);
 
     // From `setup` in the manifest: the surrogates are bound and the models attached; the runtime
     // (bridge, recorder, scenario, tick) has not started

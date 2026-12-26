@@ -24,6 +24,8 @@ register_fprime_module(
         "${CMAKE_CURRENT_LIST_DIR}/LinkDatagram.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/LinkGpio.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/LinkBus.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/LinkLine.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/LinkTiming.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/GroundRelay.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/Runtime.cpp"
     HEADERS
@@ -43,6 +45,8 @@ register_fprime_module(
         "${CMAKE_CURRENT_LIST_DIR}/LinkDatagram.hpp"
         "${CMAKE_CURRENT_LIST_DIR}/LinkGpio.hpp"
         "${CMAKE_CURRENT_LIST_DIR}/LinkBus.hpp"
+        "${CMAKE_CURRENT_LIST_DIR}/LinkLine.hpp"
+        "${CMAKE_CURRENT_LIST_DIR}/LinkTiming.hpp"
         "${CMAKE_CURRENT_LIST_DIR}/GroundRelay.hpp"
         "${CMAKE_CURRENT_LIST_DIR}/Runtime.hpp"
     DEPENDS

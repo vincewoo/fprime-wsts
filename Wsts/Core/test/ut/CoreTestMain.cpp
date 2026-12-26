@@ -4104,6 +4104,315 @@ TEST_F(CoreTest, TheBridgeReadsModelsAndRegistersAndAppliesABatch) {
     bridge.stop();
 }
 
+// ----------------------------------------------------------------------
+// The timing of a link: baud rate, latency, collisions
+// ----------------------------------------------------------------------
+
+namespace {
+//! Take ticks, once everything sent has reached the other end
+void takeTicks(std::uint64_t ticks) {
+    ASSERT_TRUE(Control::get().grant(ticks));
+    ASSERT_TRUE(Control::get().awaitGranted(std::chrono::milliseconds(2000)));
+}
+
+//! A message from `pair.a` that has reached the other end's process
+void sendAcross(LinkedPair& pair, const Bytes& data) {
+    ASSERT_EQ(Bus::get().byteStreamSend("linkA", data), 0);
+    ASSERT_TRUE(eventually([&]() { return pair.b.received() == pair.a.sent(); }));
+}
+
+//! The bus of three with a baud rate at every end, in lockstep, connected and one tick in
+struct TimedBus : public BusOfThree {
+    explicit TimedBus(const char* duplex = "half", bool collisions = true) : ticker(10) {
+        const std::string line = tempFile("bus.line");
+        (void)std::remove(line.c_str());
+        std::vector<Wsts::Model*> ends = {&master, &boards[0], &boards[1], &boards[2]};
+        for (Wsts::Model* end : ends) {
+            EXPECT_TRUE(end->set("baud", "1000"));  // a byte takes 10 ms
+            EXPECT_TRUE(end->set("duplex", duplex));
+            if (collisions) {
+                EXPECT_TRUE(end->set("line", line));
+            }
+        }
+        Control::get().setLockstep(true);
+        master.start();
+        for (Wsts::LinkByteStream& board : boards) {
+            board.start();
+        }
+        EXPECT_TRUE(eventually([&]() { return master.up() == 3 && boards[0].up() && boards[1].up() && boards[2].up(); }));
+        takeTicks(1);
+    }
+    //! Everything sent so far has reached the process it was sent to
+    void arrive() {
+        const char* names[] = {"A", "B", "C"};
+        ASSERT_TRUE(eventually([&]() {
+            for (std::size_t i = 0; i < 3; i++) {
+                Wsts::LinkByteStream& branch = *master.branch(names[i]);
+                if (boards[i].received() != branch.sent() || branch.received() != boards[i].sent()) {
+                    return false;
+                }
+            }
+            return true;
+        }));
+    }
+    Ticker ticker;
+};
+}  // namespace
+
+TEST_F(CoreTest, ALinkWithABaudRateDeliversAMessageWhenItsLastByteHasArrived) {
+    Control& control = Control::get();
+    control.setLockstep(true);
+    Ticker ticker(10);  // 100 ms ticks
+    LinkedPair pair;
+    ASSERT_TRUE(pair.a.set("baud", "9600") && pair.a.set("latency_ms", "60.5"));
+    pair.a.start();
+    pair.b.start();
+    ASSERT_TRUE(eventually([&]() { return pair.a.up() && pair.b.up(); }));
+    takeTicks(1);
+    // At 100 ms: 48 bytes of 10 bits take 50 ms, and each message waits for the one before it
+    sendAcross(pair, Bytes(48, 0x11));  // off the line at 150 ms, there at 210.5
+    sendAcross(pair, Bytes(48, 0x22));  // 200, 260.5
+    sendAcross(pair, Bytes(48, 0x33));  // 250, 310.5
+    Wsts::LinkUse use;
+    ASSERT_TRUE(pair.a.use(use));
+    EXPECT_EQ(use.queueNs, 150000000u);
+    EXPECT_EQ(use.busyNs, 0u);
+    EXPECT_EQ(use.longestWaitNs, 100000000u);
+    EXPECT_FALSE(pair.b.use(use)) << "timing is of what an end sends, and this one was given none";
+    takeTicks(1);
+    EXPECT_EQ(pair.sizeAtB(), 0u) << "200 ms";
+    ASSERT_TRUE(pair.a.use(use));
+    EXPECT_EQ(use.busyNs, 100000000u);
+    takeTicks(1);
+    EXPECT_EQ(pair.sizeAtB(), 2u) << "300 ms";
+    takeTicks(1);
+    ASSERT_EQ(pair.sizeAtB(), 3u) << "400 ms";
+    EXPECT_EQ(pair.atB[2], Bytes(48, 0x33)) << "whole, and in order";
+    JsonObj traffic;
+    Wsts::LinkByteStream::traffic(traffic);
+    EXPECT_EQ(traffic.num("link.x.busy_us", -1), 150000) << traffic.dump();
+    EXPECT_EQ(traffic.num("link.x.longest_wait_us", -1), 100000) << traffic.dump();
+
+    // Changed while it runs, from the next message on: none overtakes one sent before
+    sendAcross(pair, Bytes(960, 0x44));  // 400 ms: a second
+    ASSERT_TRUE(pair.a.set("baud", "0") && pair.a.set("latency_ms", "0"));
+    sendAcross(pair, Bytes(1, 0x55));
+    takeTicks(10);
+    EXPECT_EQ(pair.sizeAtB(), 3u) << "1400 ms";
+    takeTicks(1);
+    ASSERT_EQ(pair.sizeAtB(), 5u);
+    EXPECT_EQ(pair.atB[4], Bytes(1, 0x55));
+    std::string value;
+    EXPECT_TRUE(pair.a.get("baud", value) && value == "0");
+    EXPECT_FALSE(pair.a.set("baud", "fast"));
+    EXPECT_FALSE(pair.a.set("latency_ms", "-1"));
+    EXPECT_FALSE(pair.a.set("bits_per_byte", "0"));
+    EXPECT_FALSE(pair.a.set("address", "elsewhere")) << "the rest is configured before it starts";
+}
+
+TEST_F(CoreTest, ADatagramLinkAndAWireHaveTimingToo) {
+    Control::get().setLockstep(true);
+    Ticker ticker(10);
+    DatagramPair pair;
+    ASSERT_TRUE(pair.a.set("baud", "1000") && pair.a.set("bits_per_byte", "8") && pair.a.set("latency_ms", "10"));
+    pair.a.start();
+    pair.b.start();
+    std::vector<std::uint64_t> levelAt;
+    Bus::get().bindGpio("wireA", [](bool) {});
+    Bus::get().bindGpio("wireB", [&](bool) { levelAt.push_back(Control::get().tick()); });
+    Wsts::LinkGpio out;
+    Wsts::LinkGpio in;
+    const std::string path = tempFile("gpio-latency.sock");
+    ASSERT_TRUE(out.set("endpoint", "wireA") && out.set("link", "wire") && out.set("role", "listen") && out.set("address", path));
+    ASSERT_TRUE(in.set("endpoint", "wireB") && in.set("link", "wire") && in.set("role", "connect") && in.set("address", path));
+    EXPECT_TRUE(out.set("latency_ms", "150"));
+    EXPECT_FALSE(out.set("baud", "9600")) << "a wire has no rate";
+    Bus::get().attachGpio("wireA", &out);
+    Bus::get().attachGpio("wireB", &in);
+    out.start();
+    in.start();
+    ASSERT_TRUE(eventually([&]() { return out.up() && in.up(); }));
+    takeTicks(1);
+    // Both at 100 ms. 12 bytes of 8 bits: 96 ms on the line, there at 206 ms. The level: at 250 ms
+    EXPECT_EQ(Bus::get().byteStreamSend("linkA", Bytes(12, 7)), 0);
+    EXPECT_EQ(Bus::get().gpioWrite("wireA", true), 0);
+    ASSERT_TRUE(eventually([&]() { return pair.b.received() == 1 && in.received() == 1; }));
+    takeTicks(1);
+    EXPECT_EQ(pair.sizeAtB(), 0u);
+    takeTicks(2);
+    ASSERT_EQ(pair.sizeAtB(), 1u);
+    EXPECT_EQ(pair.atBTick[0], 3u);
+    EXPECT_EQ(levelAt, std::vector<std::uint64_t>{3u});
+    Wsts::LinkUse use;
+    ASSERT_TRUE(pair.a.use(use));
+    EXPECT_EQ(use.busyNs, 96000000u);
+    EXPECT_FALSE(out.use(use)) << "no line to load";
+    out.stop();
+    in.stop();
+    Bus::get().detach("wireA");
+    Bus::get().detach("wireB");
+}
+
+TEST_F(CoreTest, WhatDoesNotFitInALinksTransmitBufferIsLost) {
+    Control::get().setLockstep(true);
+    Ticker ticker(10);
+    LinkedPair pair;
+    ASSERT_TRUE(pair.a.set("baud", "1000") && pair.a.set("tx_buffer", "20"));
+    pair.a.start();
+    pair.b.start();
+    ASSERT_TRUE(eventually([&]() { return pair.a.up() && pair.b.up(); }));
+    takeTicks(1);
+    sendAcross(pair, Bytes(30, 1));  // the line is idle: it goes, whatever its size
+    sendAcross(pair, Bytes(10, 2));  // behind 30 bytes: lost
+    EXPECT_EQ(pair.a.sent(), 1u);
+    takeTicks(2);                    // 20 of the 30 are away
+    sendAcross(pair, Bytes(10, 3));
+    sendAcross(pair, Bytes(1, 4));   // 20 wait: no room
+    Wsts::LinkUse use;
+    ASSERT_TRUE(pair.a.use(use));
+    EXPECT_EQ(use.lost, 2u);
+    takeTicks(4);
+    ASSERT_EQ(pair.sizeAtB(), 2u);
+    EXPECT_EQ(pair.atB[1], Bytes(10, 3));
+}
+
+TEST_F(CoreTest, InRealTimeALinksTimingFollowsTheHostsClock) {
+    LinkedPair pair;
+    ASSERT_TRUE(pair.a.set("baud", "9600") && pair.a.set("latency_ms", "20"));
+    pair.a.start();
+    pair.b.start();
+    ASSERT_TRUE(eventually([&]() { return pair.a.up() && pair.b.up(); }));
+    const auto started = std::chrono::steady_clock::now();
+    sendAcross(pair, Bytes(96, 1));  // 100 ms on the line
+    sendAcross(pair, Bytes(96, 2));
+    ASSERT_TRUE(eventually([&]() { return pair.sizeAtB() == 1; }));
+    EXPECT_GE(std::chrono::steady_clock::now() - started, std::chrono::milliseconds(120));
+    ASSERT_TRUE(eventually([&]() { return pair.sizeAtB() == 2; }));
+    EXPECT_GE(std::chrono::steady_clock::now() - started, std::chrono::milliseconds(220));
+
+    // Ten times faster than the wall clock: so is the line. Never slower than asked, whatever
+    // the host does
+    ASSERT_TRUE(run(R"({"op": "set_rate", "rate": 10})"));
+    const auto faster = std::chrono::steady_clock::now();
+    sendAcross(pair, Bytes(960, 3));  // a second of simulated time
+    ASSERT_TRUE(eventually([&]() { return pair.sizeAtB() == 3; }));
+    EXPECT_GE(std::chrono::steady_clock::now() - faster, std::chrono::milliseconds(102));
+    EXPECT_LT(std::chrono::steady_clock::now() - faster, std::chrono::milliseconds(900));
+
+    // What is on its way when lockstep begins is held for a tick, and not lost
+    ASSERT_TRUE(run(R"({"op": "set_rate", "rate": 1})"));
+    sendAcross(pair, Bytes(960, 4));
+    Control::get().setLockstep(true);
+    Ticker ticker(10);
+    takeTicks(1);
+    EXPECT_EQ(pair.sizeAtB(), 4u);
+}
+
+TEST_F(CoreTest, BoardsThatSendAtOnceGarbleEachOther) {
+    std::vector<Bytes> heard[2];
+    for (std::vector<Bytes>& run : heard) {
+        TimedBus bus;
+        // Both at 100 ms: A until 180 ms, B until 140 ms
+        EXPECT_EQ(Bus::get().byteStreamSend("boardA", Bytes(8, 0xAA)), 0);
+        EXPECT_EQ(Bus::get().byteStreamSend("boardB", Bytes(4, 0xBB)), 0);
+        bus.arrive();
+        takeTicks(1);
+        // At 200 ms, alone
+        EXPECT_EQ(Bus::get().byteStreamSend("boardC", Bytes(4, 0xCC)), 0);
+        bus.arrive();
+        takeTicks(1);
+        run = bus.seen("master");
+        ASSERT_EQ(run.size(), 3u) << "heard all the same";
+        ASSERT_EQ(run[0].size(), 8u);
+        ASSERT_EQ(run[1].size(), 4u);
+        for (std::size_t i = 0; i < 4; i++) {
+            EXPECT_NE(run[0][i], 0xAA) << i;
+            EXPECT_NE(run[1][i], 0xBB) << i;
+            EXPECT_EQ(run[0][4 + i], 0xAA) << "B had stopped by byte " << 4 + i;
+        }
+        EXPECT_EQ(run[2], Bytes(4, 0xCC));
+        Wsts::LinkUse use;
+        ASSERT_TRUE(bus.master.branch("A")->use(use));
+        EXPECT_EQ(use.collisions, 1u);
+        ASSERT_TRUE(bus.master.branch("C")->use(use));
+        EXPECT_EQ(use.collisions, 0u);
+        bus.master.stop();
+        Control::get().reset();
+    }
+    EXPECT_EQ(heard[0], heard[1]) << "into the same bytes in every run";
+}
+
+TEST_F(CoreTest, OnAHalfDuplexBusTheMasterCollidesWithABoard) {
+    TimedBus bus;
+    EXPECT_EQ(Bus::get().byteStreamSend("master", Bytes(4, 0x11)), 0);
+    EXPECT_EQ(Bus::get().byteStreamSend("boardA", Bytes(4, 0xAA)), 0);
+    // Behind the first, from 140 ms: the line is free by then
+    EXPECT_EQ(Bus::get().byteStreamSend("master", Bytes(4, 0x22)), 0);
+    bus.arrive();
+    takeTicks(1);
+    for (const char* board : {"boardA", "boardB", "boardC"}) {
+        const std::vector<Bytes> seen = bus.seen(board);
+        ASSERT_EQ(seen.size(), 2u) << board;
+        EXPECT_NE(seen[0], Bytes(4, 0x11)) << board;
+        EXPECT_EQ(seen[1], Bytes(4, 0x22)) << board;
+    }
+    EXPECT_EQ(bus.seen("boardB")[0], bus.seen("boardC")[0]) << "one line: they hear the same";
+    ASSERT_EQ(bus.count("master"), 1u);
+    EXPECT_NE(bus.seen("master")[0], Bytes(4, 0xAA));
+}
+
+TEST_F(CoreTest, OnAFullDuplexBusOnlyBoardsCollide) {
+    TimedBus bus("full");
+    EXPECT_EQ(Bus::get().byteStreamSend("master", Bytes(4, 0x11)), 0);
+    EXPECT_EQ(Bus::get().byteStreamSend("boardA", Bytes(4, 0xAA)), 0);
+    bus.arrive();
+    takeTicks(1);
+    EXPECT_EQ(bus.seen("boardB").at(0), Bytes(4, 0x11));
+    EXPECT_EQ(bus.seen("boardA").at(0), Bytes(4, 0x11));
+    EXPECT_EQ(bus.seen("master").at(0), Bytes(4, 0xAA));
+    EXPECT_EQ(Bus::get().byteStreamSend("boardA", Bytes(4, 0xAA)), 0);
+    EXPECT_EQ(Bus::get().byteStreamSend("boardB", Bytes(4, 0xBB)), 0);
+    bus.arrive();
+    takeTicks(1);
+    EXPECT_NE(bus.seen("master").at(1), Bytes(4, 0xAA));
+}
+
+TEST_F(CoreTest, ABusWithoutALineHasTimingAndNoCollisions) {
+    TimedBus bus("half", false);
+    EXPECT_EQ(Bus::get().byteStreamSend("boardA", Bytes(8, 0xAA)), 0);
+    EXPECT_EQ(Bus::get().byteStreamSend("boardB", Bytes(12, 0xBB)), 0);
+    bus.arrive();
+    takeTicks(1);
+    ASSERT_EQ(bus.count("master"), 1u) << "B's ends at 220 ms";
+    takeTicks(1);
+    EXPECT_EQ(bus.seen("master")[0], Bytes(8, 0xAA));
+    EXPECT_EQ(bus.seen("master")[1], Bytes(12, 0xBB));
+}
+
+// A delay that ends between the grant of a tick and its start: the other elements may be taking
+// the same instant already, so what is sent then is stamped with it (a receiver due at that
+// instant does not take it, whichever process gets there first)
+TEST_F(CoreTest, InLockstepWhatIsSentAsAGrantedTickBeginsIsStampedWithItsTime) {
+    Control& control = Control::get();
+    control.setLockstep(true);
+    Ticker ticker(10);
+    takeTicks(1);
+    std::atomic<std::uint64_t> stamped{0};
+    std::thread task([&]() {
+        Wsts::Activity::get().setTaskThread();
+        Wsts::Activity::get().enter(Wsts::Activity::TASK_RANK);
+        if (control.delay(30000000)) {
+            stamped = control.sendTimeNs();
+        }
+        Wsts::Activity::get().leave();
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));  // asked for between two ticks
+    takeTicks(1);
+    task.join();
+    EXPECT_EQ(stamped.load(), 200000000u) << "ended at 130 ms, as tick 2 was granted";
+    EXPECT_EQ(control.sendTimeNs(), 200000000u);
+}
+
 // In lockstep what flight software sends while an action is applied, between two ticks, is
 // stamped with the time of the next tick, the one the action is recorded in: a receiver due at
 // that tick does not take it, its tick after does. Whichever process gets there first, the

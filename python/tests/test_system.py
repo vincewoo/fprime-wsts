@@ -82,6 +82,46 @@ def test_bus_link_has_one_master_and_a_list_of_boards():
     assert parse_system(bus(b="nodeA.uart")).links[0].boards == [("nodeA", "uart")]
 
 
+def hub(**changes):
+    return {"system": "Two", "elements": {"one": "a.yaml", "two": "b.yaml"},
+            "links": [{"name": "hub", "a": "one.x", "b": "two.y", **changes}]}
+
+
+def test_link_timing_is_kept_as_given():
+    assert parse_system(hub()).links[0].timing == {}
+    timing = {"baud": 9600, "bits_per_byte": 11, "latency_ms": 2.5, "tx_buffer": 4096}
+    for kind in ("bytestream", "datagram", "bus"):
+        assert parse_system(hub(kind=kind, **timing)).links[0].timing == timing
+    assert parse_system(hub(kind="gpio", latency_ms=1)).links[0].timing == {"latency_ms": 1}
+    # The ends of a bus share a line where they can collide: with a baud, unless it is turned off
+    assert parse_system(bus(baud=9600)).links[0].line == "pwrbus"
+    assert parse_system(bus(baud=9600, duplex="full")).links[0].line == "pwrbus"
+    assert parse_system(bus(baud=9600, collisions=False)).links[0].line == ""
+    assert parse_system(bus(latency_ms=1)).links[0].line == ""
+    assert parse_system(hub(baud=9600)).links[0].line == "", "two ends, each with a wire of its own"
+
+
+@pytest.mark.parametrize("data, message", [
+    (hub(baud=0), "'baud' is a whole number from 1"),
+    (hub(baud="9600"), "'baud' is a whole number"),
+    (hub(baud=True), "'baud' is a whole number"),
+    (hub(baud=9600, bits_per_byte=0), "'bits_per_byte' is a whole number from 1 to 64"),
+    (hub(baud=9600, tx_buffer=-1), "'tx_buffer' is a whole number from 0"),
+    (hub(latency_ms=-1), "'latency_ms' is a number of milliseconds"),
+    (hub(latency_ms="fast"), "'latency_ms' is a number of milliseconds"),
+    (hub(latency_ms=float("nan")), "'latency_ms' is a number of milliseconds"),
+    (hub(bits_per_byte=8), "'bits_per_byte' needs 'baud'"),
+    (hub(kind="gpio", baud=9600), "a gpio link takes 'latency_ms' only, not 'baud'"),
+    (hub(baud=9600, duplex="full"), "'duplex' is for a link of kind bus"),
+    (bus(baud=9600, duplex="both"), "'duplex' is one of half, full"),
+    (bus(baud=9600, collisions="no"), "'collisions' must be true or false"),
+    (bus(collisions=True), "'collisions' needs 'baud'"),
+])
+def test_link_timing_errors(data, message):
+    with pytest.raises(WstsError, match=message):
+        parse_system(data)
+
+
 def test_each_element_of_a_bus_has_its_end(monkeypatch):
     from types import SimpleNamespace
 
@@ -588,6 +628,25 @@ def test_bus_link_generates_a_master_and_a_branch_per_board(tmp_path):
 
 
 @needs_fpp
+def test_a_bus_with_timing_gives_it_to_every_end(tmp_path):
+    system = bus_system(tmp_path, baud=9600, latency_ms=0.5, duplex="full")
+    result = generate_system(system, tmp_path / "out")
+    timing = {"baud": 9600, "latency_ms": 0.5, "duplex": "full"}
+    for element, name in (("one", "pwrbus"), ("two", "pwrbus.two"), ("three", "pwrbus.three")):
+        setup = (tmp_path / "out" / element / "Payload" / "Top" / "WstsSetup.cpp").read_text()
+        var = "link_" + name.replace(".", "_")
+        for key, value in {**timing, "line": "pwrbus"}.items():
+            assert f'Wsts::configureModel(&{var}, "{key}", "{value}")' in setup
+        assert f'Wsts::registerModel("link.{name}", &{var});' in setup, "model_set reaches it during a run"
+        assert result.elements[element].report["links"][0]["timing"] == timing
+        assert "Timing: 9600 baud, 0.5 ms latency, full duplex" in (tmp_path / "out" / element / "wsts-report.md").read_text()
+    tlm = next((tmp_path / "out" / "one").rglob("SimTelemetry.fpp")).read_text()
+    assert "telemetry pwrbus_two_Load: F32" in tlm and "telemetry pwrbus_three_Collisions: U64" in tlm
+    assert [link["timing"] for link in result.description["links"]] == [timing, timing]
+    assert generate_system(system, tmp_path / "out", check=True).changed == []
+
+
+@needs_fpp
 def test_a_board_without_its_end_is_left_off_the_bus(tmp_path):
     system = bus_system(tmp_path, boards=("two", "three"))
     system.links[0].boards[1] = ("three", "noSuchUart")
@@ -722,6 +781,31 @@ def test_one_board_of_a_bus_is_faulted_at_its_own_end(bus_client):
         client.fault_set("pwrbus.nodeA", "drop", direction="to_flight")
     with pytest.raises(BridgeError, match=r"neither a link \(pwrbus.nodeA, pwrbus.nodeB, pwrbus\)"):
         client.fault_set("pwrbus.nodeC", "drop")
+
+
+def test_the_timing_of_a_line_is_set_at_every_end_of_it(bus_client):
+    client, sims = bus_client
+
+    def sent():
+        found = {name: [(r["model"], r["key"], r["value"]) for r in sim.requests if r["op"] == "model_set"]
+                 for name, sim in sims.items()}
+        for sim in sims.values():
+            sim.requests.clear()
+        return found
+
+    with pytest.raises(BridgeError, match="'pwrbus' has no timing"):
+        client.set_link_timing("pwrbus", baud=9600)
+    for link in client.links.values():
+        link["timing"] = {"baud": 115200}
+    client.set_link_timing("pwrbus", baud=9600, latency_ms=0.5)
+    values = [("baud", "9600"), ("latency_ms", "0.5")]
+    assert sent() == {"host": [("link.pwrbus", *value) for value in values],
+                      "nodeA": [("link.pwrbus.nodeA", *value) for value in values],
+                      "nodeB": [("link.pwrbus.nodeB", *value) for value in values]}
+    client.set_link_timing("pwrbus.nodeB", baud=300)
+    assert sent() == {"host": [], "nodeA": [], "nodeB": [("link.pwrbus.nodeB", "baud", "300")]}, "one board alone"
+    with pytest.raises(BridgeError, match="no link 'hub'"):
+        client.set_link_timing("hub", baud=9600)
 
 
 def test_a_bus_is_up_when_its_boards_are_or_one_of_them():
