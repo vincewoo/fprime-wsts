@@ -171,3 +171,20 @@ def test_what_is_not_a_generated_directory(tmp_path, calls, capsys):
     assert main(["build", str(tmp_path / "missing.yaml")]) == 2
     with pytest.raises(WstsError, match="NAME=VALUE"):
         builder.build(overlay(tmp_path / "Dep"), defines=["DEBUG"], quiet=True)
+
+
+def test_another_flight_version_configures_every_element_again(tmp_path, calls, monkeypatch):
+    system = tmp_path / "Mission"
+    for name in ("cdh", "payload"):
+        overlay(system / name)
+    (system / "wsts-system.json").write_text(json.dumps(
+        {"elements": [{"name": n, "directory": n} for n in ("cdh", "payload")], "links": []}))
+    versions = {"cdh": "a", "payload": "b"}
+    monkeypatch.setattr(builder, "flight_versions", lambda directory: {"flight/x": versions[directory.name]})
+    builder.build(system, quiet=True)
+    assert all(e["configure"] == "keep" for e in builder.build(system, quiet=True)["elements"].values())
+    versions["payload"] = "c"
+    again = builder.build(system, quiet=True)["elements"]
+    # Both, though only one moved: the dictionaries of one system carry one project version
+    assert all(e["configure"] == "reconfigure" and "another version" in e["reason"] for e in again.values())
+    assert all(e["configure"] == "keep" for e in builder.build(system, quiet=True)["elements"].values())

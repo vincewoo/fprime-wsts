@@ -94,7 +94,8 @@ Decide with the user ([decisions §1–2](references/decisions.md#1-scope)):
 - **Which deployments**, and whether they form **a system**. The survey's hubs, hub link
   ends and command splitters are the evidence. Deployments joined by a hub, UART or socket
   in flight are a system.
-- **Which version of the flight software.** Recommend the release (tag) they fly or test, pinned
+- **Which version of the flight software.** For a system, ask for the release of **each computer**:
+  they need not be the same, nor in one repository. Recommend the release (tag) they fly or test, pinned
   as a submodule. If they are changing the flight code, pin a tag all the same and read their
   checkout as a sandbox (`fprime-wsts flight --sandbox`). F´ v4.3 and older do not build.
 - **Where the simulation project goes.** Recommend `../<flight project>-sim/`, in its own
@@ -113,11 +114,22 @@ needs its hub driver substituted the same way
 fprime-wsts init <repository URL, or ../my-mission> --ref v1.2.0 --output ../my-mission-sim [--deployment A --deployment B]
 ```
 
-For a checkout to be used in place, with no version pinned, leave out `--ref`. For deployments of
-several flight projects, use `scripts/survey.py <dirs> --starter-dir ../my-mission-sim`, which
-writes starters that refer to the checkouts, or to the submodules when `<dirs>` are those under
-`flight/` (each can be at its own tag: "Computers on different flight software versions" in
-`docs/user-guide/systems.md`).
+For a checkout to be used in place, with no version pinned, leave out `--ref`.
+
+When the computers are in **several repositories**, give them all, each with its own tag in the same
+order. When they are in **one repository but fly different releases**, give it once, then move the
+others:
+
+```bash
+fprime-wsts init <cdh URL> <payload URL> --ref v1.2.0 --ref v3.1.0 --output ../my-mission-sim
+```
+
+```bash
+fprime-wsts flight ../my-mission-sim --element payload --ref v3.1.0
+```
+
+`fprime-wsts flight ../my-mission-sim` lists the version of each computer: show it to the user to
+confirm ("Computers on different flight software versions" in `docs/user-guide/systems.md`).
 
 This writes `wsts.yaml` for one deployment, or `<element>.yaml` per deployment plus
 `wsts-system.yaml`. Paths are relative to the simulation project. A new simulation project

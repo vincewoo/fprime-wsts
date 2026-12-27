@@ -193,3 +193,93 @@ def test_init_of_a_repository_writes_a_project_that_generates(tmp_path, capsys):
     generate(manifest.project_root(), manifest)
     assert "flight/my-mission" in (sim / "wsts" / "Payload" / "settings.ini").read_text()
     assert git(sim / "flight" / "my-mission", "status", "--porcelain") == "", "the flight project is only read"
+
+
+@pytest.fixture
+def system(project):
+    """A system whose two computers are simulated from one checkout"""
+    (project / "wsts.yaml").unlink()
+    for name in ("cdh", "payload"):
+        (project / f"{name}.yaml").write_text(f"project: flight/my-mission   # {name}\ndeployment: {name.title()}\n")
+    (project / "wsts-system.yaml").write_text("system: S\nelements:\n  cdh: cdh.yaml\n  board:\n    manifest: payload.yaml\n")
+    commit(project, "system")
+    return project
+
+
+def test_a_computer_gets_a_version_of_its_own(system, repository, capsys):
+    shared, own = system / "flight" / "my-mission", system / "flight" / "my-mission-board"
+    commit(repository, "three", "v3.0.0")
+    assert main(["flight", str(system), "--element", "board", "--ref", "v3.0.0"]) == 0
+    printed = capsys.readouterr().out
+    assert "flight/my-mission: v1.0.0 (submodule) for cdh" in printed
+    assert "flight/my-mission-board: v3.0.0 (submodule) for board" in printed
+    assert version(shared) == "1" and version(own) == "3"
+    assert (system / "payload.yaml").read_text() == "project: flight/my-mission-board   # payload\ndeployment: Payload\n"
+    assert load_manifest(system / "cdh.yaml").project_root() == shared
+    assert git(system, "config", "-f", ".gitmodules", "submodule.flight/my-mission-board.url") == repository.as_uri()
+    # Alone in its checkout, it is moved where it is; so is the one left in the first
+    assert main(["flight", str(system), "--element", "board", "--ref", "v2.0.0"]) == 0
+    assert main(["flight", str(system), "--element", "cdh", "--ref", "v3.0.0"]) == 0
+    assert version(shared) == "3" and version(own) == "2"
+    assert sorted(p.name for p in (system / "flight").iterdir()) == ["my-mission", "my-mission-board"]
+
+
+def test_a_computer_that_cannot_have_its_own_version_is_left_as_it_was(system, repository, capsys):
+    before = (system / "payload.yaml").read_text()
+    for arguments, said in ((["--element", "board", "--ref", "v9"], "'v9' is no tag"),
+                            (["--element", "radio", "--ref", "v2.0.0"], "elements: cdh, board"),
+                            (["--element", "board", "--sandbox", str(repository)], "same checkout as cdh"),
+                            (["--element", "board"], "--element goes with")):
+        assert main(["flight", str(system), *arguments]) == 2
+        assert said in capsys.readouterr().err
+    (system / "wsts-system.yaml").write_text("system: S\nelements: {a: payload.yaml, b: payload.yaml}\n")
+    assert main(["flight", str(system), "--element", "a", "--ref", "v2.0.0"]) == 2
+    assert "same manifest as b" in capsys.readouterr().err
+    assert (system / "payload.yaml").read_text() == before and not (system / "flight" / "my-mission-a").exists()
+    assert not (system / "flight" / "my-mission-board").exists()
+
+
+def test_init_of_several_wants_a_version_for_each(tmp_path, repository, capsys):
+    url, sim = repository.as_uri(), str(tmp_path / "sim")
+    for arguments, said in (([url, "file:///b", "--ref", "v1.0.0", "--output", sim], "one --ref for each"),
+                            ([url, url, "--output", sim], "--element NAME"),
+                            ([url, "file:///b"], "with --output"),
+                            ([url, "file:///b/my-mission.git", "--output", sim], "two of the repositories are called my-mission")):
+        assert main(["init", *arguments]) == 2
+        assert said in capsys.readouterr().err
+    # The second fails after the first was cloned: nothing stays
+    assert main(["init", url, "file:///b", "--output", sim]) == 2
+    assert not (tmp_path / "sim").exists()
+
+
+@needs_fpp
+def test_init_of_several_repositories_joins_them_in_a_system(tmp_path, capsys):
+    sources = []
+    for name, other, tag in (("cdh-fsw", "Payload", "v1.2.0"), ("payload-fsw", "Cdh", "v3.1.0")):
+        origin = copy_flight(tmp_path, name)
+        shutil.rmtree(origin / other)
+        root = origin / "CMakeLists.txt"
+        root.write_text("".join(line for line in root.read_text().splitlines(True) if f"/{other}\"" not in line))
+        git(origin, "init", "--quiet")
+        commit(origin, "release", tag)
+        sources.append(origin.as_uri())
+    sim = tmp_path / "sim"
+    assert main(["init", *sources, "--ref", "v1.2.0", "--ref", "v3.1.0", "--output", str(sim), "--no-trial",
+                 "--no-submodule"]) == 0
+    printed = capsys.readouterr().out
+    assert "cdh-fsw at v1.2.0" in printed and "payload-fsw at v3.1.0" in printed
+    assert "project: flight/cdh-fsw\n" in (sim / "cdh.yaml").read_text()
+    assert "project: flight/payload-fsw\n" in (sim / "payload.yaml").read_text()
+    joined = (sim / "wsts-system.yaml").read_text()
+    assert "ground: cdh " in joined and "a: cdh.hubDriver\n    b: payload.hubDriver" in joined
+    assert main(["flight", str(sim)]) == 0
+    assert "flight/payload-fsw: v3.1.0 (submodule) for payload" in capsys.readouterr().out
+
+
+def test_elements_of_the_same_deployment_name_take_their_projects():
+    from fprime_wsts.survey import system_hints
+    deployment = lambda: {"name": "Main", "topology": "T", "hardware": [  # noqa: E731
+        {"bytestream_role": "hub", "instance": "Main.hub", "component": "Drv.TcpClient"}]}
+    projects = [{"root": "/a/cdh-fsw", "deployments": [deployment()]}, {"root": "/a/payload-fsw", "deployments": [deployment()]}]
+    assert [end["element"] for end in system_hints(projects)["hub_link_ends"]] == ["cdhfsw", "payloadfsw"]
+    assert projects[1]["deployments"][0]["element"] == "payloadfsw"

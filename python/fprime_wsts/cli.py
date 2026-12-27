@@ -460,11 +460,13 @@ def main(argv=None) -> int:
     init = commands.add_parser(
         "init", help="start a simulation project for a flight project: survey it, then write a starter manifest per "
                      "deployment (and a system manifest for several); never overwrites")
-    init.add_argument("project", help="the flight project's git repository (a URL), kept in the simulation project as a "
-                                      "submodule at flight/<name>; or a directory, the root of a checkout to use in place")
-    init.add_argument("--ref", help="the tag (or branch, or commit) of the flight project to simulate (default: the "
-                                    "latest tag). With a directory: clone it as a submodule, instead of using it in place")
-    init.add_argument("--output", help="simulation project directory (default: <project>-sim in the current directory for "
+    init.add_argument("project", nargs="+", help="the flight project's git repository (a URL), kept in the simulation project as a "
+                                      "submodule at flight/<name>; or a directory, the root of a checkout to use in place. Several, "
+                                      "before the options, for a system whose computers have repositories of their own")
+    init.add_argument("--ref", action="append", help="the tag (or branch, or commit) of the flight project to simulate (default: the "
+                                    "latest tag). With a directory: clone it as a submodule, instead of using it in place. "
+                                    "With several projects: one --ref for each, in the same order, or none")
+    init.add_argument("--output", help="simulation project directory (needed with several projects; default: <project>-sim in the current directory for "
                                        "a repository, beside the flight project for a directory)")
     init.add_argument("--deployment", action="append", default=[], metavar="NAME",
                       help="only deployments with this directory name (repeatable; default: all)")
@@ -488,7 +490,12 @@ def main(argv=None) -> int:
     which.add_argument("--sandbox", metavar="DIR", help="read the flight project from this checkout instead, on this "
                                                         "machine only; the manifests and the submodule stay as they are")
     which.add_argument("--pinned", action="store_true", help="go back from a sandbox to the project the manifests name")
-    flight.add_argument("--project", metavar="NAME", help="which flight project, when the manifests name several")
+    whose = flight.add_mutually_exclusive_group()
+    whose.add_argument("--element", metavar="NAME",
+                       help="the computer of a system whose flight software to change. With --ref, one that shares a checkout "
+                            "with others gets a submodule of its own at that version, and its manifest names it")
+    whose.add_argument("--project", metavar="NAME", help="which flight project, when the manifests name several: for every "
+                                                         "computer simulated from it")
     flight.add_argument("--json", action="store_true", help="print the state as JSON")
     flight.set_defaults(handler=cmd_flight)
 
