@@ -95,6 +95,16 @@ def generator_error(log: Path) -> List[str]:
     return match.group(1).strip().splitlines()[:30] if match else excerpt(log)
 
 
+def json_in(text: str) -> dict:
+    """The JSON object a command printed, with what it wrote to standard error before and after it"""
+    for match in re.finditer(r"^\{", text, re.M):
+        try:
+            return json.JSONDecoder().raw_decode(text, match.start())[0]
+        except json.JSONDecodeError:
+            continue
+    return {}
+
+
 def elements_of(output: Path) -> Dict[str, Path]:
     system = output / "wsts-system.json"
     if system.is_file():
@@ -157,8 +167,7 @@ def main(argv=None) -> int:
         text = log.read_text(errors="replace")
         if code != 0:
             return fail("generate", exit_code=code, log=str(log), error=generator_error(log))
-        start = text.find("{")
-        result = json.loads(text[start:text.rfind("}") + 1]) if start >= 0 else {}
+        result = json_in(text)
         output = Path(result.get("output", output or ""))
         reports = result.get("reports") or {output.name: result.get("report", {})}
         summary["stages"]["generate"] = {
@@ -181,11 +190,7 @@ def main(argv=None) -> int:
         log = logs / "host.log"
         code = run(["fprime-wsts", "check-host", str(output), "--json"], output, log)
         text = log.read_text(errors="replace")
-        start = text.find("{")
-        try:
-            result = json.loads(text[start:text.rfind("}") + 1]) if start >= 0 else {}
-        except json.JSONDecodeError:
-            result = {}
+        result = json_in(text)
         per_element = result if result and "ok" not in result else {next(iter(elements)): result}
         def needed_by(item: dict) -> str:
             users = item.get("needed_by") or []
@@ -209,11 +214,7 @@ def main(argv=None) -> int:
         command += (["--fresh"] if args.fresh else []) + (["--keep-going"] if args.keep_going else [])
         code = run(command, output, log, timeout=7200 * max(1, len(elements)))
         text = log.read_text(errors="replace")
-        start = text.find("{\n")
-        try:
-            result = json.loads(text[start:text.rfind("}") + 1]) if start >= 0 else {}
-        except json.JSONDecodeError:
-            result = {}
+        result = json_in(text)
         if not result.get("elements"):
             return fail("build", exit_code=code, log=str(log), error=generator_error(log))
         built: Dict[str, dict] = {}
@@ -224,7 +225,8 @@ def main(argv=None) -> int:
             if not entry["ok"]:
                 step = "fprime-util generate" if element.get("stage") == "configure" else "fprime-util build"
                 entry.update(step=step, exit_code=element["exit_code"],
-                             error=element.get("errors") or excerpt(Path(element["log"])))
+                             error=element.get("errors") or excerpt(Path(element["log"])),
+                             remedies=element.get("remedies", []))
             built[name] = entry
         failed = next((name for name, entry in built.items() if not entry["ok"]), None)
         summary["stages"]["build"] = {"ok": failed is None, "elements": built, "log": str(log),
@@ -241,11 +243,7 @@ def main(argv=None) -> int:
             command.append("--gds")
         code = run(command, output, log, timeout=args.run_seconds + 300)
         text = log.read_text(errors="replace")
-        start = text.find("{\n")
-        try:
-            result = json.loads(text[start:text.rfind("}") + 1]) if start >= 0 else {}
-        except json.JSONDecodeError:
-            result = {}
+        result = json_in(text)
         per_element = result.get("elements") or ({output.name: result} if result else {})
         findings = []
         for name, element in per_element.items():
@@ -319,6 +317,8 @@ def render(summary: dict) -> str:
                            + (f" (options: {' '.join(entry['configure_options'])})" if entry.get("configure_options") else ""))
                 for line in entry.get("error", []):
                     out.append(f"  | {line}")
+                for remedy in entry.get("remedies", []):
+                    out.append("  fix: " + remedy.replace("\n", "\n    "))
                 if entry.get("build_log"):
                     out.append(f"    log: {entry['build_log']}")
             for warning in info.get("warnings", []):

@@ -188,3 +188,51 @@ def test_another_flight_version_configures_every_element_again(tmp_path, calls, 
     # Both, though only one moved: the dictionaries of one system carry one project version
     assert all(e["configure"] == "reconfigure" and "another version" in e["reason"] for e in again.values())
     assert all(e["configure"] == "keep" for e in builder.build(system, quiet=True)["elements"].values())
+
+
+def test_errors_name_the_manifest_entry_that_settles_them(tmp_path):
+    flight = tmp_path / "flight"
+    for module in ("lib/units", "Components/Imager"):
+        (flight / module / "src").mkdir(parents=True)
+        (flight / module / "CMakeLists.txt").write_text("")
+    out = overlay(tmp_path / "sim" / "wsts" / "Dep")
+    (out / "wsts-report.json").write_text(json.dumps({"host_requirements": {"flight_project": "../../../flight"}}))
+    log = tmp_path / "build.log"
+
+    def fixes(text):
+        log.write_text(text)
+        return builder.remedies(log, out)
+
+    units, imager = flight / "lib/units/src/convert.cpp", flight / "Components/Imager/Imager.cpp"
+    gcc = (f"{units}:14:5: error: \u2018memcpy\u2019 was not declared in this scope\n"
+           f"{units}:4:1: note: \u2018memcpy\u2019 is defined in header \u2018<cstring>\u2019; did you forget to "
+           "\u2018#include <cstring>\u2019?\n")
+    for text in (gcc, f"{units}:14:5: error: use of undeclared identifier 'memcpy'\n"):
+        (fix,) = fixes(text)
+        assert fix.endswith('cmake:\n    cxx_flags:\n      lib/units: ["-include cstring"]')
+    (fix,) = fixes(f"{imager}:4:10: fatal error: board/revision.h: No such file or directory\n")
+    assert "write host/include/board/revision.h" in fix and "include_early: [host.cmake]" in fix
+    (fix,) = fixes(f"{imager}:4:10: fatal error: 'taskLib.h' file not found\n")
+    assert fix.endswith("shims: [vxworks]")
+    # Nothing for a name no header is known for, nor for code that is not flight's
+    assert fixes(f"{units}:14:5: error: \u2018frobnicate\u2019 was not declared in this scope\n") == []
+    assert fixes(f"{out}/WstsSetup.cpp:4:10: fatal error: Models/X.hpp: No such file or directory\n") == []
+
+
+def test_a_cmake_error_is_reported_with_its_message(tmp_path):
+    log = tmp_path / "build.log"
+    log.write_text("""CMake Error at /f/utilities.cmake:455 (message):
+  [sub-build] Failed to generate: info-cache:
+
+  CMake Error at
+  /f/utilities.cmake:283 (message):
+
+    No build root found for: /f/lib
+
+  Call Stack (most recent call first):
+
+    /f/API.cmake:85 (get_module_name)
+-- Configuring incomplete, errors occurred!
+""")
+    lines = [line.strip() for line in builder.error_lines(log)]
+    assert "No build root found for: /f/lib" in lines and not any("API.cmake" in line for line in lines)

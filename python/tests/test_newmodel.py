@@ -223,11 +223,11 @@ def test_init_with_models_answers_every_endpoint(tmp_path, capsys):
     assert str(sim / "library.cmake") in report["starters_written"]
     assert sorted(p.name for p in (sim / "Models").glob("*.hpp")) == [
         "FpgaRegsModel.hpp", "HeaterPinModel.hpp", "I2cBusModel.hpp", "SensorUartModel.hpp", "SpiBusModel.hpp",
-        "SwitchPinModel.hpp", "UartModel.hpp"]
+        "SpwModel.hpp", "SwitchPinModel.hpp", "UartModel.hpp"]
     payload = load_manifest(sim / "payload.yaml")
     assert {(m.endpoint, m.kind) for m in payload.models} == {
         ("i2cBus", "i2c"), ("sensorUart", "bytestream"), ("heaterPin", "gpio"), ("switchPin", "gpio"),
-        ("spiBus", "spi"), ("fpgaRegs", "register")}
+        ("spiBus", "spi"), ("fpgaRegs", "register"), ("spw", "packet")}
     assert next(m for m in payload.models if m.kind == "i2c").address == I2C_ANY_ADDRESS
     assert payload.extra_depends == ["Models"]
     cdh = load_manifest(sim / "cdh.yaml")

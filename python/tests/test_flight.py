@@ -283,3 +283,29 @@ def test_elements_of_the_same_deployment_name_take_their_projects():
     projects = [{"root": "/a/cdh-fsw", "deployments": [deployment()]}, {"root": "/a/payload-fsw", "deployments": [deployment()]}]
     assert [end["element"] for end in system_hints(projects)["hub_link_ends"]] == ["cdhfsw", "payloadfsw"]
     assert projects[1]["deployments"][0]["element"] == "payloadfsw"
+
+
+def test_a_repository_git_may_not_read_says_how_to_give_it_access(tmp_path, monkeypatch, capsys):
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+
+    class Refuses(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="private"')
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    server = HTTPServer(("127.0.0.1", 0), Refuses)
+    Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_port}/org/private-fsw.git"
+        assert main(["init", url, "--output", str(tmp_path / "sim")]) == 2
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert "If the repository is private" in capsys.readouterr().err and not (tmp_path / "sim").exists()

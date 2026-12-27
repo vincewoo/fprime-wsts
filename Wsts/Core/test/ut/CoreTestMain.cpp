@@ -4123,7 +4123,7 @@ void sendAcross(LinkedPair& pair, const Bytes& data) {
 
 //! The bus of three with a baud rate at every end, in lockstep, connected and one tick in
 struct TimedBus : public BusOfThree {
-    explicit TimedBus(const char* duplex = "half", bool collisions = true) : ticker(10) {
+    explicit TimedBus(const char* duplex = "half", bool collisions = true) : ticker(inLockstep(10)) {
         const std::string line = tempFile("bus.line");
         (void)std::remove(line.c_str());
         std::vector<Wsts::Model*> ends = {&master, &boards[0], &boards[1], &boards[2]};
@@ -4134,13 +4134,18 @@ struct TimedBus : public BusOfThree {
                 EXPECT_TRUE(end->set("line", line));
             }
         }
-        Control::get().setLockstep(true);
         master.start();
         for (Wsts::LinkByteStream& board : boards) {
             board.start();
         }
         EXPECT_TRUE(eventually([&]() { return master.up() == 3 && boards[0].up() && boards[1].up() && boards[2].up(); }));
         takeTicks(1);
+    }
+    //! Lockstep before the ticker starts: one that is waiting for the wall clock when lockstep comes
+    //! takes a tick that was not granted, and everything is a tick later in some runs
+    static std::uint32_t inLockstep(std::uint32_t hz) {
+        Control::get().setLockstep(true);
+        return hz;
     }
     //! Everything sent so far has reached the process it was sent to
     void arrive() {

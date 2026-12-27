@@ -50,7 +50,7 @@ skill's directory (`fprime-wsts/.claude/skills/wsts-configure`).
 
 | Script | What it does |
 |---|---|
-| `scripts/survey.py [DIR…] [--deployment NAME] [--starter-dir DIR] [--json] [--no-trial]` | (The survey is part of the toolkit, `fprime-wsts survey` and `fprime-wsts init`; this script adds the default of searching the checkout's siblings.) Finds F´ projects (default: the checkout's siblings), their deployments and existing WSTS manifests. For each deployment: hardware instances and what fprime-wsts will do with each, byte stream drivers by role (ground, hub, device), register interfaces, project components whose sources open devices, tick and time sources, `main()` or entry points, ID range, command splitters, endpoint collisions, and a trial generation with a minimal manifest. `--starter-dir` writes starter manifests with every decision marked `TODO`, without overwriting anything; with `--starter-models`, also a device model skeleton for each bus endpoint (`Models/`, as `fprime-wsts new-model` writes one), named in the manifests. About 10 s per deployment |
+| `scripts/survey.py [DIR…] [--deployment NAME] [--starter-dir DIR] [--json] [--no-trial]` | (The survey is part of the toolkit, `fprime-wsts survey` and `fprime-wsts init`; this script adds the default of searching the checkout's siblings.) Finds F´ projects (default: the checkout's siblings), their deployments and existing WSTS manifests. For each deployment: hardware instances and what fprime-wsts will do with each, byte stream drivers by role (ground, hub, device), register interfaces, project components whose sources open devices, tick and time sources, `main()` or entry points, ID range, command splitters, endpoint collisions, and a trial generation with a minimal manifest. `--starter-dir` writes starter manifests with what it could answer filled in and the other decisions marked `TODO`, without overwriting anything; with `--starter-models`, also a device model skeleton for each bus endpoint (`Models/`, as `fprime-wsts new-model` writes one), named in the manifests. About 10 s per deployment |
 | `scripts/build_loop.py MANIFEST [--stages generate,host,build,run] [--run-seconds 20] [--fresh] [--gds] [--keep-going] [--json]` | One pass through generate, `check-host`, `fprime-wsts build` (every element; it configures when it has to) and a short `fprime-wsts run`. Stops at the first failing stage and prints the lines that matter: the generator error, compiler, linker or CMake errors, an assert, an element that exited, links down, bus errors, `WARNING_HI` events. Full logs in `<generated dir>/build-wsts-loop/`. A first build takes several minutes per element. Later ones are incremental |
 
 ## Workflow
@@ -135,8 +135,17 @@ This writes `wsts.yaml` for one deployment, or `<element>.yaml` per deployment p
 `wsts-system.yaml`. Paths are relative to the simulation project. A new simulation project
 also gets this checkout as a git submodule at `lib/fprime-wsts`, at its current commit
 ([decisions §2](references/decisions.md#2-where-the-simulation-project-lives)); relay the
-script's warnings about that commit to the user. Then settle each `TODO`, using
-`references/decisions.md`:
+script's warnings about that commit to the user.
+
+`init` fills in what flight code and its trial generations answer, with the reason in a comment:
+`main`, `keep`, `substitute` for register interfaces and SpaceWire drivers, `shims`,
+`cmake.stub_variants`, a system's `links` and `ids`, and a larger command dispatcher table
+(`config/`) when flight's is too small. Read those entries and tell the user about them, as
+decisions they can change; do not ask about them again. Two deserve a look at flight code: an
+argument of `main.start` given as `0` or `""` (a comment in the entry point's file or a start-up
+script often has the flight value), and what a stub variant leaves out (the comment names it).
+
+Then settle each `TODO` that is left (`grep -n TODO: *.yaml`), using `references/decisions.md`:
 
 | Starter TODO / survey item | Decision |
 |---|---|
@@ -185,7 +194,8 @@ python3 <skill>/scripts/build_loop.py ../my-mission-sim/wsts-system.yaml     # o
 Run it in the background for a first build (several minutes per element), and work on
 other things meanwhile. For each failure:
 
-1. Read the excerpt, and the log if the excerpt is not enough. Find the **first** error.
+1. Read the excerpt, and the log if the excerpt is not enough. Find the **first** error. A `fix:`
+   line under it gives the manifest entry that settles it: apply that and go to step 4.
 2. Look it up in `references/troubleshooting.md` under its stage. Generator errors usually
    name the key that fixes them.
 3. Decide where the fix goes: the manifest, a simulation project file, the flight project

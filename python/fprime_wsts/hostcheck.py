@@ -64,6 +64,16 @@ def shim_headers() -> Dict[str, str]:
     return found
 
 
+def shims_needed(system_headers: Dict[str, List[dict]]) -> Dict[str, Dict[str, List[dict]]]:
+    """Shim -> the headers of its API that modules of the build include without a guard, with who does"""
+    provided = shim_headers()
+    found: Dict[str, Dict[str, List[dict]]] = {}
+    for name, needs in system_headers.items():
+        if name in provided and any("condition" not in need for need in needs):
+            found.setdefault(provided[name], {})[name] = needs
+    return found
+
+
 #: Usual development package of well-known headers and libraries, on Debian and Ubuntu.
 #: A hint only: names differ between distributions and releases.
 HEADER_HINTS = {

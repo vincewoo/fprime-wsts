@@ -3018,6 +3018,8 @@ class Result:
     report: dict
     changed: List[str] = field(default_factory=list)  # --check: files that differ
     notices: List[str] = field(default_factory=list)  # about this run, not about the output: not in the report
+    #: {used, size, source} when the command dispatcher's table has no room for all the simulation's commands
+    full_table: Optional[dict] = None
 
 
 def generate(project_root: Path, manifest: Manifest, output: Optional[Path] = None, check: bool = False,
@@ -3303,7 +3305,8 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
                     f"topology {topology.name}. Flight software that would talk to it finds nothing there.")
         plan.warnings[:0] = early_warnings + drop_warnings(plan.skipped)
         capacity: Dict[str, dict] = {}
-        if plan.sim.added or plan.model_control or plan.endpoint_control or plan.forwards:
+        full_table: Optional[dict] = None
+        if plan.sim.added or manifest.control_enabled or plan.forwards:
             tables = {}
             for key, header, constant in (("command_table", "CommandDispatcherImplCfg.hpp", "CMD_DISPATCHER_DISPATCH_TABLE_SIZE"),
                                           ("parameter_table", "PrmDbImplCfg.hpp", "PRMDB_NUM_DB_ENTRIES")):
@@ -3349,10 +3352,15 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
                     if not held:
                         if plan.sim.added:
                             raise
+                        plan.warnings.append(
+                            f"{error}\nWithout {CONTROL_INSTANCE} (control: false in the manifest) the topology has the "
+                            "commands of flight only.")
                         capacity = {}
                         break
                     attribute, empty, _ = held[0]
                     setattr(plan, attribute, empty())
+            if isinstance(first_error, sims.CommandTableFull):
+                full_table = first_error.figures
             if first_error is not None:
                 why, _, how = str(first_error).partition("\n")
                 why = why.rstrip(".")
@@ -4352,17 +4360,13 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
         **({"not_read": unread_roots} if unread_roots else {}),
     }
     # Headers of an operating system API the toolkit has a shim for, without the shim
-    for shim in sorted({hostcheck.shim_headers()[name] for name in report["host_requirements"]["system_headers"]
-                        if name in hostcheck.shim_headers()}):
-        needed = {name: needs for name, needs in report["host_requirements"]["system_headers"].items()
-                  if hostcheck.shim_headers().get(name) == shim and any("condition" not in n for n in needs)}
-        if needed:
-            first = next(n for n in next(iter(needed.values())) if "condition" not in n)
-            plan.warnings.append(
-                f"{', '.join(sorted(needed))} {'is' if len(needed) == 1 else 'are'} included without a guard "
-                f"(first in {first['file']}:{first['line']}, module {first['module']}). The toolkit has a shim of the "
-                f"{shim} API that provides {'it' if len(needed) == 1 else 'them'} on the host: add\n  shims: [{shim}]\n"
-                f"to the manifest (docs/vxworks-shim.md), or guard the include with #ifndef WSTS_SIM.")
+    for shim, needed in sorted(hostcheck.shims_needed(report["host_requirements"]["system_headers"]).items()):
+        first = next(n for n in next(iter(needed.values())) if "condition" not in n)
+        plan.warnings.append(
+            f"{', '.join(sorted(needed))} {'is' if len(needed) == 1 else 'are'} included without a guard "
+            f"(first in {first['file']}:{first['line']}, module {first['module']}). The toolkit has a shim of the "
+            f"{shim} API that provides {'it' if len(needed) == 1 else 'them'} on the host: add\n  shims: [{shim}]\n"
+            f"to the manifest (docs/vxworks-shim.md), or guard the include with #ifndef WSTS_SIM.")
     if manifest.shims:
         report["shims"] = manifest.shims
     if manifest.files_sandbox:
@@ -4438,4 +4442,4 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
     }
     (output / "wsts-report.json").write_text(json.dumps(report, indent=2) + "\n")
     (output / "wsts-report.md").write_text(render_report(report))
-    return Result(output, report)
+    return Result(output, report, full_table=full_table)

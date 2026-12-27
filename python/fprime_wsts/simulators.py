@@ -631,6 +631,14 @@ def command_count(component: fpp.Component) -> int:
     return len(component.commands) + 2 * len(component.params)
 
 
+class CommandTableFull(WstsError):
+    """The command dispatcher's table is smaller than what the simulated topology registers"""
+
+    def __init__(self, message: str, used: int, size: int, source: str):
+        super().__init__(message)
+        self.figures = {"used": used, "size": size, "source": source}
+
+
 def check_capacity(sim: SimulatorPlan, model: fpp.Model, topology: fpp.Topology, components: List[str],
                    tables: Dict[str, Optional[Tuple[int, str]]], extra_opcodes: Sequence[int] = ()) -> Dict[str, dict]:
     """Whether the flight command dispatcher and parameter database have room for what the
@@ -664,11 +672,11 @@ def check_capacity(sim: SimulatorPlan, model: fpp.Model, topology: fpp.Topology,
         size = tables.get(key)
         figures[key] = {"used": used, "size": size[0] if size else None, "source": size[1] if size else None}
         if size and used > size[0] and key == "command_table":
-            raise WstsError(
+            raise CommandTableFull(
                 f"the simulated topology registers {used} opcodes, and the command dispatcher's table holds "
                 f"{size[0]} (CMD_DISPATCHER_DISPATCH_TABLE_SIZE in {size[1]}): it would assert at start-up. The "
                 "simulators add to the flight total. Raise the constant for the simulated build.\n"
-                + OVERRIDE_HELP.format(file="CommandDispatcherImplCfg.hpp")
+                + OVERRIDE_HELP.format(file="CommandDispatcherImplCfg.hpp"), used, *size
             )
         if size and used > size[0]:
             sim.notes.append(
