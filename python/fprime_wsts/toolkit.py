@@ -19,7 +19,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence
 
 from .fpp import WstsError, is_toolkit_checkout
 from .manifest import TOOLKIT_ROOT
@@ -40,6 +40,39 @@ def pinned(path: Path) -> Optional[Path]:
         if candidate.is_dir():
             return candidate
     return None
+
+
+def head(checkout: Path) -> str:
+    """The commit a checkout of the toolkit is at, or an empty string when it is not one of git"""
+    return _git(["rev-parse", "HEAD"], checkout, check=False) if (checkout / ".git").exists() else ""
+
+
+def pinned_commit(toolkit: Path) -> str:
+    """The commit of a project's submodule of the toolkit: the one checked out, else the one the
+    project names. An empty string when neither says."""
+    if (toolkit / ".git").exists():
+        return head(toolkit)
+    project = toolkit.parent.parent
+    entry = _git(["ls-files", "--stage", "--", SUBMODULE.as_posix()], project, check=False).split()
+    return entry[1] if len(entry) > 1 and entry[0] == "160000" else ""
+
+
+def other_pins(manifests: Dict[str, Path]) -> List[str]:
+    """What to say of elements (name -> manifest) whose own project pins another commit of the
+    toolkit than the one that runs. The whole system is built with the one that runs: the other
+    is what the element's project was written for and is tested with by itself."""
+    running = head(TOOLKIT_ROOT)
+    found = []
+    for name, manifest in manifests.items():
+        toolkit = pinned(manifest)
+        if not running or toolkit is None or toolkit.resolve() == TOOLKIT_ROOT:
+            continue
+        commit = pinned_commit(toolkit)
+        if commit and commit != running:
+            found.append(f"element '{name}': its simulation project pins fprime-wsts {commit[:12]} ({toolkit}), and this "
+                         f"system is generated and built with {running[:12]} ({TOOLKIT_ROOT}). Move both submodules to one "
+                         "commit, so that the element is the same here as when it is run by itself.")
+    return found
 
 
 def foreign(path: Path) -> Optional[Path]:

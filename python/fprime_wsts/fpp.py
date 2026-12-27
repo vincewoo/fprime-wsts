@@ -17,7 +17,7 @@ import shutil
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Set, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 
 class WstsError(Exception):
@@ -257,8 +257,50 @@ def _is_excluded_dir(path: Path) -> bool:
     return (path / GENERATED_MARKER).exists() or is_toolkit_checkout(path)
 
 
-def find_fpp_files(roots: Iterable[Path], exclude_globs: Iterable[str] = ()) -> List[Path]:
-    """All FPP source files under the given roots that belong to a flight build"""
+#: Whether a directory found below a build root is part of something else (`other_projects`)
+Skip = Callable[[Path], bool]
+
+
+def is_simulation_project(path: Path) -> bool:
+    """The directory of a simulation project: one that pins the toolkit (checked out or not), or
+    has the manifest of a deployment of a flight project elsewhere, or of a system"""
+    if (path / "lib" / "fprime-wsts").is_dir():
+        return True
+    for file in sorted([*path.glob("*.yaml"), *path.glob("*.yml")]):
+        try:
+            keys = set(re.findall(r"^(\w+)[ \t]*:", file.read_text(errors="replace"), re.M))
+        except OSError:
+            continue
+        if {"project", "deployment"} <= keys or {"system", "elements"} <= keys:
+            return True
+    return False
+
+
+def other_projects(roots: Iterable[Path], sim_roots: Iterable[Path]) -> Skip:
+    """Which directories inside a simulation project are projects of their own, and not part of
+    the simulated build of this one: another flight project or a framework (`settings.ini`), or
+    another simulation project. A system keeps its other elements' projects there, as submodules.
+
+    `roots` are all the build's roots: one that lies inside the simulation project (its flight
+    project, a vendored library) is part of the build. Only the simulation project's own
+    directories are judged: inside a flight project, a deployment may have a settings.ini."""
+    known = set(roots)
+    simulation = set(sim_roots)
+
+    def skip(path: Path) -> bool:
+        if path in known:
+            return False
+        containing = [root for root in known if root in path.parents]
+        if not containing or max(containing, key=lambda root: len(root.parts)) not in simulation:
+            return False
+        return (path / "settings.ini").is_file() or is_simulation_project(path)
+
+    return skip
+
+
+def find_fpp_files(roots: Iterable[Path], exclude_globs: Iterable[str] = (), skip: Optional[Skip] = None) -> List[Path]:
+    """All FPP source files under the given roots that belong to a flight build. Directories
+    for which `skip` holds are not read."""
     found: Dict[Path, None] = {}
     globs = list(exclude_globs)
     for root in roots:
@@ -266,7 +308,7 @@ def find_fpp_files(roots: Iterable[Path], exclude_globs: Iterable[str] = ()) -> 
             continue
         for directory, subdirs, files in os.walk(root):
             here = Path(directory)
-            subdirs[:] = sorted(d for d in subdirs if not _is_excluded_dir(here / d))
+            subdirs[:] = sorted(d for d in subdirs if not _is_excluded_dir(here / d) and not (skip and skip(here / d)))
             for name in sorted(files):
                 if not name.endswith(".fpp"):
                     continue
@@ -384,7 +426,8 @@ def topology_directory(deployment: Path, named: Optional[str] = None) -> Optiona
     return found[0] if len(found) == 1 else None
 
 
-def find_config_overrides(roots: Iterable[Path], suffixes: Tuple[str, ...] = (".fpp",)) -> Tuple[List[ConfigOverride], List[str]]:
+def find_config_overrides(roots: Iterable[Path], suffixes: Tuple[str, ...] = (".fpp",),
+                          skip: Optional[Skip] = None) -> Tuple[List[ConfigOverride], List[str]]:
     """Configuration FPP replaced through `register_fprime_config(CONFIGURATION_OVERRIDES)`.
 
     Mirrors F Prime 4.4: an override replaces the configuration file of the same file name
@@ -400,7 +443,8 @@ def find_config_overrides(roots: Iterable[Path], suffixes: Tuple[str, ...] = (".
 
     Returns the overrides of FPP files and warnings. With other `suffixes` (".hpp") the same
     is done for configuration headers, which are supplied under HEADERS, and with `("",)`
-    for every configuration file whatever its kind (SOURCES included).
+    for every configuration file whatever its kind (SOURCES included). Directories for which
+    `skip` holds are not read.
     """
     roots = [r.resolve() for r in roots if r.is_dir()]
     supplied: Dict[str, List[Path]] = {}
@@ -413,6 +457,7 @@ def find_config_overrides(roots: Iterable[Path], suffixes: Tuple[str, ...] = (".
             subdirs[:] = sorted(
                 d for d in subdirs
                 if not _is_excluded_dir(here / d) and not any((here / d).resolve() == other for other in roots)
+                and not (skip and skip(here / d))
             )
             for name in sorted(files):
                 if name != "CMakeLists.txt" and not name.endswith(".cmake"):
@@ -463,27 +508,32 @@ def find_config_overrides(roots: Iterable[Path], suffixes: Tuple[str, ...] = (".
     return found, warnings
 
 
-def find_override_modules(roots: Iterable[Path]) -> Tuple[List[Path], List[Path]]:
+def find_override_modules(roots: Iterable[Path], others: Iterable[Path] = (),
+                          skip: Optional[Skip] = None) -> Tuple[List[Path], List[Path]]:
     """Where the configuration overrides under `roots` are registered: the module
     directories (a CMakeLists.txt with `register_fprime_config(CONFIGURATION_OVERRIDES)`),
-    and any other CMake file that registers overrides directly (a library.cmake)."""
+    and any other CMake file that registers overrides directly (a library.cmake). A root in
+    `others` that lies inside one of `roots` (the flight project, kept in the simulation
+    project) is not part of it, and directories for which `skip` holds are not read."""
     modules: List[Path] = []
-    others: List[Path] = []
+    loose: List[Path] = []
+    apart = {other.resolve() for other in others}
     for root in [r.resolve() for r in roots if r.is_dir()]:
         for directory, subdirs, files in os.walk(root):
             here = Path(directory)
-            subdirs[:] = sorted(d for d in subdirs if not _is_excluded_dir(here / d))
+            subdirs[:] = sorted(d for d in subdirs if not _is_excluded_dir(here / d) and here / d not in apart
+                                and not (skip and skip(here / d)))
             for name in sorted(files):
                 if name != "CMakeLists.txt" and not name.endswith(".cmake"):
                     continue
                 cmake = (here / name).resolve()
                 if not any(call.get("CONFIGURATION_OVERRIDES") for call in read_calls(cmake, "register_fprime_config")):
                     continue
-                target = modules if name == "CMakeLists.txt" else others
+                target = modules if name == "CMakeLists.txt" else loose
                 entry = cmake.parent if name == "CMakeLists.txt" else cmake
                 if entry not in target:
                     target.append(entry)
-    return modules, others
+    return modules, loose
 
 
 def config_constant(roots: List[Path], framework: Path, header: str, constant: str,

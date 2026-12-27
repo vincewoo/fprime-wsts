@@ -226,6 +226,12 @@ version, unset `JAVA_HOME` so the bundled JRE is used.
   is not the one running. A command that works on a simulation project goes in `cli.TARGETS`.
   A toolkit checkout inside a walked directory is never read as part of it
   (`fpp.is_toolkit_checkout`): a new directory walk must skip it too.
+- A simulation project may hold other projects (its flight project, those of a system's other
+  elements, as submodules; `docs/user-guide/systems.md`). `fpp.other_projects` says which directories
+  of it are not part of the build of the element being generated: a new walk of a simulation root
+  must take it as `skip`. Only a simulation root is judged (a deployment inside a flight project may
+  have a `settings.ini`). `toolkit.other_pins` notes elements whose project pins another toolkit
+  commit; it is a notice, not in the report, which must be the same on every machine.
 - `Wsts/Core/Signal.hpp` and `python/fprime_wsts/signals.py` are one language and must give the
   same values: change both, and the values `SignalTest` and `test_signals.py` share. A signal is
   evaluated at `Control::elapsedNs()` (never the host clock), and random ones hash the seed and

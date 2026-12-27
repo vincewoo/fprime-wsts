@@ -53,7 +53,7 @@ ground: cdh                              # the GDS connects to this element (def
 
 elements:
   cdh:
-    manifest: cdh.yaml                   # relative to this file; may be in another project
+    manifest: cdh.yaml                   # relative to this file; may be in another project (below)
     ids: [0x00000000, 0x1FFFFFFF]        # IDs routed to this element (optional)
     bridge: tcp:50100                    # default: the manifest's, else 50100, 50101, ...
   payload:
@@ -124,6 +124,77 @@ does not wait for it to come up. `fprime-wsts generate --strict` makes it an err
 element's `wstsControl` is placed inside its window, so its commands are routed to it
 like any other, and stay distinct in the merged dictionary. Without `ids`, each sits just
 above its element's flight IDs.
+
+## Another simulation project as an element
+
+What your computer talks to may be simulated already: a radio, an instrument or a payload with F´
+flight software and an fprime-wsts simulation project of its own. Make it an **element** of your
+system rather than a device model, and join the two at the drivers that face each other. Its flight
+software then runs as in flight, with the manifest, device models and surrogates it already has.
+
+Keep its repositories as git submodules of your simulation project, so that one commit names the
+versions that go together:
+
+```
+my-mission-sim/               # your simulation project
+  lib/fprime-wsts/            # submodule: the toolkit, for the whole system
+  wsts-system.yaml
+  wsts.yaml                   # project: ../my-mission (or a submodule here too: project: flight)
+  elements/
+    radio/                    # submodule: the radio's flight project
+    radio-sim/                # submodule: its simulation project
+      wsts.yaml               # project: ../radio
+```
+
+```bash
+git -C my-mission-sim submodule add <url of radio> elements/radio
+```
+
+```bash
+git -C my-mission-sim submodule add <url of radio-sim> elements/radio-sim
+```
+
+```bash
+git -C my-mission-sim submodule update --init --recursive
+```
+
+```yaml title="my-mission-sim/wsts-system.yaml"
+system: MissionWithRadio
+ground: main
+elements:
+  main: wsts.yaml
+  radio:
+    manifest: elements/radio-sim/wsts.yaml
+    gds: false
+links:
+  - {name: radioLink, a: main.radioUart, b: radio.hostUart}
+```
+
+`project:` in the radio's manifest is relative to that manifest, so place its two repositories
+relative to each other as they are elsewhere. When both are in one repository, or its simulation
+project has the flight project as a submodule, there is one submodule to add. Projects beside yours
+(`manifest: ../radio-sim/wsts.yaml`) work too, but then your repository does not pin their versions.
+
+What each element is built with:
+
+| Dependency | Which one is used |
+|---|---|
+| F´ and F´ libraries | The element's own, named by its flight project's `settings.ini`. Each element is a separate build, so versions may differ |
+| fprime-wsts | Your project's `lib/fprime-wsts`, for every element: both ends of a link need the same message format. The radio's own submodule is used only when the radio is run by itself, and need not be checked out for the system. `generate` prints a note when the two are at different commits |
+| Python packages and FPP tools | Those of your environment, for every element. `generate` warns when an element's F´ pins other FPP tools; `fprime-wsts build --element` can build each element from an environment of its own |
+
+- **`gds: false`** leaves the radio's dictionary out of the GDS. Use it when the radio's telemetry and
+  commands do not reach the ground under their own IDs, and when the F´ versions differ (the GDS cannot
+  merge those dictionaries). The ground element is given commands for the radio's faults and models
+  instead ([Commanding an element the GDS does not reach](../systems.md#commanding-an-element-the-gds-does-not-reach)).
+- **An element is one deployment.** A `wsts-system.yaml` cannot be an element: if the other project
+  simulates several computers, list each of them and their links in your system manifest.
+- **`dynamics` belongs to the system.** Plants named in an element's own manifest are not run in a
+  system: repeat them in yours, with an `element` on each input and output.
+- **What is left out.** A directory inside a simulation project that is another F´ project (it has a
+  `settings.ini`) or another simulation project (it has a manifest with `project:`, a system manifest,
+  or `lib/fprime-wsts`) is not read as part of it. To build on the modules of one, name it under
+  `libraries.sim` ([reference](../reference.md#manifest-wstsyaml)).
 
 ## Generate, build, run
 

@@ -3173,8 +3173,11 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
         # Build roots in the order F Prime registers configuration: the last override wins
         # The simulation's come last: the overlay registers them after the flight project's
         config_roots = [settings.framework_path, *settings.library_locations, toolkit_fpp_root, project_root, *sim_roots]
-        config_overrides, override_warnings = fpp.find_config_overrides(config_roots)
-        header_overrides, header_warnings = fpp.find_config_overrides(config_roots, (".hpp", ".h"))
+        # Projects of a system's other elements may be kept inside this simulation project: not read
+        flight_roots = [settings.framework_path, *settings.library_locations, project_root]
+        elsewhere = fpp.other_projects(roots, [root for root in sim_roots if root not in flight_roots])
+        config_overrides, override_warnings = fpp.find_config_overrides(config_roots, skip=elsewhere)
+        header_overrides, header_warnings = fpp.find_config_overrides(config_roots, (".hpp", ".h"), skip=elsewhere)
 
         def owner(path: Path) -> Optional[Path]:
             """A file belongs to the deepest root that contains it: the framework is often
@@ -3206,7 +3209,7 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
         early_warnings += [w for w in override_warnings + header_warnings if w not in early_warnings]
         # The simulation's modules that override configuration are held back until the flight
         # project's modules have been added (F Prime: the last registration wins)
-        deferred_modules, loose_overrides = fpp.find_override_modules(sim_roots)
+        deferred_modules, loose_overrides = fpp.find_override_modules(sim_roots, flight_roots, elsewhere)
         if loose_overrides:
             raise WstsError(
                 f"{loose_overrides[0]} registers CONFIGURATION_OVERRIDES directly. Put the register_fprime_config() "
@@ -3215,7 +3218,7 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
                 "hold back a module directory."
             )
 
-        found_files = fpp.find_fpp_files(roots, manifest.fpp_exclude)
+        found_files = fpp.find_fpp_files(roots, manifest.fpp_exclude, elsewhere)
         # Only overrides that the analysis can see count: fpp_exclude may have removed them
         config_overrides = [o for o in config_overrides if o.winner in found_files and any(r in found_files for r in o.replaced)]
         candidates = fpp.select_candidates(found_files, settings.framework_path, config_overrides)
@@ -3533,7 +3536,7 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
     extra_dirs = [manifest.resolve(extra, project_root) for extra in manifest.extra_subdirectories]
     # Every configuration file that is overridden, whatever its kind, and which directory
     # registers it
-    all_overrides, _ = fpp.find_config_overrides(config_roots, ("",))
+    all_overrides, _ = fpp.find_config_overrides(config_roots, ("",), skip=elsewhere)
     supplies: Dict[Path, Set[str]] = {}
     overrides_of: Dict[Path, Set[str]] = {}
     for override in all_overrides:
@@ -3722,7 +3725,8 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
                 directories[:] = sorted(
                     d for d in directories if not d.startswith(("build-", ".")) and d not in ("wsts-logs", "__pycache__")
                     and not (here / d / fpp.GENERATED_MARKER).exists() and (here / d) not in excluded
-                    and (here / d) not in roots and not fpp.is_toolkit_checkout(here / d))
+                    and (here / d) not in roots and not fpp.is_toolkit_checkout(here / d)
+                    and not elsewhere(here / d))
                 if here != library and "CMakeLists.txt" in files:
                     tree.directories.setdefault(here, start)
                     flight_cmake.read_tree(here / "CMakeLists.txt", stub_dirs, excluded, tree, set_variables, hosted=hosted_dirs)
@@ -4309,7 +4313,7 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
         fixed=[settings.framework_path, TOOLKIT_ROOT / "Wsts"],
         # A shim's headers are there for the deployments that use it, and for no other
         exclude=[path for name, path in SHIM_INCLUDE.items() if name not in manifest.shims],
-        extra_roots=[SHIM_INCLUDE[name] for name in manifest.shims])
+        extra_roots=[SHIM_INCLUDE[name] for name in manifest.shims], skip=elsewhere)
     defined = {d.split("=", 1)[0] for d in [*manifest.defines, *flight_root.defines_early, *flight_root.defines_late]}
     compiler = hostcheck.flight_compiler(
         settings.default_toolchain, [project_root, *flight_libraries, settings.framework_path], rel)
