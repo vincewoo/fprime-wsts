@@ -358,8 +358,10 @@ bool Control::delay(std::uint64_t nanoseconds) {
     Sleeper self;
     const std::uint32_t depth = activity.turnDepth();
     const std::uint64_t rank = activity.rank();
+    // First, so that work is outstanding until this one is among the sleepers: with nothing
+    // outstanding in between, the tick could finish without it, and wake it a tick late
+    activity.begin();
     activity.releaseHeld();
-    activity.begin();  // until it is among the sleepers, the tick is not finished
     self.parked = activity.park();
     {
         std::lock_guard<std::mutex> lock(m_sleepMutex);
