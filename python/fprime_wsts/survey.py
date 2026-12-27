@@ -501,18 +501,38 @@ def trial_generate(project: Path, deployment: Path, analysis: dict) -> dict:
 # ----------------------------------------------------------------------
 
 
+def name_elements(projects: List[dict]) -> None:
+    """The element name of each analysed deployment (`element`): the deployment's, or its project's
+    where two projects have a deployment of the same name"""
+    analysed = [(p, d) for p in projects for d in p.get("deployments", []) if "topology" in d]
+    names = [element_name(d["name"]) for _, d in analysed]
+    taken: Set[str] = set()
+    for (project, d), name in zip(analysed, names):
+        if names.count(name) > 1 and len({p["root"] for p, _ in analysed}) > 1:
+            name = element_name(Path(project["root"]).name)
+        base, number = name, 2
+        while name in taken:
+            name, number = f"{base}{number}", number + 1
+        taken.add(name)
+        d["element"] = name
+
+
 def system_hints(projects: List[dict]) -> dict:
+    name_elements(projects)
     deployments = [(p, d) for p in projects for d in p.get("deployments", []) if "topology" in d]
     hub_ends = []
     ground = []
+    ground_elements = []
     for project, d in deployments:
         for h in d.get("hardware", []):
             if h.get("bytestream_role") == "hub":
-                hub_ends.append({"deployment": d["name"], "project": project["root"], "instance": h["instance"],
+                hub_ends.append({"deployment": d["name"], "element": d["element"], "project": project["root"], "instance": h["instance"],
                                  "component": h["component"], "setup_code": h.get("setup_code", [])})
             if h.get("bytestream_role") == "ground":
                 ground.append(d["name"])
-    return {"hub_link_ends": hub_ends, "ground_candidates": sorted(set(ground))}
+                ground_elements.append(d["element"])
+    return {"hub_link_ends": hub_ends, "ground_candidates": sorted(set(ground)),
+            "ground_elements": sorted(set(ground_elements))}
 
 
 def element_name(deployment: str) -> str:
@@ -533,8 +553,8 @@ def model_endpoints(d: dict) -> List[Tuple[str, str, dict]]:
 
 
 def starter_models(report: dict, target: Path, only: Set[str]) -> Dict[str, List[dict]]:
-    """A model skeleton (newmodel.py) for each bus endpoint of the analysed deployments named in
-    `only`, in target/Models; the manifest entries by deployment name. A model that exists is
+    """A model skeleton (newmodel.py) for each bus endpoint of the analysed deployments whose
+    element is in `only`, in target/Models; the manifest entries by element name. A model that exists is
     reused."""
     from .newmodel import model_name, new_model
 
@@ -545,12 +565,12 @@ def starter_models(report: dict, target: Path, only: Set[str]) -> Dict[str, List
             taken[endpoint] = taken.get(endpoint, 0) + 1
     entries: Dict[str, List[dict]] = {}
     for d in analysed:
-        if d["name"] not in only:
+        if d["element"] not in only:
             continue
         for endpoint, kind, h in model_endpoints(d):
             base = endpoint[:1].upper() + endpoint[1:]
             # The same endpoint name in two deployments: a model each
-            prefix = re.sub(r"\W", "", d["name"].title()) if taken[endpoint] > 1 else ""
+            prefix = re.sub(r"\W", "", d["element"].title()) if taken[endpoint] > 1 else ""
             name = re.sub(r"\W", "_", f"{prefix}{base}Model")
             entry = {"name": model_name(name), "class": f"Sim::{name}", "header": f"Models/{name}.hpp",
                      "endpoint": endpoint, "kind": kind}
@@ -558,7 +578,7 @@ def starter_models(report: dict, target: Path, only: Set[str]) -> Dict[str, List
                 entry["address"] = "any"
             if not (target / "Models" / f"{name}.hpp").exists():
                 new_model(target, name, kind, endpoint, edit=False)
-            entries.setdefault(d["name"], []).append({**entry, "_for": f"{h['instance']} ({h['component']})"})
+            entries.setdefault(d["element"], []).append({**entry, "_for": f"{h['instance']} ({h['component']})"})
     return entries
 
 
@@ -655,8 +675,8 @@ def starter_system(elements: List[Tuple[str, str]], hints: dict, name: str = "TO
     lines = [f"# yaml-language-server: $schema={SCHEMAS}wsts-system.schema.json",
              "# WSTS system manifest (starter written by fprime-wsts init).",
              f"system: {name}", ""]
-    if hints["ground_candidates"]:
-        lines.append(f"ground: {element_name(hints['ground_candidates'][0])}   # element the GDS connects to")
+    if hints["ground_elements"]:
+        lines.append(f"ground: {hints['ground_elements'][0]}   # element the GDS connects to")
     lines += ["", "elements:"]
     for name, manifest in elements:
         lines += [f"  {name}:", f"    manifest: {manifest}",
@@ -665,11 +685,11 @@ def starter_system(elements: List[Tuple[str, str]], hints: dict, name: str = "TO
     lines += ["", "links:"]
     if len(ends) == 2:
         a, b = ends
-        lines += ["  - name: hub", f"    a: {element_name(a['deployment'])}.{a['instance'].rsplit('.', 1)[-1]}",
-                  f"    b: {element_name(b['deployment'])}.{b['instance'].rsplit('.', 1)[-1]}"]
+        lines += ["  - name: hub", f"    a: {a['element']}.{a['instance'].rsplit('.', 1)[-1]}",
+                  f"    b: {b['element']}.{b['instance'].rsplit('.', 1)[-1]}"]
     else:
         lines.append("  # TODO: pair the byte stream drivers that join the elements:")
-        lines += [f"  #   {e['deployment']}: {e['instance']} ({e['component']})" for e in ends] or ["  #   (none found)"]
+        lines += [f"  #   {e['element']}: {e['instance']} ({e['component']})" for e in ends] or ["  #   (none found)"]
     return "\n".join(lines) + "\n"
 
 
@@ -831,19 +851,19 @@ def write_starters(report: dict, target: Path, gitignore: bool = False, models: 
     entries: Dict[str, List[dict]] = {}
     if models:
         # For the manifests about to be written only: one that exists is the user's
-        fresh = {d["name"] for _, d in analysed
-                 if not (target / (f"{element_name(d['name'])}.yaml" if system else "wsts.yaml")).exists()}
+        fresh = {d["element"] for _, d in analysed
+                 if not (target / (f"{d['element']}.yaml" if system else "wsts.yaml")).exists()}
         candidates = lambda: {*(target / "Models").glob("*"), target / "library.cmake"}  # noqa: E731
         before = {p for p in candidates() if p.exists()}
         entries = starter_models(report, target, fresh)
         written += sorted(str(p) for p in candidates() if p.exists() and p not in before)
     elements = []
     for root, d in analysed:
-        name = element_name(d["name"])
+        name = d["element"]
         path = target / (f"{name}.yaml" if system else "wsts.yaml")
         elements.append((name, path.name))
         if not path.exists():
-            path.write_text(starter_manifest(root, d, target, system, entries.get(d["name"])))
+            path.write_text(starter_manifest(root, d, target, system, entries.get(name)))
             written.append(str(path))
     if system and not (target / "wsts-system.yaml").exists():
         roots = {root for root, _ in analysed}
@@ -916,40 +936,70 @@ def survey_cli(args) -> int:
 
 
 def init_cli(args) -> int:
-    """`fprime-wsts init <repository or flight project> [--ref REF] [--output DIR]`: clone the flight
-    project into the simulation project, or use a checkout in place; survey it; write the manifests"""
-    from .flight import Clone, is_repository_url
+    """`fprime-wsts init <repository or flight project>... [--ref REF]... [--output DIR]`: clone the
+    flight projects into the simulation project, or use checkouts in place; survey them; write the
+    manifests"""
+    from .flight import Clone, is_repository_url, repository_name
 
-    if not args.ref and not is_repository_url(args.project):
-        return _init(args, Path(args.project).resolve())
-    clone = Clone(args.project, args.ref, args.output)
+    sources = args.project
+    refs = args.ref or [None] * len(sources)
+    if len(refs) != len(sources):
+        raise WstsError(f"{len(sources)} flight project(s) and {len(refs)} --ref: give one --ref for each, in the same "
+                        "order, or none for the latest tag of each")
+    if len(set(sources)) != len(sources):
+        raise WstsError("the same flight project is given twice. Give it once; then put a computer at a version of its "
+                        "own with `fprime-wsts flight <simulation project> --element NAME --ref TAG`")
+    if len(sources) > 1 and not args.output:
+        raise WstsError("name the simulation project of several flight projects with --output")
+    clones: List[Clone] = []
+    projects: List[Path] = []
+    taken: Set[str] = set()
+    for source, ref in zip(sources, refs):
+        if ref or is_repository_url(source):
+            clone = Clone(source, ref, args.output)
+            if clone.name in taken:
+                raise WstsError(f"two of the repositories are called {repository_name(clone.url)}, which is the name of "
+                                "their directory in the simulation project: start with one, and add the other with "
+                                "`git submodule add <url> flight/<another name>`")
+            taken.add(clone.name)
+            clones.append(clone)
     try:
-        return _init(args, clone.fetch(), clone)
+        waiting = iter(clones)
+        for source, ref in zip(sources, refs):
+            cloned = ref or is_repository_url(source)
+            projects.append(next(waiting).fetch() if cloned else Path(source).resolve())
+        return _init(args, projects, clones)
     except BaseException:
-        clone.discard()
+        for clone in clones:
+            clone.discard()
         raise
 
 
-def _init(args, project: Path, clone=None) -> int:
-    if not (project / "settings.ini").is_file() or not is_fprime_settings(project / "settings.ini"):
-        raise WstsError(f"{project} is not an F Prime project root (no settings.ini with an [fprime] section)")
-    if clone is not None:
-        target = clone.target
+def _init(args, projects: List[Path], clones: list) -> int:
+    for project in projects:
+        if not (project / "settings.ini").is_file() or not is_fprime_settings(project / "settings.ini"):
+            raise WstsError(f"{project} is not an F Prime project root (no settings.ini with an [fprime] section)")
+    if clones:
+        target = clones[0].target
     else:
-        target = Path(args.output).resolve() if args.output else project.parent / f"{project.name}-sim"
-    if target == project or project in target.parents:
-        raise WstsError(f"{target} is inside the flight project, which fprime-wsts only reads: choose a directory "
-                        "beside it (the default), or elsewhere")
-    report = survey([project], args.deployment, not args.no_trial)
-    # Only this project: a library inside it may be an F´ project of its own
-    report["projects"] = [p for p in report["projects"] if Path(p["root"]) == project]
+        target = Path(args.output).resolve() if args.output else projects[0].parent / f"{projects[0].name}-sim"
+    for project in projects:
+        if target == project or project in target.parents:
+            raise WstsError(f"{target} is inside the flight project, which fprime-wsts only reads: choose a directory "
+                            "beside it (the default), or elsewhere")
+    report = survey(projects, args.deployment, not args.no_trial)
+    # Only these projects: a library inside one may be an F´ project of its own
+    report["projects"] = [p for p in report["projects"] if Path(p["root"]) in projects]
     report["system_hints"] = system_hints(report["projects"])
     analysed = [d for p in report["projects"] for d in p.get("deployments", []) if "topology" in d]
-    if not analysed:
+    for project in projects:
+        surveyed = [p for p in report["projects"] if Path(p["root"]) == project]
+        if any("topology" in d for p in surveyed for d in p.get("deployments", [])):
+            continue
         if args.json:
             print(json.dumps(report, indent=2))
-        problems = [f"{d['name']}: {d['model_error']}" for p in report["projects"] for d in p.get("deployments", [])
-                    if "model_error" in d] + [p["error"] for p in report["projects"] if "error" in p]
+        problems = [f"{d['name']}: {d['model_error']}" for p in surveyed for d in p.get("deployments", [])
+                    if "model_error" in d] + [p["error"] for p in surveyed if "error" in p]
         raise WstsError(f"no deployment of {project} could be read"
                         + (" (" + "; ".join(problems) + ")" if problems else
                            (f": none is called {', '.join(args.deployment)}" if args.deployment else
@@ -957,8 +1007,8 @@ def _init(args, project: Path, clone=None) -> int:
     fresh = not (target.is_dir() and any(target.glob("*.yaml")))
     report["starters_written"] = written = write_starters(report, target, gitignore=True,
                                                           models=getattr(args, "models", False))
-    if clone is not None:
-        report["flight"] = clone.register()
+    if clones:
+        report["flight"] = [clone.register() for clone in clones]
     if fresh and written and not getattr(args, "no_submodule", False):
         # The new project builds against this toolkit, pinned: generated paths point into it
         from .toolkit import pin
@@ -967,8 +1017,8 @@ def _init(args, project: Path, clone=None) -> int:
         print(json.dumps(report, indent=2))
         return 0
     print(render(report))
-    flight = report.get("flight", {})
-    if flight:
+    flights = report.get("flight", [])
+    for flight, project in zip(flights, [p for p in projects if target in p.parents]):
         print(f"Flight software: {flight['url']} at {flight['version']} ({flight['how']}), a git submodule at "
               f"{flight['submodule']}")
         release = fpp.check_framework_release(fpp.read_settings(project).framework_path)
@@ -989,13 +1039,14 @@ def _init(args, project: Path, clone=None) -> int:
                      "(the TODOs in each; `fprime-wsts new-model` starts another)")
     steps += [f"fprime-wsts build {manifest}     # generate, then configure and build",
               "fprime-wsts run <the directory it wrote> --gds"]
-    if flight or toolkit.get("added"):
-        steps.append(f"commit the simulation project with its submodule{'s' if flight else ''} (git -C {target} add . && git -C {target} "
+    if flights or toolkit.get("added"):
+        steps.append(f"commit the simulation project with its submodule{'s' if flights else ''} (git -C {target} add . && git -C {target} "
                      "commit -m 'Simulation project'); "
-                     + ("`git clone --recurse-submodules` then gets all of it" if flight else
+                     + ("`git clone --recurse-submodules` then gets all of it" if flights else
                         f"a clone of it checks the toolkit out with `git submodule update --init {toolkit['path']}`"))
-    if flight:
-        steps.append(f"fprime-wsts flight {target} --ref <tag>     # later: simulate another version, or --sandbox "
+    if flights:
+        which = "--element <name> " if system else ""
+        steps.append(f"fprime-wsts flight {target} {which}--ref <tag>     # later: simulate another version, or --sandbox "
                      "<your checkout> while you develop")
     for number, step in enumerate(steps, 1):
         print(f"  {number}. {step}")

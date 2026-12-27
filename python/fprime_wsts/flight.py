@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from .fpp import WstsError, check_framework_release, read_settings
-from .manifest import LOCAL_FILE, TOOLKIT_ROOT, sandboxes
+from .manifest import LOCAL_FILE, TOOLKIT_ROOT, read_yaml, sandboxes
 from .toolkit import _git, add_submodule, public_url
 
 #: Where a simulation project keeps its flight projects, relative to its root
@@ -181,18 +181,28 @@ def simulation_root(path: Path) -> Path:
                     "(`project:`)")
 
 
+#: `project:` of a manifest, read as text: also of one that is not complete yet
+PROJECT = re.compile(r"^project[ \t]*:[ \t]*(?:\"([^\"]+)\"|'([^']+)'|([^\s#][^#\n]*))", re.M)
+
+
+def project_of(file: Path) -> Optional[Tuple[str, Path]]:
+    """The flight project a deployment manifest names: `project:` as written, and where that is"""
+    text = file.read_text(errors="replace")
+    project = PROJECT.search(text)
+    if not project or not re.search(r"^deployment[ \t]*:", text, re.M):
+        return None
+    name = next(group for group in project.groups() if group).strip()
+    return name, (file.parent / name).resolve()
+
+
 def flight_projects(sim: Path) -> Dict[str, Path]:
     """The flight projects the manifests of a simulation project name: `project:` as written, and
     where that is"""
     found: Dict[str, Path] = {}
     for file in sorted([*sim.glob("*.yaml"), *sim.glob("*.yml")]):
-        text = file.read_text(errors="replace")
-        project = re.search(r"^project[ \t]*:[ \t]*(?:\"([^\"]+)\"|'([^']+)'|([^\s#][^#\n]*))", text, re.M)
-        if project and re.search(r"^deployment[ \t]*:", text, re.M):
-            name = next(group for group in project.groups() if group).strip()
-            path = (sim / name).resolve()
-            if path not in found.values():
-                found[name] = path
+        project = project_of(file)
+        if project and project[1] not in found.values():
+            found[project[0]] = project[1]
     return found
 
 
@@ -240,7 +250,88 @@ def _choose(sim: Path, projects: Dict[str, Path], wanted: Optional[str]) -> Tupl
     matches = [(name, path) for name, path in projects.items() if wanted in (name, path.name)]
     if len(matches) == 1:
         return matches[0]
-    raise WstsError(f"{sim} simulates {len(projects)} flight project(s): name one with --project: {', '.join(projects)}")
+    raise WstsError(f"{sim} simulates {len(projects)} flight project(s): name one with --project ({', '.join(projects)}), or a "
+                    f"computer of the system with --element")
+
+
+def element_manifests(sim: Path) -> Dict[str, Path]:
+    """The manifest of each element of the systems in a simulation project; without a system, its
+    manifests by file name"""
+    files = sorted([*sim.glob("*.yaml"), *sim.glob("*.yml")])
+    found: Dict[str, Path] = {}
+    for file in files:
+        if not re.search(r"^system[ \t]*:", file.read_text(errors="replace"), re.M):
+            continue
+        for name, entry in (read_yaml(file, "system manifest").get("elements") or {}).items():
+            manifest = entry.get("manifest") if isinstance(entry, dict) else entry
+            if manifest:
+                found.setdefault(str(name), (sim / str(manifest)).resolve())
+    return found or {file.stem: file.resolve() for file in files if project_of(file)}
+
+
+def _element(sim: Path, name: str) -> Tuple[str, Path, List[str]]:
+    """The flight project of an element: as its manifest writes it, where it is, and the other
+    elements that are simulated from the same checkout"""
+    manifests = element_manifests(sim)
+    if name not in manifests:
+        raise WstsError(f"--element {name}: not an element of {sim} (elements: {', '.join(manifests)})")
+    manifest = manifests[name]
+    if manifest.parent != sim:
+        raise WstsError(f"{name} is simulated by a project of its own: fprime-wsts flight {manifest.parent}")
+    found = project_of(manifest)
+    if found is None:
+        raise WstsError(f"{manifest} names no flight project (`project:`)")
+    others = [other for other, file in manifests.items()
+              if other != name and file.is_file() and (project_of(file) or (None, None))[1] == found[1]]
+    return (*found, others)
+
+
+def split(sim: Path, element: str, name: str, project: Path, others: List[str], ref: str) -> Path:
+    """Give an element a checkout of its own of the flight repository it shares with others, at
+    `ref`: another submodule, which its manifest then names. Returns the flight project in it."""
+    manifests = element_manifests(sim)
+    manifest = manifests[element]
+    same = [other for other in others if manifests[other] == manifest]
+    if same:
+        raise WstsError(f"{element} has the same manifest as {', '.join(same)} ({manifest.name}): give it a manifest of its "
+                        "own first (a copy, named in the system manifest)")
+    checkout = submodule_of(sim, project)
+    if checkout is None:
+        raise WstsError(f"{name} is not a submodule checked out in {sim}, so {element} cannot be given a version of its own "
+                        "from it. If it is one, check it out with `git submodule update --init --recursive`")
+    url = _git(["config", "--get", "remote.origin.url"], checkout, check=False)
+    if not url:
+        raise WstsError(f"{checkout} has no `origin` remote to name as the new submodule's URL")
+    path = checkout.with_name(f"{checkout.name}-{element}")
+    if path.exists():
+        raise WstsError(f"{path} exists already: it would be the checkout for {element}")
+    try:
+        # From the checkout there is, so that only what it lacks is downloaded
+        _git(["clone", "--quiet", "--no-checkout", "--", str(checkout), str(path)], sim)
+        _git(["remote", "set-url", "origin", url], path)
+        _fetch(path)
+        check_out(path, ref)
+        own = path / project.relative_to(checkout)
+        if not (own / "settings.ini").is_file():
+            raise WstsError(f"{ref} has no F Prime project at {project.relative_to(checkout)}")
+        add_submodule(sim, path, public_url(url))
+    except BaseException:
+        shutil.rmtree(path, ignore_errors=True)
+        raise
+    text = manifest.read_text()
+    match = PROJECT.search(text)
+    value = own.relative_to(sim).as_posix()
+    group = next(index for index in (1, 2, 3) if match.group(index))
+    end = match.start(group) + len(match.group(group).rstrip())
+    manifest.write_text(text[:match.start(group)] + value + text[end:])
+    return own
+
+
+def _fetch(checkout: Path) -> None:
+    try:
+        _git(["fetch", "--quiet", "--tags", "origin"], checkout)
+    except WstsError as error:
+        print(f"fprime-wsts: warning: {error}; using what was fetched before", file=sys.stderr)
 
 
 def set_version(sim: Path, name: str, project: Path, ref: str) -> str:
@@ -254,29 +345,37 @@ def set_version(sim: Path, name: str, project: Path, ref: str) -> str:
                         "software you are changing, use --sandbox with a checkout of your own")
     fetched = _git(["remote"], checkout, check=False)
     if fetched:
-        try:
-            _git(["fetch", "--quiet", "--tags", "origin"], checkout)
-        except WstsError as error:
-            print(f"fprime-wsts: warning: {error}; using what was fetched before", file=sys.stderr)
+        _fetch(checkout)
     check_out(checkout, ref)
     return describe(checkout)
 
 
 def flight_cli(args) -> int:
-    """`fprime-wsts flight [SIM] [--ref REF | --sandbox DIR | --pinned] [--project NAME]`"""
+    """`fprime-wsts flight [SIM] [--ref REF | --sandbox DIR | --pinned] [--element NAME | --project NAME]`"""
     from .survey import is_fprime_settings
 
     sim = simulation_root(Path(args.directory))
     projects = flight_projects(sim)
     used = sandboxes(sim)
     change = args.ref or args.sandbox or args.pinned
+    if args.element and not change:
+        raise WstsError("--element goes with --ref, --sandbox or --pinned")
     if change:
-        if args.pinned and args.project is None:
+        if args.pinned and args.project is None and args.element is None:
             used = {}
         else:
-            name, project = _choose(sim, projects, args.project)
-            used.pop(project, None)
-            if args.ref:
+            name, project, others = _element(sim, args.element) if args.element else \
+                (*_choose(sim, projects, args.project), [])
+            if others and not args.ref:
+                raise WstsError(f"{args.element} is simulated from the same checkout as {', '.join(others)}: --project {name} "
+                                f"changes it for all of them, and --element {args.element} --ref TAG gives {args.element} one "
+                                "of its own first")
+            if not others:
+                used.pop(project, None)
+            if others:
+                split(sim, args.element, name, project, others, args.ref)
+                projects = flight_projects(sim)
+            elif args.ref:
                 set_version(sim, name, project, args.ref)
             elif args.sandbox:
                 sandbox = Path(args.sandbox).resolve()
@@ -286,10 +385,14 @@ def flight_cli(args) -> int:
                     used[project] = sandbox
         _write_sandboxes(sim, used)
     states = []
+    elements = element_manifests(sim)
     for name, project in projects.items():
         checkout = submodule_of(sim, project)
         sandbox = used.get(project)
-        states.append({"project": name, "path": str(project), "submodule": checkout is not None,
+        states.append({"project": name, "path": str(project),
+                       "elements": [element for element, file in elements.items()
+                                    if file.is_file() and (project_of(file) or (None, None))[1] == project],
+                       "submodule": checkout is not None,
                        "version": describe(checkout or project) if project.is_dir() else None,
                        "sandbox": str(sandbox) if sandbox else None,
                        "sandbox_version": describe(sandbox) if sandbox else None})
@@ -299,7 +402,8 @@ def flight_cli(args) -> int:
     for state in states:
         where = "submodule" if state["submodule"] else "a checkout outside this project"
         pinned = f"{state['version']} ({where})" if state["version"] else "not checked out: git submodule update --init --recursive"
-        print(f"{state['project']}: {pinned}")
+        of = f" for {', '.join(state['elements'])}" if len(projects) > 1 and state["elements"] else ""
+        print(f"{state['project']}: {pinned}{of}")
         if state["sandbox"]:
             print(f"  in use instead, on this machine: {state['sandbox']} ({state['sandbox_version']})")
     for name, project in projects.items():

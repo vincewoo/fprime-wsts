@@ -52,15 +52,15 @@ another; given a manifest it runs `fprime-wsts generate` first. The executable i
 |---|---|
 | `-j N` | Parallel build jobs (default: the number of processors) |
 | `--element NAME` | Build only this element of a system (repeatable) |
-| `--fresh` | Configure again from nothing, removing the build directory. Use it after moving to another version of the flight software |
+| `--fresh` | Configure again from nothing, removing the build directory. |
 | `-D NAME=VALUE` | A CMake option for the configure step, such as `-D CMAKE_BUILD_TYPE=Debug` |
 | `--keep-going` | Build the remaining elements of a system after one fails |
 | `--json` | Print a summary instead of the build output |
 
 Run it again after every `fprime-wsts generate`: it does not configure a second time unless
 it has to. A build directory caches some settings and never reads them again (`cmake.cache`
-of the manifest, values carried over from the flight project, the `-D` options), so when
-one of those has changed the command removes the build directory and configures again,
+of the manifest, values carried over from the flight project, the `-D` options, the version of a
+flight project that is a submodule), so when one of those has changed the command removes the build directory and configures again,
 and says so. The whole output is in `wsts-logs/build.log` (`wsts-logs/<element>/build.log`
 for a system). When a build fails, the exit status is 1 and the compiler, linker and CMake
 errors are listed at the end, and under `errors` in the `--json` summary.

@@ -141,51 +141,49 @@ my-mission-sim/
   wsts-system.yaml            # both elements, and the links between them
 ```
 
-**Set it up.** `init` starts the project with the first repository:
+**Set it up.** Give `init` every repository, and a `--ref` for each in the same order:
 
 ```bash
-fprime-wsts init https://github.com/my-org/cdh-fsw.git --ref v1.2.0 --output my-mission-sim
+fprime-wsts init https://github.com/my-org/cdh-fsw.git https://github.com/my-org/payload-fsw.git \
+    --ref v1.2.0 --ref v3.1.0 --output my-mission-sim
 ```
 
-It sets up one flight repository, so add the others with git, each checked out at its tag:
+It adds the submodules, surveys the deployments, and writes a manifest for each computer and the
+`wsts-system.yaml` that joins them, with the hub link when it finds its two ends. Without `--ref`, each
+is taken at its latest tag. Settle each `TODO`, build, and commit: one commit then names the version of
+every computer.
+
+**One repository, two versions.** When the computers come from the same repository, give it to `init`
+once: they all start at the same version, from one submodule. Then give a computer its own:
+
+```bash
+fprime-wsts flight my-mission-sim --element payload --ref v3.1.0
+```
+
+`payload` is the element's name in `wsts-system.yaml`. As it shared a checkout, it gets a submodule of its
+own, `flight/my-mission-payload`, and `project:` in its manifest is changed to name it. The other
+computers stay as they were.
+
+**Move one computer to another version** with the same command. `fprime-wsts flight my-mission-sim` lists the
+version of each computer. The next build sees the change and configures every element again, so
+that their dictionaries name the versions they were built from and can be merged.
+
+```bash
+fprime-wsts build my-mission-sim/wsts-system.yaml
+```
+
+To develop one computer's flight software against released versions of the others, use
+`--element payload --sandbox DIR`, and `--element payload --pinned` to go back.
+
+**Add a computer** to a simulation project you already have by hand. Add its repository, check out the
+tag, write its [manifest](manifest.md), and list it in `wsts-system.yaml`:
 
 ```bash
 cd my-mission-sim
-git submodule add https://github.com/my-org/payload-fsw.git flight/payload-fsw
-git -C flight/payload-fsw checkout v3.1.0
-git -C flight/payload-fsw submodule update --init --recursive
+git submodule add https://github.com/my-org/radio-fsw.git flight/radio-fsw
+git -C flight/radio-fsw checkout v1.0.0
+git -C flight/radio-fsw submodule update --init --recursive
 ```
-
-Then have the survey of the `wsts-configure` skill, which comes with the toolkit, write a starter
-manifest per computer and the `wsts-system.yaml` that joins them:
-
-```bash
-python lib/fprime-wsts/.claude/skills/wsts-configure/scripts/survey.py flight/cdh-fsw flight/payload-fsw --starter-dir .
-```
-
-It never writes over a file. The `wsts.yaml` that `init` wrote for the first computer alone is
-replaced by `cdh.yaml`: move over anything you settled in it, and delete it. Settle each `TODO`, build, and
-commit: one commit then names the version of every computer.
-
-**Two versions of one repository.** When the computers come from the same repository but fly
-different releases, `init` has already written a manifest for each and the `wsts-system.yaml`, all on
-one version. Add the repository again under another name, at the other tag (`git submodule add <url>
-flight/my-mission-payload`, then the two `git -C` commands above), and change `project:` in the manifest of the
-computer that flies it. The survey is not needed. Computers on the same release share one submodule.
-
-**Move one computer to another version.** Name its flight project:
-
-```bash
-fprime-wsts flight . --project payload-fsw --ref v3.2.0
-```
-
-```bash
-fprime-wsts build wsts-system.yaml --fresh
-```
-
-`--sandbox DIR` and `--pinned` take `--project` too, to develop one computer's flight software against
-released versions of the others. `fprime-wsts flight .` lists the version of each. Build with
-`--fresh` after a change of version: otherwise the dictionaries can go on naming the old one.
 
 **What has to agree:**
 

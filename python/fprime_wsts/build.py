@@ -11,6 +11,9 @@ every element of a system, and decides what the first one has to do:
 - the settings a build directory caches have changed (`cmake.cache` of the manifest, values
   carried over from the flight project, the `-D` options): configure again from nothing,
   because a `set(... CACHE ...)` does not change what a build directory has cached;
+- the flight software was moved to another version (a submodule of the simulation project):
+  configure every element again, because dictionaries carry the versions of when they were
+  configured;
 - a build directory left by a configure step that failed: configure again.
 
 The whole output of each element goes to a log, and the lines that matter of a failed
@@ -19,6 +22,7 @@ build are in the summary.
 
 from __future__ import annotations
 
+import configparser
 import hashlib
 import json
 import os
@@ -28,11 +32,13 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Union
 
 from .fpp import WstsError
 
 STAMP = "wsts-build.json"  # in the build directory: the settings it was configured with
+
+MOVED = "the flight software is at another version than when"
 
 ERROR_PATTERNS = [
     re.compile(r": (fatal )?error:|^error:|: Error:"),                                            # compiler, FPP tools
@@ -69,25 +75,69 @@ def configured(build_directory: Path) -> bool:
         (build_directory / name).is_file() for name in ("build.ninja", "Makefile"))
 
 
+def flight_versions(directory: Path) -> Dict[str, str]:
+    """The commit of each flight project of an overlay's simulation project that is a submodule of it.
+    F Prime writes versions into the dictionary when a build is configured, so a build directory is of
+    one version. A sandbox is left out: it changes all the time, and is another path in the overlay."""
+    from .flight import flight_projects, submodule_of
+    from .toolkit import _git
+
+    try:
+        simulation = json.loads((directory / "wsts-report.json").read_text()).get("simulation_project")
+    except (OSError, ValueError):
+        return {}
+    ini = configparser.ConfigParser()
+    try:
+        ini.read(directory / "settings.ini")
+        locations = ini.get("fprime", "library_locations", fallback="")
+    except configparser.Error:
+        return {}
+    if not simulation:
+        return {}
+    sim = (directory / simulation).resolve()
+    used = {(directory / location.strip()).resolve() for location in locations.split(":") if location.strip()}
+    versions = {}
+    for name, project in flight_projects(sim).items():
+        checkout = submodule_of(sim, project) if project in used else None
+        if checkout is not None:
+            versions[name] = _git(["rev-parse", "HEAD"], checkout, check=False)
+    return versions
+
+
+def flight_moved(directory: Path) -> bool:
+    """Whether a build directory was configured with another version of the flight software"""
+    now = flight_versions(directory)
+    for build_directory in build_directories(directory):
+        try:
+            had = json.loads((build_directory / STAMP).read_text()).get("flight")
+        except (OSError, ValueError):
+            continue
+        if had is not None and now and had != now:
+            return True
+    return False
+
+
 def settings(directory: Path, options: List[str]) -> dict:
     """What a build directory caches when it is configured, and does not read again: the
     cache entries the overlay's root CMakeLists.txt sets, the CMake options of its
-    settings.ini, and the options given when configuring"""
+    settings.ini, the options given when configuring, and the version of the flight software"""
     root = directory / "CMakeLists.txt"
     cached = re.findall(r"(?m)^\s*set\(.*\bCACHE\b.*$", root.read_text(errors="replace")) if root.is_file() else []
     ini = directory / "settings.ini"
     text = "\n".join([*cached, ini.read_text(errors="replace") if ini.is_file() else "", *options])
-    return {"options": list(options), "digest": hashlib.sha256(text.encode()).hexdigest()}
+    found = {"options": list(options), "digest": hashlib.sha256(text.encode()).hexdigest()}
+    flight = flight_versions(directory)
+    return {**found, "flight": flight} if flight else found
 
 
-def plan(directory: Path, options: List[str], fresh: bool = False) -> Tuple[str, str]:
+def plan(directory: Path, options: List[str], fresh: Union[bool, str] = False) -> Tuple[str, str]:
     """What the configure step has to do for an overlay: ("configure" | "reconfigure" |
-    "keep", the reason)"""
+    "keep", the reason). `fresh` may be the reason to configure again"""
     existing = build_directories(directory)
     if not existing:
         return "configure", "no build directory yet"
     if fresh:
-        return "reconfigure", "--fresh"
+        return "reconfigure", fresh if isinstance(fresh, str) else "--fresh"
     for build_directory in existing:
         if not configured(build_directory):
             return "reconfigure", f"{build_directory.name} was left by a configure step that did not finish"
@@ -102,6 +152,8 @@ def plan(directory: Path, options: List[str], fresh: bool = False) -> Tuple[str,
         except ValueError:
             had = {}
         if had != wanted:
+            if had.get("flight") != wanted.get("flight") and had.get("digest") == wanted["digest"]:
+                return "reconfigure", f"{MOVED} {build_directory.name} was configured"
             what = "the -D options" if had.get("options") != wanted["options"] else \
                 "the cached settings of the overlay (cmake.cache, values carried over from flight, settings.ini)"
             return "reconfigure", f"{what} changed since {build_directory.name} was configured"
@@ -147,8 +199,9 @@ def binary_of(directory: Path) -> Optional[Path]:
     return found[0] if found else None
 
 
-def build_element(name: str, directory: Path, log: Path, jobs: Optional[int] = None, fresh: bool = False,
-                  defines: Optional[List[str]] = None, quiet: bool = False, executable: str = "fprime-util") -> dict:
+def build_element(name: str, directory: Path, log: Path, jobs: Optional[int] = None,
+                  fresh: Union[bool, str] = False, defines: Optional[List[str]] = None, quiet: bool = False,
+                  executable: str = "fprime-util") -> dict:
     """Configure (when needed) and build one overlay. Returns its part of the summary."""
     report = json.loads((directory / "wsts-report.json").read_text())
     # Options the generator says must be given when configuring (what project() caches), then the caller's
@@ -204,6 +257,11 @@ def build(directory: Path, jobs: Optional[int] = None, fresh: bool = False, only
     for define in defines or []:
         if "=" not in define or not define.split("=", 1)[0]:
             raise WstsError(f"-D {define}: expected NAME=VALUE")
+    if not fresh and any(flight_moved(element_directory) for name, element_directory in elements
+                         if not only or name in only):
+        # All of them: a configure step also writes the version of the simulation project, and the
+        # GDS merges the dictionaries of one state of it only
+        fresh = f"{MOVED} the system was configured" if system else f"{MOVED} it was configured"
     summary: Dict[str, dict] = {}
     for name, element_directory in elements:
         if only and name not in only:

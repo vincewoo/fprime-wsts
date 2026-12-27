@@ -16,8 +16,8 @@ workspace/
 
 `fprime-wsts flight <sim project>` says which flight version is in use, and
 `fprime-wsts flight <sim project> --ref v1.3.0` moves it to another: do that before looking for
-drift when the user wants a new release (`--project NAME` for one computer of a system with several
-flight projects), build with `--fresh` afterwards, and commit the submodule with the manifests it needed.
+drift when the user wants a new release (`--element NAME` for one computer of a
+system, which leaves the others at theirs), and commit the submodule with the manifests it needed.
 Other projects read a checkout instead: one beside them (`project: ../my-mission`), or a sandbox
 that the command names. New commits then arrive there.
 
