@@ -223,6 +223,12 @@ def cmd_flight(args: argparse.Namespace) -> int:
     return flight_cli(args)
 
 
+def cmd_add_element(args: argparse.Namespace) -> int:
+    from .addelement import add_element_cli
+
+    return add_element_cli(args)
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     from .runner import run_cli
 
@@ -434,7 +440,7 @@ def cmd_scaffold(args: argparse.Namespace) -> int:
 #: The argument that names what a command works on, for those that work on a simulation project
 TARGETS = {"generate": "manifest", "check-host": "target", "build": "target", "report": "directory",
            "run": "directory", "status": "directory", "ctl": "directory", "scaffold": "output",
-           "new-model": "project", "snapshot": "directory", "flight": "directory"}
+           "new-model": "project", "snapshot": "directory", "flight": "directory", "add-element": "directory"}
 
 
 def _target_of(args: argparse.Namespace):
@@ -498,6 +504,28 @@ def main(argv=None) -> int:
                                                          "computer simulated from it")
     flight.add_argument("--json", action="store_true", help="print the state as JSON")
     flight.set_defaults(handler=cmd_flight)
+
+    add = commands.add_parser(
+        "add-element", help="add a computer to a simulation project: its flight software, a starter manifest, and its place "
+                            "in the system manifest",
+        description="Add a computer to a simulation project. Its flight software is SOURCE, at --ref, kept as a git submodule; "
+                    "without SOURCE, another deployment of the flight project that is simulated already. Its deployment is "
+                    "surveyed as init does, a starter manifest is written for it, and the system manifest gets the element "
+                    "and its link when both ends are plain. A project of one computer (wsts.yaml) becomes a system. The "
+                    "manifests that are there keep their text and comments.")
+    add.add_argument("directory", metavar="SIM", help="the simulation project, or the system manifest in it when it has several")
+    add.add_argument("source", nargs="?", metavar="SOURCE",
+                     help="the computer's flight project: a git repository (a URL), or a directory, the root of a checkout to use "
+                          "in place (default: the flight project the simulation project has)")
+    add.add_argument("--ref", help="the tag (or branch, or commit) of the flight software this computer runs (default: the "
+                                   "latest tag of a new repository; the version simulated already of one that is there)")
+    add.add_argument("--deployment", metavar="NAME", help="which deployment of the flight project (needed when more than one "
+                                                          "is not simulated yet, or to add another computer that runs the same one)")
+    add.add_argument("--name", help="the element's name in the system (default: from the deployment's)")
+    add.add_argument("--no-trial", action="store_true", help="skip the trial generation with a minimal manifest")
+    add.add_argument("--models", action="store_true", help="also start a device model for each bus endpoint, as init --models does")
+    add.add_argument("--json", action="store_true", help="print what was done as JSON")
+    add.set_defaults(handler=cmd_add_element)
 
     generate = commands.add_parser("generate", help="create a simulated deployment from a flight deployment, or a simulated system from several")
     generate.add_argument("manifest", help="deployment manifest (wsts.yaml), or a system manifest naming several")
@@ -685,9 +713,10 @@ def main(argv=None) -> int:
         # A simulation project that pins the toolkit (lib/fprime-wsts) is generated, built and run by it
         target = _target_of(args)
         if target is not None:
-            from .toolkit import delegate, foreign
+            from .toolkit import delegate, foreign, require_command
             toolkit = foreign(target)
             if toolkit is not None:
+                require_command(toolkit, args.command)
                 return delegate(toolkit, sys.argv[1:] if argv is None else list(argv), replace=argv is None)
             if args.command in ("generate", "check-host", "build", "run") and not getattr(args, "project", None):
                 from .flight import notice

@@ -87,6 +87,16 @@ def foreign(path: Path) -> Optional[Path]:
     return toolkit.resolve()
 
 
+def require_command(toolkit: Path, command: str) -> None:
+    """Say so when the toolkit a project pins is older than a command it is to run"""
+    cli = toolkit / "python" / "fprime_wsts" / "cli.py"
+    known = cli.read_text() if cli.is_file() else ""
+    if "add_parser(" in known and f'"{command}"' not in known:
+        raise WstsError(f"the toolkit this project pins, {toolkit} (commit {head(toolkit)[:12]}), has no `{command}` yet. Move "
+                        f"it to a newer version (git -C {toolkit} fetch --tags, then git -C {toolkit} checkout <version>), "
+                        "generate and build with it, and run this again")
+
+
 def delegate(toolkit: Path, argv: Sequence[str], replace: bool) -> int:
     """Run `fprime-wsts argv` with the toolkit at `toolkit`, in this Python environment. With
     `replace`, this process becomes that command (signals reach it as they would this one)."""
