@@ -481,7 +481,7 @@ def _notes(project: Project, analysis: dict, software: Software, written: List[s
     config = project.root / "config"
     roots = {e.manifest.project_root() for e in project.elements if e.manifest}
     overrides = sorted(p.name for p in config.glob("*.hpp")) if config.is_dir() else []
-    if overrides and software.read not in roots:
+    if overrides and software.read not in roots and software.beside is None:
         notes.append(f"the configuration in {config} ({', '.join(overrides)}) replaces the new computer's own files of these "
                      "names, too: check that it suits its flight software")
     full = analysis.get("trial", {}).get("command_table")
@@ -579,7 +579,8 @@ def _add(project: Project, software: Software, wanted: Optional[str], called: Op
     if project.system:
         text = system.read_text()
     else:
-        roots = {project_of(project.elements[0].file)[1], software.project}
+        first = project_of(project.elements[0].file)[1]
+        roots = {first} if software.beside else {first, software.project}
         text = new_system(project, ground, survey.system_name(roots, sim), windows, outside_first)
     text, by_hand = edit_system(text, addition, system)
 

@@ -151,6 +151,7 @@ def test_a_computer_at_another_version_gets_its_own_checkout(one, origin, capsys
     printed = capsys.readouterr().out
     done = json.loads(printed[printed.index("{"):])
     assert done["element"] == "board" and done["flight"]["path"] == "flight/my-mission-board" and done["flight"]["version"] == "v2.0.0"
+    assert load_system(one / "wsts-system.yaml").name == "MyMission"
     assert load_manifest(one / "board.yaml").project_root() == one / "flight" / "my-mission-board"
     assert git(one, "ls-files", "--stage", "flight/my-mission-board").startswith("160000")
     assert git(one / "flight" / "my-mission", "describe", "--tags") == "v1.0.0"
