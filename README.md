@@ -238,7 +238,9 @@ that tag and this toolkit, both as git submodules. `--models` adds a device mode
 every bus endpoint. Later, `fprime-wsts flight my-mission-sim --ref v1.3.0` moves it to another
 release, and `--sandbox ../my-mission` reads the flight software from a checkout you are developing
 in. The computers of a system can each be at
-[a version of their own](docs/user-guide/systems.md#computers-on-different-flight-software-versions). The
+[a version of their own](docs/user-guide/systems.md#computers-on-different-flight-software-versions), and
+`fprime-wsts add-element my-mission-sim <repository>`
+[adds a computer](docs/user-guide/systems.md#adding-a-computer) later. The
 [user guide](https://vincewoo.github.io/fprime-wsts/) takes it from there.
 
 ## Driving a simulation
