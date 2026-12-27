@@ -98,7 +98,8 @@ fprime-wsts generate examples/mission-sim/wsts-system.yaml
 writes one overlay project per element under the output directory (`cdh/`, `payload/`),
 each with its own fidelity report, and `wsts-system.json`, which describes the system to
 the runner and the client. Elements may come from different flight projects and target
-different platforms.
+different platforms. An element may have a simulation project of its own, kept as a git
+submodule: [Another simulation project as an element](user-guide/systems.md#another-simulation-project-as-an-element).
 
 ```mermaid
 flowchart LR

@@ -102,7 +102,7 @@ PRUNED = {".git", "__pycache__", "node_modules", "wsts-logs", "build-artifacts",
 # ----------------------------------------------------------------------
 
 
-def _walk_headers(directory: Path, stop_at: Set[Path]) -> Dict[str, List[str]]:
+def _walk_headers(directory: Path, stop_at: Set[Path], skip: Optional[Callable[[Path], bool]] = None) -> Dict[str, List[str]]:
     index: Dict[str, List[str]] = {}
     for current, directories, files in os.walk(directory):
         here = Path(current)
@@ -110,6 +110,7 @@ def _walk_headers(directory: Path, stop_at: Set[Path]) -> Dict[str, List[str]]:
             d for d in directories
             if d not in PRUNED and not d.startswith("build-") and (here / d) not in stop_at
             and not (here / d / GENERATED_MARKER).exists() and not is_toolkit_checkout(here / d)
+            and not (skip and skip(here / d))
         ]
         for name in files:
             if name.endswith(flight_cmake.HEADER_SUFFIXES) or "." not in name:
@@ -129,18 +130,21 @@ class HeaderIndex:
     directory of a root (a module may export an include directory of its own)."""
 
     def __init__(self, roots: Sequence[Path], walked: Sequence[Path] = (), fixed: Sequence[Path] = (),
-                 exclude: Sequence[Path] = (), extra_roots: Sequence[Path] = ()):
+                 exclude: Sequence[Path] = (), extra_roots: Sequence[Path] = (),
+                 skip: Optional[Callable[[Path], bool]] = None):
         """`roots` are the directories includes are written relative to. Headers anywhere
         below `walked` and `fixed` are found by the end of their path; `fixed` trees do not
         change while the generator runs and are read once. Headers below `exclude` are not
         found that way (an operating system shim the deployment does not use); those of
-        `extra_roots` are found as roots' are (one it does use)."""
+        `extra_roots` are found as roots' are (one it does use). Directories below `walked` for
+        which `skip` holds are not read."""
         self.roots = [*roots, *extra_roots]
         everything = {*walked, *fixed}
         hidden = tuple(path.as_posix() + "/" for path in [*exclude, *extra_roots])
         self.index: Dict[str, List[str]] = {}
         for directory in dict.fromkeys([*walked, *fixed]):
-            found = _fixed_index(directory) if directory in fixed else _walk_headers(directory, everything - {directory})
+            found = (_fixed_index(directory) if directory in fixed
+                     else _walk_headers(directory, everything - {directory}, skip))
             for name, paths in found.items():
                 kept = [path for path in paths if not path.startswith(hidden)]
                 if kept:

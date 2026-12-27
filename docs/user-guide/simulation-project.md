@@ -151,6 +151,9 @@ submodule by hand to pin it:
 git -C my-mission-sim submodule add https://github.com/vincewoo/fprime-wsts.git lib/fprime-wsts
 ```
 
+A project that is an element of a larger system is built with the toolkit the system's project pins:
+[Another simulation project as an element](systems.md#another-simulation-project-as-an-element).
+
 ## Generated output: ignore it or check it in
 
 `fprime-wsts generate` writes the overlay project to `wsts/<Deployment>/` inside the
