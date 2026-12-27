@@ -5,9 +5,15 @@
 | | |
 |---|---|
 | Operating system | Linux (the simulated deployment uses the F´ Linux/POSIX OS layer) |
-| Build tools | CMake and a C++ compiler (GCC or Clang) |
-| Python | 3.9 or later |
+| Build tools | git and a C++ compiler (GCC or Clang); CMake and Ninja are installed with the F´ tools below |
+| Python | 3.10 or later, with `venv` and the development headers |
 | F´ | v4.4.2, pinned as a submodule of this repository; nothing to install separately |
+
+On Ubuntu or Debian:
+
+```bash
+sudo apt install build-essential git python3-dev python3-venv
+```
 
 No target toolchain is needed: not for a Linux flight deployment, and not for a VxWorks one.
 
@@ -79,11 +85,14 @@ the rest of this guide (and the [agent skills](../user-guide/agents.md)) assumes
 
 ```
 work/
-  fprime-wsts/        # this repository: where you run fprime-wsts from at first
+  fprime-wsts/        # this repository: its virtual environment has the fprime-wsts command
   my-mission/         # your flight project, never written to
   my-mission-sim/     # your simulation project (created in the walkthrough)
     lib/fprime-wsts/  # the toolkit, pinned as a git submodule of the simulation project
 ```
+
+The guide's commands on your own project are run from `work/`, with the virtual environment
+active (`. fprime-wsts/venv/bin/activate`).
 
 The simulation project builds against its own submodule of the toolkit, which
 `fprime-wsts init` adds at the commit of the checkout it runs from. Generated files point

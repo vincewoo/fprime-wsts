@@ -93,10 +93,10 @@ A simulation project pins the toolkit it is built with: a git submodule at
 `lib/fprime-wsts`. `init` adds it (pass `--no-submodule` not to) at the commit of the
 `fprime-wsts` checkout it runs from, cloned from that checkout, with that checkout's
 `origin` as its URL. The simulation project becomes a git repository first if it is not
-in one. Commit the submodule with the rest of the project:
+in one. `init` stages only the submodule: add the manifests too, and commit them together:
 
 ```bash
-git -C my-mission-sim commit -m "Simulation project for my-mission"
+git -C my-mission-sim add . && git -C my-mission-sim commit -m "Simulation project for my-mission"
 ```
 
 `init` warns when the pinned commit is not on a branch of the remote, or when the checkout
@@ -123,7 +123,8 @@ What the submodule changes:
     pip install -e my-mission-sim/lib/fprime-wsts/python
     ```
 
-- **Updating the toolkit is a commit.** Move the submodule and regenerate:
+- **Updating the toolkit is a commit.** Move the submodule (to `origin/main`, or to the tag
+  of a release) and regenerate:
 
     ```bash
     git -C my-mission-sim/lib/fprime-wsts fetch && git -C my-mission-sim/lib/fprime-wsts checkout origin/main

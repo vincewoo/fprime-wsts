@@ -112,8 +112,12 @@ class FakeGds:
     def send_command(self, name, args):
         self.sent.append((name, args))
         if self.answer:
-            for event in self.answer(name, args):
-                threading.Timer(0.05, self.events.data_callback, [event]).start()
+            # One thread for all of them, as the GDS has: they arrive in the order they were sent
+            threading.Timer(0.05, self._deliver, [self.answer(name, args)]).start()
+
+    def _deliver(self, events):
+        for event in events:
+            self.events.data_callback(event)
 
     def close(self):
         pass

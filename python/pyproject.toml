@@ -1,17 +1,17 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "fprime-wsts"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Workstation Test Set (WSTS) toolkit for F Prime deployments"
-requires-python = ">=3.9"
-license = { text = "Apache-2.0" }
+requires-python = ">=3.10"  # what the F Prime tools of lib/fprime/requirements.txt need
+license = "Apache-2.0"
 dependencies = ["pyyaml"]
 
 [project.optional-dependencies]
-# `fprime-wsts mcp`, the server agents drive simulations with (Python 3.10 or later).
+# `fprime-wsts mcp`, the server agents drive simulations with.
 # Not mcp 2.x yet: the server is built on FastMCP, which 2.0 renamed MCPServer (with other
 # API changes), and 2.x needs idna>=3.18 (through httpx2) where F Prime pins idna==3.15.
 # docs/user-guide/agents.md, "The MCP server"
@@ -19,6 +19,9 @@ mcp = ["mcp>=1.2,<2"]
 
 [project.scripts]
 fprime-wsts = "fprime_wsts.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "fprime_wsts.__version__" }
 
 [tool.setuptools.packages.find]
 include = ["fprime_wsts*"]
