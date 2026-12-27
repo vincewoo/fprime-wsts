@@ -68,6 +68,7 @@ option.
 |---|---|
 | `fprime-wsts survey [DIR]...` | List the deployments of flight projects and what each needs |
 | `fprime-wsts init <flight project>` | Start a simulation project for a flight project |
+| `fprime-wsts add-element <simulation project> [flight project]` | Add a computer to a simulation project |
 | `fprime-wsts generate <manifest> [--check] [--json]` | Write (or check) the overlay project for a deployment or a system |
 | `fprime-wsts check-host <dir or manifest>` | List what the build needs from this machine, before building |
 | `fprime-wsts build [dir or manifest]` | Configure and build a deployment or a system |

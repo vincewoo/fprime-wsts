@@ -85,7 +85,8 @@ class Clone:
     """The flight project of a new simulation project: cloned to `<target>/flight/<name>`, then
     registered as a submodule once the project turned out to be one that can be simulated"""
 
-    def __init__(self, source: str, ref: Optional[str], target: Optional[Path]):
+    def __init__(self, source: str, ref: Optional[str], target: Optional[Path], existing: bool = False):
+        """`existing`: the simulation project is there, and is given one more flight project"""
         if shutil.which("git") is None:
             raise WstsError("git is not installed: it is needed to clone the flight project")
         if is_repository_url(source):
@@ -108,10 +109,14 @@ class Clone:
         self.path = self.target / DIRECTORY / self.name
         if self.target == TOOLKIT_ROOT or TOOLKIT_ROOT in self.target.parents:
             raise WstsError(f"{self.target} is inside the fprime-wsts checkout: choose another directory with --output")
+        if self.path.exists() and existing:
+            raise WstsError(f"{self.path} exists already, and is not a checkout of {public_url(self.url)} that this project "
+                            f"simulates. Add the repository under another name, `git -C {self.target} submodule add <url> "
+                            f"{DIRECTORY}/<another name>`, and give that directory instead of the URL")
         if self.path.exists():
             raise WstsError(f"{self.path} exists already. To change the version it is at: "
                             f"fprime-wsts flight {self.target} --ref <tag>")
-        if self.target.is_dir() and any([*self.target.glob("*.yaml"), *self.target.glob("*.yml")]):
+        if not existing and self.target.is_dir() and any([*self.target.glob("*.yaml"), *self.target.glob("*.yml")]):
             raise WstsError(f"{self.target} has manifests already: choose another directory with --output")
         self.made_target = not self.target.exists()
         self.ref = ref
@@ -306,14 +311,7 @@ def split(sim: Path, element: str, name: str, project: Path, others: List[str], 
     if path.exists():
         raise WstsError(f"{path} exists already: it would be the checkout for {element}")
     try:
-        # From the checkout there is, so that only what it lacks is downloaded
-        _git(["clone", "--quiet", "--no-checkout", "--", str(checkout), str(path)], sim)
-        _git(["remote", "set-url", "origin", url], path)
-        _fetch(path)
-        check_out(path, ref)
-        own = path / project.relative_to(checkout)
-        if not (own / "settings.ini").is_file():
-            raise WstsError(f"{ref} has no F Prime project at {project.relative_to(checkout)}")
+        own = clone_beside(checkout, path, project, ref)
         add_submodule(sim, path, public_url(url))
     except BaseException:
         shutil.rmtree(path, ignore_errors=True)
@@ -324,6 +322,21 @@ def split(sim: Path, element: str, name: str, project: Path, others: List[str], 
     group = next(index for index in (1, 2, 3) if match.group(index))
     end = match.start(group) + len(match.group(group).rstrip())
     manifest.write_text(text[:match.start(group)] + value + text[end:])
+    return own
+
+
+def clone_beside(checkout: Path, path: Path, project: Path, ref: str) -> Path:
+    """Clone the repository of `checkout`, which holds the flight project `project`, to `path` at `ref`.
+    Returns the flight project in it. It is no submodule yet, and what is left of a clone that failed is
+    the caller's to remove."""
+    # From the checkout there is, so that only what it lacks is downloaded
+    _git(["clone", "--quiet", "--no-checkout", "--", str(checkout), str(path)], checkout)
+    _git(["remote", "set-url", "origin", _git(["config", "--get", "remote.origin.url"], checkout)], path)
+    _fetch(path)
+    check_out(path, ref)
+    own = path / project.relative_to(checkout)
+    if not (own / "settings.ini").is_file():
+        raise WstsError(f"{ref} has no F Prime project at {project.relative_to(checkout)}")
     return own
 
 

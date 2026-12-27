@@ -128,6 +128,14 @@ fprime-wsts init <cdh URL> <payload URL> --ref v1.2.0 --ref v3.1.0 --output ../m
 fprime-wsts flight ../my-mission-sim --element payload --ref v3.1.0
 ```
 
+To add a computer to a simulation project that is there (one computer or a system), do not start
+again: `add-element` clones its flight software, writes its starter manifest and edits the system
+manifest ("Adding a computer" in `docs/user-guide/systems.md`). Then settle its `TODO`s as below.
+
+```bash
+fprime-wsts add-element ../my-mission-sim <radio URL> --ref v1.0.0
+```
+
 `fprime-wsts flight ../my-mission-sim` lists the version of each computer: show it to the user to
 confirm ("Computers on different flight software versions" in `docs/user-guide/systems.md`).
 

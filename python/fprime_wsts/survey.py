@@ -356,6 +356,7 @@ def analyse(project: Path, settings: fpp.ProjectSettings, deployment: Path, cata
 
     instances = []
     ids = []
+    blocks = []
     endpoints: Dict[str, List[str]] = {}
     for name in topology.instances:
         instance = model.instances[name]
@@ -363,6 +364,8 @@ def analyse(project: Path, settings: fpp.ProjectSettings, deployment: Path, cata
         component = model.components.get(instance.component)
         if component is None:
             continue
+        if component.commands or component.events or component.channels or component.params:
+            blocks.append((instance.base_id, max(instance.base_id, instance.max_id)))
         in_framework = framework in component.file.resolve().parents
         entry = {"instance": name, "component": component.name}
         notes = []
@@ -437,6 +440,8 @@ def analyse(project: Path, settings: fpp.ProjectSettings, deployment: Path, cata
         "toolchain": settings.default_toolchain,
         "instance_count": len(topology.instances),
         "id_range": [hex(min(ids)), hex(max(ids))] if ids else None,
+        # The IDs of its dictionary, by instance: for add-element (survey() leaves them out of the report)
+        "id_blocks": blocks,
         "hardware": instances,
         "timing": timing,
         "has_main": has_main,
@@ -659,10 +664,10 @@ def model_endpoints(d: dict) -> List[Tuple[str, str, dict]]:
     return found
 
 
-def starter_models(report: dict, target: Path, only: Set[str]) -> Dict[str, List[dict]]:
+def starter_models(report: dict, target: Path, only: Set[str], reuse: bool = True) -> Dict[str, List[dict]]:
     """A model skeleton (newmodel.py) for each bus endpoint of the analysed deployments whose
     element is in `only`, in target/Models; the manifest entries by element name. A model that exists is
-    reused."""
+    reused, or with `reuse` off is another computer's: the new one is then named after its element."""
     from .newmodel import model_name, new_model
 
     analysed = [d for p in report["projects"] for d in p.get("deployments", []) if "topology" in d]
@@ -678,6 +683,8 @@ def starter_models(report: dict, target: Path, only: Set[str]) -> Dict[str, List
             base = endpoint[:1].upper() + endpoint[1:]
             # The same endpoint name in two deployments: a model each
             prefix = re.sub(r"\W", "", d["element"].title()) if taken[endpoint] > 1 else ""
+            if not reuse and (target / "Models" / f"{base}Model.hpp").exists():
+                prefix = re.sub(r"\W", "", d["element"].title())
             name = re.sub(r"\W", "_", f"{prefix}{base}Model")
             entry = {"name": model_name(name), "class": f"Sim::{name}", "header": f"Models/{name}.hpp",
                      "endpoint": endpoint, "kind": kind}
@@ -690,11 +697,11 @@ def starter_models(report: dict, target: Path, only: Set[str]) -> Dict[str, List
 
 
 def starter_manifest(project_root: Path, d: dict, sim_dir: Path, system: bool,
-                     models: Optional[List[dict]] = None) -> str:
+                     models: Optional[List[dict]] = None, by: str = "init") -> str:
     rel_project = os.path.relpath(project_root, sim_dir)
     lines = [
         f"# yaml-language-server: $schema={SCHEMAS}wsts.schema.json",
-        f"# WSTS manifest for {d['name']} (starter written by fprime-wsts init).",
+        f"# WSTS manifest for {d['name']} (starter written by fprime-wsts {by}).",
         "# Every TODO is a decision that needs someone who knows the project: see the user guide,",
         "# \"Survey the deployment\" (docs/user-guide/survey.md) and \"Write the manifest\".",
         f"project: {rel_project}",
@@ -769,7 +776,7 @@ def starter_manifest(project_root: Path, d: dict, sim_dir: Path, system: bool,
     cmake: List[str] = []
     if models:
         cmake.append("  depends: [Models]   # the module of the models, for the generated set-up")
-        lines += ["", "# Device models started by `fprime-wsts init --models` (in Models/): each answers on its",
+        lines += ["", f"# Device models started by `fprime-wsts {by} --models` (in Models/): each answers on its",
                   "# endpoint from the first run, and takes a value or a signal (model_set <name> value",
                   "# \"sine(offset=25, amplitude=5, period=60)\"). TODO: give each its device's registers and",
                   "# behaviour (Models/<class>.cpp), or replace it with a stock model. An I2C or packet model answers",
@@ -988,7 +995,9 @@ def survey(dirs: List[Path], deployments: Optional[List[str]] = None, trial: boo
                                              "model_error": "framework not checked out: run git submodule update --init"})
                 continue
             print(f"survey: reading {deployment}", file=sys.stderr)
-            entry["deployments"].append(analyse(settings.project_root, settings, deployment, catalog_replaces, trial))
+            analysis = analyse(settings.project_root, settings, deployment, catalog_replaces, trial)
+            analysis.pop("id_blocks", None)
+            entry["deployments"].append(analysis)
         report["projects"].append(entry)
     report["deployment_names"] = [d["name"] for p in report["projects"] for d in p.get("deployments", [])]
     report["system_hints"] = system_hints(report["projects"])
@@ -1030,6 +1039,12 @@ def command_table_override(analysed: List[Tuple[Path, dict]], target: Path, own_
     return [str(path) for path in paths]
 
 
+def system_name(roots: Set[Path], target: Path) -> str:
+    """The name of a system: its flight project's; of several, the one the simulation project has"""
+    called = next(iter(roots)).name if len(roots) == 1 else re.sub(r"[-_]?sim$", "", target.name, flags=re.I)
+    return re.sub(r"[^A-Za-z0-9]", "", called.title()).lstrip("0123456789") or "System"
+
+
 def write_starters(report: dict, target: Path, gitignore: bool = False, models: bool = False) -> List[str]:
     """Starter manifests for the deployments of a survey: wsts.yaml for one, a manifest per
     element and wsts-system.yaml for several. Never over an existing file. With `models`, a
@@ -1058,11 +1073,8 @@ def write_starters(report: dict, target: Path, gitignore: bool = False, models: 
             written.append(str(path))
     written += command_table_override(analysed, target, bool(entries))
     if system and not (target / "wsts-system.yaml").exists():
-        roots = {root for root, _ in analysed}
-        # Of several flight projects, the simulation project has the name they share
-        called = next(iter(roots)).name if len(roots) == 1 else re.sub(r"[-_]?sim$", "", target.name, flags=re.I)
-        name = re.sub(r"[^A-Za-z0-9]", "", called.title()).lstrip("0123456789")
-        (target / "wsts-system.yaml").write_text(starter_system(elements, report["system_hints"], name or "System"))
+        name = system_name({root for root, _ in analysed}, target)
+        (target / "wsts-system.yaml").write_text(starter_system(elements, report["system_hints"], name))
         written.append(str(target / "wsts-system.yaml"))
     if gitignore and analysed and not (target / ".gitignore").exists():
         (target / ".gitignore").write_text(GITIGNORE)

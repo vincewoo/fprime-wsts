@@ -172,18 +172,11 @@ that their dictionaries name the versions they were built from and can be merged
 fprime-wsts build my-mission-sim/wsts-system.yaml
 ```
 
+**Add a computer** to the system, or to a project of one computer, later: see
+[below](#adding-a-computer).
+
 To develop one computer's flight software against released versions of the others, use
 `--element payload --sandbox DIR`, and `--element payload --pinned` to go back.
-
-**Add a computer** to a simulation project you already have by hand. Add its repository, check out the
-tag, write its [manifest](manifest.md), and list it in `wsts-system.yaml`:
-
-```bash
-cd my-mission-sim
-git submodule add https://github.com/my-org/radio-fsw.git flight/radio-fsw
-git -C flight/radio-fsw checkout v1.0.0
-git -C flight/radio-fsw submodule update --init --recursive
-```
 
 **What has to agree:**
 
@@ -192,6 +185,42 @@ git -C flight/radio-fsw submodule update --init --recursive
   Different versions of the flight software itself do not prevent the merge.
 - **The computers must understand each other.** The link carries what each version sends, as in
   flight: two releases with different port types or hub connections fail here as they would there.
+
+## Adding a computer
+
+`fprime-wsts add-element` adds a computer to a simulation project you already have:
+
+```bash
+fprime-wsts add-element my-mission-sim https://github.com/my-org/radio-fsw.git --ref v1.0.0
+```
+
+It clones the flight software as a submodule at that tag (without `--ref`, the latest), surveys its
+deployment as `init` does, writes a starter manifest for it (`radio.yaml`), and adds the element to
+`wsts-system.yaml`. If a hub driver without a link is left on each side, and only one, it links the two.
+Otherwise a `TODO` under `links` lists the byte stream drivers to choose from. Your manifests are edited,
+not written again: comments and layout stay. Then settle each `TODO` and build.
+
+| To add | Command |
+|---|---|
+| A computer with a repository of its own | `fprime-wsts add-element SIM <URL> --ref v1.0.0` |
+| Another deployment of the repository you simulate, at the same version | `fprime-wsts add-element SIM` |
+| The same, at a version of its own | `fprime-wsts add-element SIM --ref v3.1.0` |
+| Another computer that runs a deployment you simulate, such as one more board on a bus | `fprime-wsts add-element SIM --deployment Board --name nodeD` |
+| A computer from a checkout beside the project, used in place | `fprime-wsts add-element SIM ../radio-fsw` |
+
+Name the deployment with `--deployment` when several are left to choose from, and the element with
+`--name`. `--models` starts a device model for each bus endpoint.
+
+**From one computer to a system.** When the project has only a `wsts.yaml`, the command writes a
+`wsts-system.yaml` with both computers. `wsts.yaml` stays as it is, and becomes the first element's manifest.
+Build and run the system from then on.
+
+**The GDS.** An element is given [`gds: false`](../systems.md#elements-the-gds-does-not-decode) when its
+dictionary cannot be merged with the others': it has the same flight IDs as another element, or a
+different F´ version. The entry says which.
+
+**A project with an older toolkit.** Commands on a simulation project are run by the toolkit it pins. If
+that one does not have `add-element` yet, move `lib/fprime-wsts` to a newer version first.
 
 ## Another simulation project as an element
 

@@ -44,7 +44,8 @@ Deployments of a system may come from different flight projects. Each element ma
 names its own `project`, so each may be at its own tag: one submodule per version under `flight/`
 (two of the same repository when two releases of it fly together). **Ask** which release each
 computer flies. `init` takes several repositories with a `--ref` for each, and `fprime-wsts flight
-<sim project> --element NAME --ref TAG` gives one computer a version of its own ("Computers on different flight software
+<sim project> --element NAME --ref TAG` gives one computer a version of its own; `fprime-wsts add-element <sim project> <repository> --ref TAG` adds one
+later ("Computers on different flight software
 versions" in `docs/user-guide/systems.md`).
 
 ## 2. Where the simulation project lives
