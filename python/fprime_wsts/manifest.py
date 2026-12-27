@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -13,6 +14,23 @@ from .fpp import WstsError
 
 TOOLKIT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CATALOG = TOOLKIT_ROOT / "catalog" / "wsts-catalog.yaml"
+#: In a simulation project, not checked in: the checkouts this machine uses in place of the flight
+#: projects its manifests name (`fprime-wsts flight --sandbox`, flight.py)
+LOCAL_FILE = ".wsts-local.json"
+
+
+def sandboxes(sim_root: Path) -> Dict[Path, Path]:
+    """The flight projects of a simulation project that are read from elsewhere on this machine:
+    where the manifests say, and where to read instead"""
+    file = sim_root / LOCAL_FILE
+    if not file.is_file():
+        return {}
+    try:
+        entries = json.loads(file.read_text())["sandbox"]
+        return {(sim_root / pinned).resolve(): (sim_root / used).resolve() for pinned, used in entries.items()}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise WstsError(f"{file} cannot be read: write it again with `fprime-wsts flight --sandbox DIR`, or delete it "
+                        "to use the flight project the manifests name") from None
 
 
 def _int(value, what: str) -> int:
@@ -442,10 +460,11 @@ class Manifest:
         return (self.path.parent if self.path else Path.cwd()).resolve()
 
     def project_root(self) -> Optional[Path]:
-        """The flight project named by `project`, if any"""
+        """The flight project named by `project`, if any, or the sandbox used in its place"""
         if self.project is None:
             return None
-        return (self.sim_root / self.project).resolve()
+        named = (self.sim_root / self.project).resolve()
+        return sandboxes(self.sim_root).get(named, named)
 
     def resolve(self, value: str, project_root: Path) -> Path:
         """Paths to flight things (deployment, sources, libraries, subdirectories) are

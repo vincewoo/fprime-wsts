@@ -1,42 +1,41 @@
 # 2. Create a Simulation Project
 
 Everything you write for the simulation (manifests, device models, surrogates, scenarios,
-tests) is source code. Keep it in a **simulation project** next to the flight project, so
-the flight project stays exactly as it is.
+tests) is source code. Keep it in a **simulation project**, a git repository of its own that
+names the version of the flight software it simulates. The flight project stays exactly as it is.
 
-## Layout
+## Start one from a release of the flight software
 
-```
-work/
-  fprime-wsts/                # the toolkit
-  my-mission/                 # the flight project: never written by fprime-wsts
-    settings.ini
-    Components/ ...
-    MyDeployment/
-      Top/
-  my-mission-sim/             # the simulation project: its own git repository
-    lib/fprime-wsts/          # the toolkit: a git submodule, written by `init`
-    wsts.yaml                 # project: ../my-mission
-    wsts-catalog.yaml         # your surrogates (when you have some)
-    library.cmake             # builds the modules below (when you have some)
-    Models/                   # device models (plain C++)
-    Surrogates/               # project surrogates (F´ components)
-    scenarios/                # scenario files
-    tests/                    # pytest tests against the running simulation
-    .gitignore
-```
-
-Let the toolkit start it:
+Give `init` the flight project's repository and the tag to simulate:
 
 ```bash
-fprime-wsts init my-mission
+fprime-wsts init https://github.com/my-org/my-mission.git --ref v1.2.0
 ```
 
-`init` surveys the flight project, prints what it found, and writes `../my-mission-sim`
-(or `--output DIR`): a starter `wsts.yaml` for one deployment, or a manifest per
-deployment and a `wsts-system.yaml` for several (`--deployment NAME` picks some), and a
-`.gitignore`, and adds the toolkit as a git submodule at `lib/fprime-wsts`
-([below](#the-toolkit-submodule)). What it could work out is filled in: the ground link under `keep`, a register
+Without `--ref` it takes the latest tag. It creates `my-mission-sim` in the current directory
+(or `--output DIR`):
+
+```
+my-mission-sim/               # the simulation project: its own git repository
+  flight/my-mission/          # the flight project: a git submodule at v1.2.0, only read
+    settings.ini
+    lib/fprime/               # the F´ version that release uses
+    MyDeployment/
+      Top/
+  lib/fprime-wsts/            # the toolkit: a git submodule
+  wsts.yaml                   # project: flight/my-mission
+  .gitignore
+  wsts-catalog.yaml           # your surrogates (when you have some)
+  library.cmake               # builds the modules below (when you have some)
+  Models/                     # device models (plain C++)
+  Surrogates/                 # project surrogates (F´ components)
+  scenarios/                  # scenario files
+  tests/                      # pytest tests against the running simulation
+```
+
+`init` surveys the flight project, prints what it found, and writes a starter `wsts.yaml` for one
+deployment, or a manifest per deployment and a `wsts-system.yaml` for several (`--deployment NAME`
+picks some). What it could work out is filled in: the ground link under `keep`, a register
 interface under `substitute`, the hub link of a system, the bus endpoints that will want a
 model. What only you know is marked `TODO`. It never writes over a file that exists, and
 never writes into the flight project.
@@ -46,11 +45,75 @@ Add `--models` and every bus endpoint also gets a device model to start from (`M
 the first build then runs with every endpoint answering, and you give each model its device's
 behaviour as you go.
 
-Or start by hand, with just the manifest:
+Commit it. `init` stages only the submodules, so add the rest too:
 
 ```bash
-mkdir my-mission-sim
+git -C my-mission-sim add . && git -C my-mission-sim commit -m "Simulation of my-mission v1.2.0"
 ```
+
+One commit now names the flight software, F´, the toolkit and the manifests that go together, and
+one command gets all of it on another machine or in CI:
+
+```bash
+git clone --recurse-submodules <url of my-mission-sim>
+```
+
+## Move to another version of the flight software
+
+```bash
+fprime-wsts flight my-mission-sim --ref v1.3.0
+```
+
+This fetches the flight repository and checks its submodule (and the F´ and libraries in it) out at
+the tag. A branch or a commit works too. Then build, run, and commit the new version:
+
+```bash
+fprime-wsts build my-mission-sim/wsts.yaml
+```
+
+```bash
+git -C my-mission-sim add -u && git -C my-mission-sim commit -m "Simulate my-mission v1.3.0"
+```
+
+`fprime-wsts flight my-mission-sim` alone prints the version in use. When the new version adds,
+renames or removes hardware, `generate` reports it; the [`wsts-sync` agent skill](agents.md) works
+through the changes.
+
+## Develop flight software against the simulation
+
+To simulate flight code you are changing, point the simulation project at your own checkout, your
+**sandbox**:
+
+```bash
+fprime-wsts flight my-mission-sim --sandbox ~/work/my-mission
+```
+
+Every command now reads the flight project there, uncommitted changes included, and says so. Edit,
+`fprime-wsts build`, run. Nothing in the simulation project changes: the choice is kept in
+`.wsts-local.json`, which git ignores, so it affects this machine only. Go back to the version the
+project names with:
+
+```bash
+fprime-wsts flight my-mission-sim --pinned
+```
+
+Generated output has paths to the flight project in it. If you [check it in](#generated-output-ignore-it-or-check-it-in),
+go back with `--pinned` and generate again before you commit.
+
+## Use a checkout beside it instead
+
+If everyone who uses the simulation develops the flight software too, a submodule may only be in
+the way. Give `init` a directory, and the simulation project refers to that checkout and pins no
+version of it:
+
+```bash
+fprime-wsts init my-mission          # writes my-mission-sim beside it, with project: ../my-mission
+```
+
+Everyone then needs the flight project checked out in the same place. To pin a version of a checkout
+you already have, add `--ref`: `fprime-wsts init my-mission --ref v1.2.0`.
+
+Or start by hand, with just the manifest:
 
 ```yaml title="my-mission-sim/wsts.yaml"
 project: ../my-mission        # the flight project root, relative to this file
@@ -93,11 +156,7 @@ A simulation project pins the toolkit it is built with: a git submodule at
 `lib/fprime-wsts`. `init` adds it (pass `--no-submodule` not to) at the commit of the
 `fprime-wsts` checkout it runs from, cloned from that checkout, with that checkout's
 `origin` as its URL. The simulation project becomes a git repository first if it is not
-in one. `init` stages only the submodule: add the manifests too, and commit them together:
-
-```bash
-git -C my-mission-sim add . && git -C my-mission-sim commit -m "Simulation project for my-mission"
-```
+in one.
 
 `init` warns when the pinned commit is not on a branch of the remote, or when the checkout
 has uncommitted changes the submodule does not have: push the commit first, or others
@@ -134,13 +193,8 @@ What the submodule changes:
     fprime-wsts generate my-mission-sim/wsts.yaml
     ```
 
-A fresh clone of the simulation project needs the submodule checked out:
-
-```bash
-git clone --recurse-submodules <url of my-mission-sim>
-```
-
-or, in a clone made without it, `git submodule update --init lib/fprime-wsts`. Until then
+In a clone made without `--recurse-submodules`, check the submodules out with
+`git submodule update --init --recursive`. Until then
 every command on the project stops and says so.
 
 A project without the submodule (made with `--no-submodule`, or before `init` added it)

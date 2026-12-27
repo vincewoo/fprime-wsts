@@ -594,6 +594,29 @@ def pinned_fpp_version(framework: Path) -> Optional[str]:
     return match.group(1) if match else None
 
 
+#: The F Prime release the toolkit's C++ is written for (lib/fprime)
+FRAMEWORK_RELEASE = (4, 4)
+
+
+def check_framework_release(framework: Path) -> Optional[str]:
+    """A warning when a flight project's framework is of another release than the toolkit is built
+    for, told by the fprime-tools it pins (released with it, under the same number)"""
+    requirements = framework / "requirements.txt"
+    match = re.search(r"^\s*fprime-tools\s*==\s*(\d+)\.(\d+)", requirements.read_text(errors="replace"), re.M) \
+        if requirements.is_file() else None
+    if match is None:
+        return None
+    release = (int(match.group(1)), int(match.group(2)))
+    if release == FRAMEWORK_RELEASE:
+        return None
+    supported = ".".join(map(str, FRAMEWORK_RELEASE))
+    used = f"The flight project uses F Prime v{release[0]}.{release[1]}, and fprime-wsts is built for v{supported}"
+    if release < FRAMEWORK_RELEASE:
+        return (f"{used}: the simulated build will not compile (errors in Wsts/Os). Simulate a version of the flight "
+                f"project that uses F Prime v{supported}.")
+    return f"{used}: it has not been tested with this release."
+
+
 def installed_fpp_version() -> Optional[str]:
     """The version of the FPP tools on PATH, from the first line of `fpp-check --help`"""
     executable = shutil.which("fpp-check")

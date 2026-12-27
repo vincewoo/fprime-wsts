@@ -1,10 +1,11 @@
 # CI for a fprime-wsts simulation project: .github/workflows/simulation.yml
 #
-# Checks out the simulation project (with the toolkit it pins, lib/fprime-wsts, and that
-# toolkit's own submodules) and the flight project side by side, as the manifests'
-# `project:` keys expect them, then generates, checks the host, builds and runs the tests.
+# Checks out the simulation project with its submodules (the flight project at the version it
+# pins, flight/<name>, and the toolkit, lib/fprime-wsts), then generates, checks the host, builds
+# and runs the tests.
 #
-# Fill in the TODOs: the flight repository, and the directory name `project:` names.
+# Fill in the TODOs. When the manifests refer to a flight project beside this one
+# (`project: ../<name>`) instead, use the commented step that checks it out there.
 name: simulation
 
 on:
@@ -13,13 +14,12 @@ on:
   workflow_dispatch:
     inputs:
       flight_ref:
-        description: "Flight project ref to build against"
+        description: "Flight project tag, branch or commit to build against (default: the one pinned)"
         required: false
         default: ""
 
 env:
   SIM_DIR: sim                     # where this repository is checked out
-  FLIGHT_DIR: my-mission           # TODO: the directory name the manifests' `project: ../<name>` expects
   MANIFEST: wsts-system.yaml       # TODO: or wsts.yaml for one deployment
 
 jobs:
@@ -27,20 +27,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - name: Check out the simulation project, with the toolkit it pins
+      - name: Check out the simulation project, with the flight project and the toolkit it pins
         uses: actions/checkout@v4
         with:
           path: ${{ env.SIM_DIR }}
           submodules: recursive
-
-      - name: Check out the flight project beside it
-        uses: actions/checkout@v4
-        with:
-          repository: my-org/my-mission    # TODO: the flight repository
-          ref: ${{ inputs.flight_ref || '' }}
-          path: ${{ env.FLIGHT_DIR }}
-          submodules: recursive
           # token: ${{ secrets.FLIGHT_REPO_TOKEN }}   # TODO: when the flight repository is private
+
+      # Only for manifests with `project: ../my-mission`
+      # - name: Check out the flight project beside it
+      #   uses: actions/checkout@v4
+      #   with:
+      #     repository: my-org/my-mission
+      #     path: my-mission
+      #     submodules: recursive
 
       - uses: actions/setup-python@v5
         with:
@@ -49,6 +49,13 @@ jobs:
       - name: Install F Prime tools and the pinned fprime-wsts
         working-directory: ${{ env.SIM_DIR }}
         run: pip install -r lib/fprime-wsts/lib/fprime/requirements.txt -e lib/fprime-wsts/python pytest
+
+      - name: Another version of the flight software
+        if: inputs.flight_ref != ''
+        working-directory: ${{ env.SIM_DIR }}
+        env:
+          FLIGHT_REF: ${{ inputs.flight_ref }}
+        run: fprime-wsts flight . --ref "$FLIGHT_REF"
 
       # With the generated tree checked in, it must match what the flight project and the
       # toolkit give now. Without it (wsts/ in .gitignore), generate it instead.

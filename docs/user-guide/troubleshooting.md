@@ -20,7 +20,8 @@ Each fix belongs in one of three places:
 | `fpp-*` tools complain about the Java version | `unset JAVA_HOME`, so the bundled runtime is used |
 | FPP tool version differs from the framework's pin | Install the `lib/fprime/requirements.txt` of the checkout in use |
 | Framework or library location missing | The flight project's submodules are not checked out: `git submodule update --init --recursive` in it |
-| Your project is on another F´ release | The toolkit is built against F´ v4.4.2. Matching minor releases usually work; older major versions do not |
+| Your project is on another F´ release | The toolkit is built against F´ v4.4.2. F´ v4.3 and older do not build (errors in `Wsts/Os`): simulate a tag of the flight project that is on v4.4, or move it there first. Newer releases are not tested |
+| `the flight project … is not there` | Its submodule is not checked out: `git submodule update --init --recursive` in the simulation project. Or the sandbox moved: `fprime-wsts flight --sandbox DIR` again, or `--pinned` |
 
 ## Generate { #generate }
 

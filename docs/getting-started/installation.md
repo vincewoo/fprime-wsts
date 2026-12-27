@@ -76,20 +76,24 @@ tools into `/opt/venv`, which is first on `PATH`. Nothing else is needed: `fprim
 (`fprime-wsts run --gds-gui`), is forwarded.
 
 The container holds the toolkit only. To simulate your own flight project, clone it inside
-the container or add a mount for it (`mounts` in `devcontainer.json`), in the layout below.
+the container or add a mount for it (`mounts` in `devcontainer.json`).
 
 ## Where your projects go
 
-`fprime-wsts` reads a flight project and writes a simulation next to it. The layout that
-the rest of this guide (and the [agent skills](../user-guide/agents.md)) assumes:
+Your simulation is a git repository of its own, a **simulation project**, that holds the flight
+software it simulates as a submodule, at the tag you choose. `fprime-wsts init` creates it. The rest
+of this guide (and the [agent skills](../user-guide/agents.md)) assumes this layout:
 
 ```
 work/
-  fprime-wsts/        # this repository: its virtual environment has the fprime-wsts command
-  my-mission/         # your flight project, never written to
-  my-mission-sim/     # your simulation project (created in the walkthrough)
-    lib/fprime-wsts/  # the toolkit, pinned as a git submodule of the simulation project
+  fprime-wsts/          # this repository: its virtual environment has the fprime-wsts command
+  my-mission-sim/       # your simulation project (created in the walkthrough)
+    flight/my-mission/  # your flight project, a submodule at a release: never written to
+    lib/fprime-wsts/    # the toolkit, a submodule too
 ```
+
+To simulate flight code you are changing, point the project at
+[a checkout of your own](../user-guide/simulation-project.md#develop-flight-software-against-the-simulation).
 
 The guide's commands on your own project are run from `work/`, with the virtual environment
 active (`. fprime-wsts/venv/bin/activate`).
@@ -102,8 +106,8 @@ on. Any `fprime-wsts` on your path hands a command on such a project to the pinn
 ([Simulation project](../user-guide/simulation-project.md#the-toolkit-submodule)).
 
 The simulated build uses the F´ framework that your flight project's `settings.ini`
-names. The toolkit is built and tested against F´ v4.4.2; `fprime-wsts generate` reports
-FPP tools that are older or newer than the framework pins before it analyses anything.
+names. The toolkit is built and tested against F´ v4.4.2. Flight software on F´ v4.3 or older does not build
+with it, and `fprime-wsts` warns when a project is on another release than v4.4.
 
 ## Next
 

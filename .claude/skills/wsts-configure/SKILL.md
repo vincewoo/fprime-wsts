@@ -1,18 +1,20 @@
 ---
 name: wsts-configure
-description: Guide a developer through configuring fprime-wsts for their own F´ flight project(s), checked out as sibling folders of the fprime-wsts checkout. Surveys the projects (deployments, hardware drivers, ground and hub links, entry points, tick sources, what will not build on a workstation), interviews the user about what only they know, writes the simulation project (a deployment manifest, or one manifest per computer plus wsts-system.yaml to stitch several deployments into a system), then generates, checks the host, builds and runs it, and works through each error until the simulated deployment runs. Use this whenever someone wants to simulate, convert, "WSTS-ify" or run on a workstation their F´ deployment or multi-computer system; set up wsts.yaml or wsts-system.yaml; bring up fprime-wsts on a new project; or is stuck getting a fprime-wsts generate/build/run to work for their project, even if they do not say "skill" or "manifest".
+description: Guide a developer through configuring fprime-wsts for their own F´ flight project(s), given as git repositories (at a tag) or as checkouts beside fprime-wsts. Surveys the projects (deployments, hardware drivers, ground and hub links, entry points, tick sources, what will not build on a workstation), interviews the user about what only they know, writes the simulation project (a deployment manifest, or one manifest per computer plus wsts-system.yaml to stitch several deployments into a system), then generates, checks the host, builds and runs it, and works through each error until the simulated deployment runs. Use this whenever someone wants to simulate, convert, "WSTS-ify" or run on a workstation their F´ deployment or multi-computer system; set up wsts.yaml or wsts-system.yaml; bring up fprime-wsts on a new project; or is stuck getting a fprime-wsts generate/build/run to work for their project, even if they do not say "skill" or "manifest".
 ---
 
-# Configuring fprime-wsts for a project beside the checkout
+# Configuring fprime-wsts for a flight project
 
-The user has fprime-wsts and one or more F´ flight projects side by side:
+The user has fprime-wsts and an F´ flight project: the URL of its repository, or a checkout,
+often beside this one. The result is a simulation project that pins both:
 
 ```
 workspace/
   fprime-wsts/          # this checkout (the toolkit, and this skill)
-  my-mission/           # flight project(s): read, never written
   my-mission-sim/       # the simulation project this skill creates
-    lib/fprime-wsts/    # this toolkit, pinned as a git submodule of it
+    flight/my-mission/  # the flight project, a git submodule at a tag: read, never written
+    lib/fprime-wsts/    # this toolkit, a git submodule too
+  my-mission/           # a checkout of the flight project, if the user has one
 ```
 
 The goal is a simulated deployment, or a system of them, that **generates, builds and
@@ -69,8 +71,11 @@ Check, and fix what you can before involving the user:
 ### 1. Survey
 
 ```bash
-python3 <skill>/scripts/survey.py
+python3 <skill>/scripts/survey.py          # the checkouts beside this one, or name them
 ```
+
+With only a repository URL, settle the location first (step 2): `fprime-wsts init` clones it and
+prints the same survey.
 
 Show the user a short summary, not the raw output: the projects and deployments found,
 each deployment's toolchain and whether it has a `main()`, what the catalog replaces
@@ -89,8 +94,11 @@ Decide with the user ([decisions §1–2](references/decisions.md#1-scope)):
 - **Which deployments**, and whether they form **a system**. The survey's hubs, hub link
   ends and command splitters are the evidence. Deployments joined by a hub, UART or socket
   in flight are a system.
-- **Where the simulation project goes.** Recommend `../<flight project>-sim/`, a sibling,
-  in its own repository or directory.
+- **Which version of the flight software.** Recommend the release (tag) they fly or test, pinned
+  as a submodule. If they are changing the flight code, pin a tag all the same and read their
+  checkout as a sandbox (`fprime-wsts flight --sandbox`). F´ v4.3 and older do not build.
+- **Where the simulation project goes.** Recommend `../<flight project>-sim/`, in its own
+  repository.
 
 For a system that is new to the user, offer to bring up the elements one at a time.
 Generate the whole system, then build and run one element alone
@@ -102,8 +110,12 @@ needs its hub driver substituted the same way
 ### 3. Draft the manifests
 
 ```bash
-python3 <skill>/scripts/survey.py --starter-dir ../my-mission-sim [--deployment A --deployment B]
+fprime-wsts init <repository URL, or ../my-mission> --ref v1.2.0 --output ../my-mission-sim [--deployment A --deployment B]
 ```
+
+For a checkout to be used in place, with no version pinned, leave out `--ref`. For deployments of
+several flight projects, use `scripts/survey.py <dirs> --starter-dir ../my-mission-sim`, which
+writes starters that refer to the checkouts.
 
 This writes `wsts.yaml` for one deployment, or `<element>.yaml` per deployment plus
 `wsts-system.yaml`. Paths are relative to the simulation project. A new simulation project

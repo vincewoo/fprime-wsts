@@ -9,10 +9,16 @@ A simulation project is generated from three things that move on their own:
 
 ```
 workspace/
-  my-mission/            # flight project: new commits arrive here (read, never written)
   my-mission-sim/        # the simulation project: manifests, models, generated wsts/
+    flight/my-mission/   # flight project, a submodule at a release: moved on purpose (read, never written)
     lib/fprime-wsts/     # the toolkit, pinned as a submodule: bumped on purpose
 ```
+
+`fprime-wsts flight <sim project>` says which flight version is in use, and
+`fprime-wsts flight <sim project> --ref v1.3.0` moves it to another: do that before looking for
+drift when the user wants a new release, and commit the submodule with the manifests it needed.
+Other projects read a checkout instead: one beside them (`project: ../my-mission`), or a sandbox
+that the command names. New commits then arrive there.
 
 The goal is a simulation project that generates, builds and runs against the flight
 project as it is now, with every change in what is simulated explained to the user. Your
@@ -159,10 +165,10 @@ through steps 3 and 4. A build directory made by the old toolkit may need `--fre
 ### 6. CI (when asked, or offered once at the end)
 
 `assets/simulation-ci.yml` is a GitHub Actions workflow for the simulation project: it
-checks out the simulation project (with its toolkit submodule) and the flight project
-side by side, checks the generated tree is up to date (`generate --check`, when the tree is
+checks out the simulation project with its flight and toolkit submodules (or the flight
+project beside it, for `project: ../<name>`), checks the generated tree is up to date (`generate --check`, when the tree is
 checked in) or generates it, checks the host, builds, and runs the tests. Fill in its
-`TODO`s: the flight repository and the directory name `project:` expects. Write it to
+`TODO`s. Write it to
 `<sim project>/.github/workflows/simulation.yml` only when the user wants it.
 
 ### 7. Hand off

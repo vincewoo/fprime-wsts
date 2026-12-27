@@ -227,10 +227,17 @@ merged dictionary. Add `--gds-gui` for the GDS's browser GUI instead of the head
 `fprime-wsts run` prints its URL (`http://127.0.0.1:5000/` by default). No VxWorks toolchain
 is involved at any point.
 
-To start on a flight project of your own, `fprime-wsts init ../my-mission` surveys it and
-writes a simulation project with starter manifests beside it, with this toolkit pinned in
-it as a git submodule (`lib/fprime-wsts`); `--models` adds a device model to start from for
-every bus endpoint. The
+### Your own flight project
+
+```bash
+fprime-wsts init https://github.com/my-org/my-mission.git --ref v1.2.0
+```
+
+This writes a simulation project, `my-mission-sim`, with starter manifests, the flight software at
+that tag and this toolkit, both as git submodules. `--models` adds a device model to start from for
+every bus endpoint. Later, `fprime-wsts flight my-mission-sim --ref v1.3.0` moves it to another
+release, and `--sandbox ../my-mission` reads the flight software from a checkout you are developing
+in. The
 [user guide](https://vincewoo.github.io/fprime-wsts/) takes it from there.
 
 ## Driving a simulation
@@ -294,14 +301,14 @@ with `mkdocs.yml`); the reference documents below are published there too.
 
 ## Configuring your own project with an agent
 
-The repository has [agent skills](.claude/skills) for Claude Code. With your flight
-project checked out beside this one (`../my-mission`), ask an agent working in this
-checkout to "set up a WSTS simulation of ../my-mission":
+The repository has [agent skills](.claude/skills) for Claude Code. Ask an agent working in this
+checkout to "set up a WSTS simulation of", then your flight project's repository and tag, or the path
+of a checkout:
 
 - **`wsts-configure`** surveys the project's deployments and hardware drivers, asks what only
   you know (entry points, which components reach hardware, which computers are linked),
-  writes a simulation project beside yours (`../my-mission-sim`, with the toolkit as its
-  `lib/fprime-wsts` submodule) with a manifest per deployment or a whole system, then
+  writes a simulation project (`../my-mission-sim`, with the flight software and the toolkit as
+  submodules) with a manifest per deployment or a whole system, then
   generates, builds and runs it, and works through each error until it runs.
 - **`wsts-device-model`** writes a device model from a datasheet and checks it against the
   real device over its serial, I2C, SPI or GPIO interface.

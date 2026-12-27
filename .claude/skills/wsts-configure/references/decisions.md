@@ -28,7 +28,7 @@ why a line is there.
 
 ## 1. Scope
 
-**Survey:** every deployment of every project beside the checkout, with hubs and command
+**Survey:** every deployment of the flight project (or of every project beside the checkout), with hubs and command
 splitters.
 
 **Ask:** which deployments to simulate, and whether they are one system (computers that
@@ -45,17 +45,22 @@ names its own `project`.
 
 ## 2. Where the simulation project lives
 
-**Recommend** a sibling directory named after the flight project with `-sim`
-(`../my-mission-sim/`), in its own repository or directory. The flight project is never
-written. Each manifest names the flight project with `project: ../my-mission`, relative
-to the manifest, and the directory becomes a standalone simulation project.
+**Recommend** a directory named after the flight project with `-sim` (`../my-mission-sim/`), in
+its own repository, with the flight project as a submodule at the release to simulate
+(`fprime-wsts init <repository> --ref v1.2.0`; `project: flight/my-mission` in the manifests).
+Everything then has one version, and one clone gets it. The flight project is never written.
+
+If the user is changing the flight code, they read it from their own checkout on their machine:
+`fprime-wsts flight ../my-mission-sim --sandbox ../my-mission`, and `--pinned` to go back. Only when
+nobody wants a pinned version, refer to a checkout beside the project (`fprime-wsts init
+../my-mission`, which writes `project: ../my-mission`).
 
 **Ask** only if the user has a convention (a `sim/` repo, a monorepo). Simulation code
 inside the flight project also works (no `project:` key, manifest next to the
 deployment), but it mixes simulation sources into flight, so suggest it only if they ask.
 
-**The toolkit is a submodule of it**, `lib/fprime-wsts`, which `survey.py --starter-dir`
-(and `fprime-wsts init`) adds to a new simulation project at this checkout's commit,
+**The toolkit is a submodule of it**, `lib/fprime-wsts`, which `fprime-wsts init`
+(and `survey.py --starter-dir`) adds to a new simulation project at this checkout's commit,
 making the directory a git repository if it is in none. Generated files then point into
 the project, not at this checkout, and `fprime-wsts` commands on the project are run by
 the pinned toolkit (a line on stderr says so). Tell the user to commit it with the project.

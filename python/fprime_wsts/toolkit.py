@@ -126,6 +126,20 @@ def public_url(url: str) -> str:
     return re.sub(r"^(\w+://)[^/@]+@", r"\1", url)
 
 
+def add_submodule(project: Path, path: Path, url: str) -> Path:
+    """Make the clone at `path`, inside `project`, a git submodule with `url`, and stage it. The
+    project becomes a git repository when it is not inside one. Returns the repository's top."""
+    inside = _git(["rev-parse", "--show-toplevel"], project, check=False)
+    top = Path(inside).resolve() if inside else project
+    if not inside:
+        _git(["init", "--quiet"], project)
+    within = path.relative_to(top).as_posix()
+    # An existing repository at the path is added as it is: nothing is cloned again
+    _git(["submodule", "add", "--quiet", url, within], top)
+    _git(["submodule", "absorbgitdirs", within], top)
+    return top
+
+
 def pin(project: Path) -> dict:
     """Add the toolkit that runs to the simulation project at `project` as a git submodule at
     `lib/fprime-wsts`, at the commit checked out here. The project becomes a git repository
@@ -163,16 +177,10 @@ def pin(project: Path) -> dict:
     top = Path(inside).resolve() if inside else None
     if top is not None and (top == TOOLKIT_ROOT or TOOLKIT_ROOT in top.parents or top in TOOLKIT_ROOT.parents):
         return {"skipped": f"the git repository the simulation project is in ({top}) holds the toolkit already"}
-    if top is None:
-        _git(["init", "--quiet"], project)
-        top = project
-    within = path.relative_to(top).as_posix()
     path.parent.mkdir(parents=True, exist_ok=True)
     _git(["clone", "--quiet", "--no-checkout", str(TOOLKIT_ROOT), str(path)], project)
     _git(["checkout", "--quiet", "--detach", commit], path)
     _git(["remote", "set-url", "origin", url], path)
-    # An existing repository at the path is added as it is: nothing is cloned again
-    _git(["submodule", "add", "--quiet", url, within], top)
-    _git(["submodule", "absorbgitdirs", within], top)
+    top = add_submodule(project, path, url)
     return {"submodule": str(path), "path": relative, "commit": commit, "url": url, "added": True,
             "repository": str(top), "warnings": warnings}
