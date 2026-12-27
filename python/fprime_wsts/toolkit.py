@@ -114,10 +114,19 @@ def delegate(toolkit: Path, argv: Sequence[str], replace: bool) -> int:
 # ----------------------------------------------------------------------
 
 
+#: What git says of a repository it may not read. GitHub says "not found" of a private one
+REFUSED = re.compile(r"could not read (Username|Password)|Authentication failed|Permission denied \(publickey|"
+                     r"Repository not found|repository '.*' not found|Host key verification failed", re.I)
+NO_ACCESS = ("\nIf the repository is private, git needs your access to it (and to its submodules): check that `git ls-remote "
+             "<url>` works in this shell, with a credential helper (for GitHub, `gh auth setup-git`) or the SSH URL and a "
+             "key, then run this again")
+
+
 def _git(args: List[str], cwd: Path, check: bool = True) -> str:
     result = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
     if check and result.returncode != 0:
-        raise WstsError(f"git {' '.join(args)} (in {cwd}) failed: {(result.stderr or result.stdout).strip()}")
+        said = (result.stderr or result.stdout).strip()
+        raise WstsError(f"git {' '.join(args)} (in {cwd}) failed: {said}" + (NO_ACCESS if REFUSED.search(said) else ""))
     return result.stdout.strip() if result.returncode == 0 else ""
 
 

@@ -48,6 +48,7 @@ ERROR_PATTERNS = [
 ]
 NOISE = re.compile(r"CMakeExecutionException|ninja: build stopped")
 ERROR_LINES = 20
+CMAKE_MESSAGE_LINES = 25
 
 
 def elements_of(directory: Path) -> List[Tuple[str, Path]]:
@@ -167,13 +168,101 @@ def error_lines(log: Path) -> List[str]:
         lines = log.read_text(errors="replace").splitlines()
     except OSError:
         return found
-    for line in lines:
+    for number, line in enumerate(lines):
         line = line.rstrip()
         if NOISE.search(line) or not any(pattern.search(line) for pattern in ERROR_PATTERNS):
             continue
-        if line not in found:
-            found.append(line)
+        # CMake says where on the line that matches, and what on the lines below it
+        for shown in [line, *(_cmake_message(lines[number + 1:]) if "CMake Error" in line else [])]:
+            if shown not in found:
+                found.append(shown)
     return found[:ERROR_LINES]
+
+
+def _cmake_message(lines: List[str]) -> List[str]:
+    """The text of a CMake error, from the lines after its first: up to the call stack, the next
+    message or a line that is not indented"""
+    message: List[str] = []
+    for line in lines[:CMAKE_MESSAGE_LINES]:
+        text = line.strip()
+        if re.match(r"Call Stack|CMake (Error|Warning)|-- ", text) or (text and not line.startswith(" ")):
+            break
+        if text and not re.fullmatch(r"\(message\):", text):
+            message.append(line.rstrip())
+    return message
+
+
+#: Header of the C and C++ names that code most often uses without including it. g++ names the header
+#: itself in most cases; this is for other compilers
+MISSING_NAMES = {**dict.fromkeys(("memcpy", "memset", "memcmp", "memmove", "strlen", "strcmp", "strncmp", "strcpy", "strncpy"),
+                                 "cstring"),
+                 **dict.fromkeys(("printf", "snprintf", "fprintf", "sscanf"), "cstdio"),
+                 **dict.fromkeys(("malloc", "free", "abort", "atoi", "strtol", "strtoul"), "cstdlib"),
+                 **dict.fromkeys(("uint8_t", "uint16_t", "uint32_t", "uint64_t", "int8_t", "int16_t", "int32_t", "int64_t"),
+                                 "cstdint")}
+QUOTED = r"[\u2018'`]([^\u2019'`]+)[\u2019'`]"
+UNDECLARED = re.compile(rf"^(\S[^:]*):\d+:\d+: error: (?:{QUOTED} was not declared|{QUOTED} does not name a type|"
+                        rf"use of undeclared identifier {QUOTED}|unknown type name {QUOTED})")
+DEFINED_IN = re.compile(rf"^(\S[^:]*):\d+:\d+: note: .*{QUOTED} is defined in header [\u2018'`]<([\w./]+)>")
+NO_HEADER = re.compile(r"^(\S[^:]*):\d+:\d+: fatal error: '?([\w./+-]+)'?(?: file not found|: No such file or directory)")
+
+
+def remedies(log: Path, directory: Path) -> List[str]:
+    """The manifest entries that settle the errors of a build log that have one. Only for flight code:
+    an error in the generated code or in the simulation project is not a matter of the manifest."""
+    from . import hostcheck
+
+    try:
+        lines = log.read_text(errors="replace").splitlines()
+        requirements = json.loads((directory / "wsts-report.json").read_text()).get("host_requirements", {})
+    except (OSError, ValueError):
+        return []
+    if "flight_project" not in requirements:
+        return []
+    flight = (directory / requirements["flight_project"]).resolve()
+    shims = hostcheck.shim_headers()
+
+    def module_of(file: str) -> Optional[str]:
+        path = Path(file).resolve()
+        if flight not in path.parents:
+            return None
+        for parent in path.parents:
+            if (parent / "CMakeLists.txt").is_file():
+                return parent.relative_to(flight).as_posix() if parent != flight else None
+            if parent == flight:
+                return None
+        return None
+
+    includes: Dict[str, List[str]] = {}
+    found: List[str] = []
+    for line in lines:
+        defined, undeclared, absent = DEFINED_IN.match(line), UNDECLARED.match(line), NO_HEADER.match(line)
+        if defined or undeclared:
+            header = defined.group(3) if defined else MISSING_NAMES.get(next(g for g in undeclared.groups()[1:] if g))
+            module = module_of((defined or undeclared).group(1))
+            if header and module and header not in includes.setdefault(module, []):
+                includes[module].append(header)
+        elif absent:
+            file, header = absent.groups()
+            module = module_of(file)
+            if module is None:
+                continue
+            if header in shims:
+                fix = f"{module} includes <{header}>, which the toolkit's shim provides. In the manifest:\n  shims: [{shims[header]}]"
+            else:
+                fix = (f"{module} includes {header}, which this machine does not have. Install its package; or, for a header of "
+                       f"the target's sysroot, write host/include/{header} in the simulation project with what the code uses "
+                       "from it, a host.cmake beside the manifest with\n"
+                       "  include_directories(\"${CMAKE_CURRENT_LIST_DIR}/host/include\")\n"
+                       "and in the manifest:\n  cmake:\n    include_early: [host.cmake]")
+            if fix not in found:
+                found.append(fix)
+    for module, headers in includes.items():
+        if headers:
+            flags = ", ".join(f'"-include {header}"' for header in headers)
+            found.append(f"{module} relies on another header to include {', '.join(f'<{h}>' for h in headers)}, as the flight "
+                         f"compiler's do. In the manifest:\n  cmake:\n    cxx_flags:\n      {module}: [{flags}]")
+    return found
 
 
 def _run(command: List[str], cwd: Path, log, quiet: bool) -> int:
@@ -235,6 +324,7 @@ def build_element(name: str, directory: Path, log: Path, jobs: Optional[int] = N
         result["binary"] = str(binary) if binary else None
     else:
         result["errors"] = error_lines(log)
+        result["remedies"] = remedies(log, directory)
     return result
 
 
@@ -311,6 +401,8 @@ def build_cli(args) -> int:
               f"{element['log']}", file=stream)
         for line in element["errors"]:
             print(f"  {line}", file=stream)
+        for remedy in element["remedies"]:
+            print("fix: " + remedy.replace("\n", "\n  "), file=stream)
     skipped = [name for name, _ in elements_of(directory) if name not in result["elements"]
                and (not args.element or name in args.element)]
     if skipped:

@@ -63,7 +63,10 @@ of the manifest, values carried over from the flight project, the `-D` options, 
 flight project that is a submodule), so when one of those has changed the command removes the build directory and configures again,
 and says so. The whole output is in `wsts-logs/build.log` (`wsts-logs/<element>/build.log`
 for a system). When a build fails, the exit status is 1 and the compiler, linker and CMake
-errors are listed at the end, and under `errors` in the `--json` summary.
+errors are listed at the end, and under `errors` in the `--json` summary. For the errors a manifest
+entry settles (a standard header that flight code includes only indirectly, a VxWorks header, a
+header this machine lacks) a line that starts with `fix:` gives the entry to add (`remedies` in the
+summary).
 
 !!! note "Building by hand"
 

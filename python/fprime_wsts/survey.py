@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
-from . import fpp, hostwait, registers
+from . import fpp, hostcheck, hostwait, infer, registers
 from .cli import format_warning
 from .fpp import WstsError
 from .generate import generate, read_registration
@@ -274,6 +274,13 @@ def is_bytestream(component: fpp.Component) -> bool:
     return {"send", "recv"} <= names or {"send", "$recv"} <= names
 
 
+def is_buffer_driver(component: fpp.Component) -> bool:
+    """A driver on F Prime's buffer driver interface, named by its FPP, passing packets both ways"""
+    if not {"bufferIn", "bufferOut"} <= set(component.ports):
+        return False
+    return re.search(r"^\s*import\s+Drv\s*\.\s*\w*BufferDriver\b", component.file.read_text(errors="replace"), re.M) is not None
+
+
 def code_lines(deployment: Path, instance_base: str) -> List[str]:
     """Lines of the deployment's hand-written code that set up an instance"""
     lines = []
@@ -303,18 +310,21 @@ def entry_points(deployment: Path) -> Tuple[bool, List[str]]:
     return has_main, entries[:8]
 
 
+def splitter_sources(project: Path, deployment: Path) -> List[Path]:
+    """Where a deployment configures its command splitters: its own code and the project's configuration"""
+    return [source for directory in (deployment, project / "config") if directory.is_dir()
+            for source in sorted(directory.rglob("*"))
+            if source.is_file() and source.suffix in (".cpp", ".hpp", ".fpp", ".h")
+            and not any(p.startswith("build-") for p in source.parts)]
+
+
 def splitter_bases(project: Path, deployment: Path) -> List[str]:
     """How command splitters are configured: the remote opcode base"""
     hits = []
-    for directory in (deployment, project / "config"):
-        if not directory.is_dir():
-            continue
-        for source in sorted(directory.rglob("*")):
-            if source.suffix not in (".cpp", ".hpp", ".fpp", ".h") or any(p.startswith("build-") for p in source.parts):
-                continue
-            for number, line in enumerate(source.read_text(errors="replace").splitlines(), 1):
-                if re.search(r"cmdSplitter\w*\.configure\s*\(|OPCODE_BASE|BASE_OPCODE", line):
-                    hits.append(f"{source.relative_to(project)}:{number}: {line.strip()}")
+    for source in splitter_sources(project, deployment):
+        for number, line in enumerate(source.read_text(errors="replace").splitlines(), 1):
+            if re.search(r"cmdSplitter\w*\.configure\s*\(|OPCODE_BASE|BASE_OPCODE", line):
+                hits.append(f"{source.relative_to(project)}:{number}: {line.strip()}")
     return hits[:6]
 
 
@@ -382,6 +392,11 @@ def analyse(project: Path, settings: fpp.ProjectSettings, deployment: Path, cata
         if not in_framework and any(r != "interrupt" for r in roles.values()):
             entry["action"] = entry.get("action") or "decide: register interface (Wsts.SimRegister)"
             entry["register_ports"] = roles
+            if entry["action"].startswith("decide: register"):
+                entry["stand_in"] = "Wsts.SimRegister"
+        if not in_framework and not surrogate and "action" not in entry and is_buffer_driver(component):
+            entry["action"] = "decide: buffer driver, as SpaceWire drivers are (Wsts.SimSpaceWire)"
+            entry["stand_in"] = "Wsts.SimSpaceWire"
         if restricted and not surrogate:
             entry["action"] = entry.get("action") or "decide: cannot build on Linux, needs a surrogate"
             notes.append(restricted)
@@ -431,8 +446,16 @@ def analyse(project: Path, settings: fpp.ProjectSettings, deployment: Path, cata
         "splitter_config": splitter_bases(project, deployment) if "Svc.CmdSplitter" in components_used else [],
         "endpoint_collisions": {k: v for k, v in endpoints.items() if len(v) > 1},
     })
+    if result["splitters"]:
+        result["splitter_base"] = infer.splitter_base(splitter_sources(project, deployment), result["splitters"])
     if trial:
         result["trial"] = trial_generate(project, deployment, result)
+        if "vxworks" in result["trial"].get("filled_in", {}).get("shims", []):
+            for h in instances:
+                # What marked it is the API that the shim provides: nothing is left to decide
+                if h.get("notes") and all(note.startswith("VxWorks header") for note in h["notes"]) \
+                        and h["action"].startswith("decide: project component"):
+                    h["action"] = "keep (its VxWorks calls run on the shim: `shims: [vxworks]`)"
     return result
 
 
@@ -465,35 +488,116 @@ def minimal_manifest(project: Path, deployment_rel: str, analysis: dict, base: P
         data["topology"] = analysis["topologies"][0]
     if analysis.get("topology_dir"):
         data["topology_dir"] = analysis["topology_dir"]
+    if not analysis.get("has_main", True):
+        calls = infer.entry_calls(analysis.get("entry_points", []))
+        if calls and calls.complete:
+            data["main"] = {"generate": True, "declarations": "\n".join(entry_declarations(analysis)),
+                            "start": calls.start, "stop": calls.stop}
     return data
 
 
+def entry_declarations(d: dict) -> List[str]:
+    return [re.sub(r"\s*\{?\s*$", ";", e.split(": ", 1)[-1]) for e in d.get("entry_points", [])]
+
+
+def stand_ins(d: dict) -> List[dict]:
+    """The instances that a surrogate of the toolkit stands in for, by the interface they have"""
+    return [h for h in d.get("hardware", []) if "stand_in" in h]
+
+
 def trial_generate(project: Path, deployment: Path, analysis: dict) -> dict:
-    """Generate with a minimal manifest, writing nothing, and keep what it says"""
+    """Generate with a minimal manifest, writing nothing, and keep what it says. Then again with
+    the entries that answer what it reported: those that hold are `filled_in`, and go in the
+    starter manifest."""
     with tempfile.TemporaryDirectory(prefix="wsts-trial-") as scratch:
         base = Path(scratch)
         data = minimal_manifest(project, deployment.relative_to(project).as_posix(), analysis, base)
-        trial: dict = {"manifest": data}
-        try:
-            manifest = parse_manifest(data, base / "wsts.yaml")
-            result = generate(project, manifest, base / "out", check=True)
-        except WstsError as error:
-            trial["error"] = str(error)
+        trial = _attempt(project, data, base)
+        requirements = trial.pop("host_requirements", None)
+        if requirements is None:
             return trial
-        except Exception as error:  # an unexpected failure is still worth reporting
-            trial["error"] = f"{type(error).__name__}: {error}"
-            return trial
-        report = result.report
-        trial["substitutions"] = [
-            {k: s[k] for k in ("instance", "flight_component", "surrogate", "chosen_by", "endpoint")}
-            for s in report.get("substitutions", [])
-        ]
-        trial["warnings"] = report.get("warnings", [])
-        trial["kept_hardware_instances"] = report.get("kept_hardware_instances", [])
-        trial["configure_options"] = report.get("configure_options", [])
-        # What may keep stepped time from working (docs/stepped-time.md), before anything is built
-        trial["waits_on_host"] = report.get("time", {}).get("waits_on_host", [])
+        missing = hostcheck.probe(requirements, base / "out")["missing"]
+        shims = sorted(hostcheck.shims_needed(requirements["system_headers"]))
+        shimmed = hostcheck.shim_headers() if shims else {}
+        stubs = infer.stub_candidates(requirements, [m for m in missing if m["name"] not in shimmed])
+        entries = [("shims", shim) for shim in shims] + [("stub_variants", module) for module in stubs] \
+            + [("substitute", h["instance"]) for h in stand_ins(analysis)]
+        surrogates = {h["instance"]: h["stand_in"] for h in stand_ins(analysis)}
+
+        def attempt(chosen: List[Tuple[str, str]]) -> Optional[Tuple[dict, List[dict]]]:
+            found = _attempt(project, _with(data, chosen, surrogates), base)
+            needs = found.pop("host_requirements", None)
+            return None if needs is None else (found, hostcheck.probe(needs, base / "out")["missing"])
+
+        accepted: List[Tuple[str, str]] = []
+        found = attempt(entries) if entries else None
+        if found is not None:
+            accepted = entries
+        elif len(entries) > 1:  # one of them does not hold: which
+            for entry in entries:
+                single = attempt([*accepted, entry])
+                if single is not None:
+                    accepted, found = [*accepted, entry], single
+        if found is not None:
+            before, after = infer.blocked_modules(missing), infer.blocked_modules(found[1])
+            useless = [e for e in accepted if e[0] == "stub_variants" and not before[e[1]] - after.get(e[1], set())]
+            if useless:
+                accepted = [e for e in accepted if e not in useless]
+                found = attempt(accepted) if accepted else None
+        if found is not None:
+            trial, missing = found
+        trial["filled_in"] = {}
+        for kind, value in accepted:
+            trial["filled_in"].setdefault(kind, []).append(value)
+        trial["host_missing"] = [
+            {"kind": m["kind"], "name": m["name"],
+             "needed_by": [{"module": n["module"], "line": n.get("line", 0),
+                            "file": os.path.relpath((base / "out" / n["file"]).resolve(), project.resolve())}
+                           for n in m["needed_by"]]} for m in missing]
         return trial
+
+
+def _with(data: dict, entries: List[Tuple[str, str]], surrogates: Dict[str, str]) -> dict:
+    """A minimal manifest with the entries of `trial_generate` added"""
+    data = {**data}
+    for kind, value in entries:
+        if kind == "shims":
+            data["shims"] = [*data.get("shims", []), value]
+        elif kind == "substitute":
+            data["substitute"] = [*data.get("substitute", []), {"instance": value, "with": surrogates[value]}]
+        else:
+            data["cmake"] = {"stub_variants": [*data.get("cmake", {}).get("stub_variants", []), value]}
+    return data
+
+
+def _attempt(project: Path, data: dict, base: Path) -> dict:
+    """One trial generation: what it says, with `host_requirements` when it succeeded"""
+    trial: dict = {"manifest": data}
+    try:
+        manifest = parse_manifest(data, base / "wsts.yaml")
+        result = generate(project, manifest, base / "out", check=True)
+        report = result.report
+    except WstsError as error:
+        trial["error"] = str(error)
+        return trial
+    except Exception as error:  # an unexpected failure is still worth reporting
+        trial["error"] = f"{type(error).__name__}: {error}"
+        return trial
+    trial["substitutions"] = [
+        {k: s[k] for k in ("instance", "flight_component", "surrogate", "chosen_by", "endpoint")}
+        for s in report.get("substitutions", [])
+    ]
+    trial["warnings"] = report.get("warnings", [])
+    trial["kept_hardware_instances"] = report.get("kept_hardware_instances", [])
+    trial["configure_options"] = report.get("configure_options", [])
+    # What may keep stepped time from working (docs/stepped-time.md), before anything is built
+    trial["waits_on_host"] = report.get("time", {}).get("waits_on_host", [])
+    trial["host_requirements"] = report["host_requirements"]
+    if result.full_table:
+        trial["command_table"] = result.full_table
+    trial["stubs"] = {v["module"]: v.get("variant_with_build_testing_lacks", {}).get("functions", [])
+                      for v in report.get("testing_variants", [])}
+    return trial
 
 
 # ----------------------------------------------------------------------
@@ -531,7 +635,10 @@ def system_hints(projects: List[dict]) -> dict:
             if h.get("bytestream_role") == "ground":
                 ground.append(d["name"])
                 ground_elements.append(d["element"])
-    return {"hub_link_ends": hub_ends, "ground_candidates": sorted(set(ground)),
+    windows = infer.id_windows({d["element"]: d for _, d in deployments})
+    return {"hub_link_ends": hub_ends, "ids": {name: list(window) for name, window in windows.items()},
+            "splitters": sorted(d["element"] for _, d in deployments if d.get("splitters")),
+            "ground_candidates": sorted(set(ground)),
             "ground_elements": sorted(set(ground_elements))}
 
 
@@ -547,8 +654,8 @@ def model_endpoints(d: dict) -> List[Tuple[str, str, dict]]:
             continue
         if h.get("model_kind"):
             found.append((h["endpoint"], h["model_kind"], h))
-        elif "register_ports" in h and h.get("action", "").startswith("decide"):
-            found.append((h["instance"].rsplit(".", 1)[-1], "register", h))
+        elif "stand_in" in h:
+            found.append((h["instance"].rsplit(".", 1)[-1], SURROGATE_KIND[h["stand_in"]], h))
     return found
 
 
@@ -574,7 +681,7 @@ def starter_models(report: dict, target: Path, only: Set[str]) -> Dict[str, List
             name = re.sub(r"\W", "_", f"{prefix}{base}Model")
             entry = {"name": model_name(name), "class": f"Sim::{name}", "header": f"Models/{name}.hpp",
                      "endpoint": endpoint, "kind": kind}
-            if kind == "i2c":
+            if kind in ("i2c", "packet"):
                 entry["address"] = "any"
             if not (target / "Models" / f"{name}.hpp").exists():
                 new_model(target, name, kind, endpoint, edit=False)
@@ -608,21 +715,40 @@ def starter_manifest(project_root: Path, d: dict, sim_dir: Path, system: bool,
                   "# flight software above the driver (framing, the radio's manager) runs as in flight.",
                   "ground_relay:", f"  endpoint: {relay['ground_relay']}"]
     if not d.get("has_main", True):
-        lines += ["", "# TODO: the deployment has no main(); the target OS starts it. Entry points found:"]
-        lines += [f"#   {e}" for e in d.get("entry_points", [])] or ["#   (none found: ask the user how it starts)"]
-        declarations = [re.sub(r"\s*\{?\s*$", ";", e.split(": ", 1)[-1]) for e in d.get("entry_points", [])]
+        calls = infer.entry_calls(d.get("entry_points", []))
+        lines += ["", "# The deployment has no main(): the target OS calls its entry points. The generated main()",
+                  "# calls them instead (hostname and port come from -a and -p). Entry points found:"]
+        lines += [f"#   {e}" for e in d.get("entry_points", [])] or ["#   (none)"]
+        if calls is None:
+            lines.append("# TODO: say which function starts the deployment, and with which arguments")
+        elif not calls.complete:
+            lines.append(f"# TODO: give the arguments marked TODO: {'; '.join(calls.assumed)}")
+        elif calls.assumed:
+            lines.append(f"# TODO: check the arguments given as 0 or \"\": {'; '.join(calls.assumed)}. The target's start-up")
+            lines.append("# script has the flight values. (The port of a link the simulation replaces does not matter.)")
         lines += ["main:", "  generate: true", "  declarations: |"]
-        lines += [f"    {decl}" for decl in declarations] or ["    // TODO: declarations of the entry points"]
-        lines += ["  start: TODO(hostname, port)   # hostname and port come from -a and -p; fill in the other arguments",
-                  "  stop: TODO()"]
-    decide = [h for h in d.get("hardware", []) if h.get("action", "").startswith("decide")]
+        lines += [f"    {decl}" for decl in entry_declarations(d)] or ["    // declarations of the entry points"]
+        lines.append(f"  start: {calls.start if calls else 'TODO(hostname, port)'}")
+        if calls is None or calls.stop:
+            lines.append(f"  stop: {calls.stop if calls else 'TODO()'}")
+    trial = d.get("trial", {})
+    filled = trial.get("filled_in", {})
+    if filled.get("shims"):
+        lines += ["", "# Project code calls this operating system's API without a guard: the toolkit's shim of it",
+                  "# compiles that code unchanged and runs it in simulated time (docs/vxworks-shim.md)",
+                  f"shims: [{', '.join(filled['shims'])}]"]
+    # A surrogate of the toolkit settles these, unless the trial could not generate with it
+    settled = [h for h in stand_ins(d) if "filled_in" not in trial or h["instance"] in filled.get("substitute", [])]
+    decide = [h for h in d.get("hardware", []) if h.get("action", "").startswith("decide") and h not in settled]
     if decide:
         lines += ["", "# TODO: instances that need a decision (substitute, keep, or a project surrogate):"]
         for h in decide:
             lines.append(f"#   {h['instance']} ({h['component']}): {h['action'].split(': ', 1)[-1]}")
-    substitutes = [(h, "Wsts.SimRegister", ["# A register interface component: the generator writes Wsts.SimRegister",
-                                            "# again with its port types; the flight drivers run unchanged"])
-                   for h in decide if "register_ports" in h]
+    why = {"Wsts.SimRegister": ["# A register interface component: the generator writes Wsts.SimRegister",
+                                "# again with its port types; the flight drivers run unchanged"],
+           "Wsts.SimSpaceWire": ["# A driver on F Prime's buffer driver interface, as SpaceWire drivers are: each buffer is a",
+                                 "# packet on its endpoint. If it is no packet link, take this entry out."]}
+    substitutes = [(h, h["stand_in"], why[h["stand_in"]]) for h in settled]
     if relay is not None and not keep and "surrogate" not in relay:
         substitutes.append((relay, "Wsts.SimByteStream", [
             "# The ground link's driver, which the catalog does not know: the ground relay is the device on",
@@ -639,26 +765,46 @@ def starter_manifest(project_root: Path, d: dict, sim_dir: Path, system: bool,
         for h, surrogate, why in substitutes:
             lines += [f"  {line}" for line in why]
             lines += [f"  - instance: {h['instance']}", f"    with: {surrogate}"]
-    endpoints = [h for h in d.get("hardware", []) if h.get("model_kind") and h.get("bytestream_role") != "ground"]
+    endpoints = [e for e in model_endpoints(d) if "stand_in" not in e[2] or e[2] in settled]
+    cmake: List[str] = []
     if models:
+        cmake.append("  depends: [Models]   # the module of the models, for the generated set-up")
         lines += ["", "# Device models started by `fprime-wsts init --models` (in Models/): each answers on its",
                   "# endpoint from the first run, and takes a value or a signal (model_set <name> value",
                   "# \"sine(offset=25, amplitude=5, period=60)\"). TODO: give each its device's registers and",
-                  "# behaviour (Models/<class>.cpp), or replace it with a stock model. An I2C model answers",
+                  "# behaviour (Models/<class>.cpp), or replace it with a stock model. An I2C or packet model answers",
                   "# every address (address: any) until it is given the device's.",
                   "models:"]
         for entry in models:
             fields = ", ".join(f"{k}: {v}" for k, v in entry.items() if not k.startswith("_"))
             lines.append(f"  - {{{fields}}}   # {entry['_for']}")
-        lines += ["", "cmake:", "  depends: [Models]   # the module of the models, for the generated set-up"]
     elif endpoints:
         lines += ["", "# Bus endpoints that will exist. Without a model: an I2C transaction fails (address error),",
                   "# an SPI read is zeros, a byte stream accepts what is sent and nothing answers, a GPIO holds",
-                  "# its level. TODO: decide which devices need a model (stock or written).",
+                  "# its level. Nothing here is needed for a first run: add a model (stock or written) when what",
+                  "# you test needs the device to answer (docs/user-guide/device-models.md).",
                   "# models:"]
-        for h in endpoints:
-            lines.append(f"#   - {{name: TODO, class: TODO, endpoint: {h['endpoint']}, kind: {h['model_kind']}}}"
+        for endpoint, kind, h in endpoints:
+            lines.append(f"#   - {{name: ..., class: ..., endpoint: {endpoint}, kind: {kind}}}"
                          f"   # {h['instance']} ({h['component']})")
+    for module in filled.get("stub_variants", []):
+        lacks = trial.get("stubs", {}).get(module, [])
+        cmake += [f"  # {module} needs what only the target has. Its CMakeLists.txt has a variant without it, under",
+                  "  # if (BUILD_TESTING): that module alone is read so." + (
+                      f" The variant does not define {', '.join(lacks[:4])}." if lacks else "")]
+    if filled.get("stub_variants"):
+        cmake.append(f"  stub_variants: [{', '.join(filled['stub_variants'])}]")
+    if cmake:
+        lines += ["", "cmake:", *cmake]
+    if trial.get("host_missing"):
+        lines += ["", "# TODO: the build needs these, and this machine does not have them:"]
+        for m in trial["host_missing"]:
+            users = [f"{n['file']}:{n['line']}" if n.get("line") else n["module"] for n in m["needed_by"]]
+            lines.append(f"#   {m['kind']} {m['name']}" + (f" ({', '.join(users[:2])})" if users else ""))
+        lines += ["# Install the package that has it. For a header of the target's sysroot, write a stand-in with what",
+                  "# the code uses from it, host/include/<its path>, and put its directory on the include path: in a",
+                  "# file host.cmake here, include_directories(\"${CMAKE_CURRENT_LIST_DIR}/host/include\"), named in",
+                  "# this manifest under cmake: {include_early: [host.cmake]}."]
     for t in d.get("timing", []):
         if not t["handled"]:
             lines += ["", f"# TODO: {t['role']} {t['instance']} ({t['component']}) is a project component that will "
@@ -671,16 +817,26 @@ def starter_manifest(project_root: Path, d: dict, sim_dir: Path, system: bool,
     return "\n".join(lines) + "\n"
 
 
-def starter_system(elements: List[Tuple[str, str]], hints: dict, name: str = "TODO") -> str:
+def starter_system(elements: List[Tuple[str, str]], hints: dict, name: str) -> str:
     lines = [f"# yaml-language-server: $schema={SCHEMAS}wsts-system.schema.json",
              "# WSTS system manifest (starter written by fprime-wsts init).",
              f"system: {name}", ""]
     if hints["ground_elements"]:
         lines.append(f"ground: {hints['ground_elements'][0]}   # element the GDS connects to")
-    lines += ["", "elements:"]
+    ids = hints.get("ids", {})
+    lines.append("")
+    if hints.get("splitters") and not ids:
+        lines += [f"# TODO: the command splitter of {', '.join(hints['splitters'])} routes by opcode. Give each element the IDs",
+                  "# that reach it, `ids: [first, last]`: from the opcode the splitter is configured with up, a",
+                  "# command goes to the other computer."]
+    elif ids:
+        lines += [f"# ids: the opcodes the command splitter of {', '.join(hints['splitters'])} routes to each element, from what",
+                  "# flight software configures it with"]
+    lines.append("elements:")
     for name, manifest in elements:
-        lines += [f"  {name}:", f"    manifest: {manifest}",
-                  "    # ids: [TODO, TODO]   # IDs routed to this element (needed when a command splitter routes by opcode)"]
+        lines += [f"  {name}:", f"    manifest: {manifest}"]
+        if name in ids:
+            lines.append(f"    ids: [0x{ids[name][0]:08X}, 0x{ids[name][1]:08X}]")
     ends = hints["hub_link_ends"]
     lines += ["", "links:"]
     if len(ends) == 2:
@@ -839,6 +995,41 @@ def survey(dirs: List[Path], deployments: Optional[List[str]] = None, trial: boo
     return report
 
 
+def command_table_override(analysed: List[Tuple[Path, dict]], target: Path, own_library: bool) -> List[str]:
+    """Room for the simulation's commands where flight software has sized the command dispatcher's
+    table for its own: a copy of its configuration header with a larger table, for the simulated
+    build only (config/), and the library.cmake that builds it. One file serves every element, so
+    it is written only when they have the same one. `own_library`: library.cmake is new, too."""
+    full = [d["trial"]["command_table"] for _, d in analysed if d.get("trial", {}).get("command_table")]
+    library, config = target / "library.cmake", target / "config"
+    if not full or config.exists() or (library.exists() and not own_library):
+        return []
+    texts = {Path(f["source"]).read_text() for f in full}
+    if len(texts) != 1 or (len(full) != len(analysed) and len({root for root, _ in analysed}) != 1):
+        return []
+    size, constant = max(150, 2 * max(f["used"] for f in full)), "CMD_DISPATCHER_DISPATCH_TABLE_SIZE"
+    text, count = re.subn(rf"\b({constant}\s*=\s*)(0[xX][0-9a-fA-F]+|\d+)", rf"\g<1>{size}", texts.pop())
+    if count != 1:
+        return []
+    config.mkdir()
+    header = config / Path(full[0]["source"]).name
+    header.write_text(f"// The flight project's file, with one change for the simulated build: {constant} is {size}, not\n"
+                      f"// {full[0]['size']}, so that the simulation's own commands fit in the dispatcher's table (it asserts at\n"
+                      "// start-up when they do not). Written by fprime-wsts init: take over later flight changes to this file.\n"
+                      + text)
+    (config / "CMakeLists.txt").write_text(
+        "# Configuration of the simulated build that differs from flight's: a file here replaces the one of\n"
+        "# the same name\nregister_fprime_config(\n    CONFIGURATION_OVERRIDES\n"
+        f'        "${{CMAKE_CURRENT_LIST_DIR}}/{header.name}"\n    INTERFACE\n)\n')
+    paths = [header, config / "CMakeLists.txt"]
+    if not library.exists():
+        library.write_text("# library.cmake: the modules of this simulation project (written by fprime-wsts init).\n")
+        paths.append(library)
+    with library.open("a") as out:
+        out.write('add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/config")\n')
+    return [str(path) for path in paths]
+
+
 def write_starters(report: dict, target: Path, gitignore: bool = False, models: bool = False) -> List[str]:
     """Starter manifests for the deployments of a survey: wsts.yaml for one, a manifest per
     element and wsts-system.yaml for several. Never over an existing file. With `models`, a
@@ -865,10 +1056,13 @@ def write_starters(report: dict, target: Path, gitignore: bool = False, models: 
         if not path.exists():
             path.write_text(starter_manifest(root, d, target, system, entries.get(name)))
             written.append(str(path))
+    written += command_table_override(analysed, target, bool(entries))
     if system and not (target / "wsts-system.yaml").exists():
         roots = {root for root, _ in analysed}
-        name = re.sub(r"[^A-Za-z0-9]", "", next(iter(roots)).name.title()) if len(roots) == 1 else ""
-        (target / "wsts-system.yaml").write_text(starter_system(elements, report["system_hints"], name or "TODO"))
+        # Of several flight projects, the simulation project has the name they share
+        called = next(iter(roots)).name if len(roots) == 1 else re.sub(r"[-_]?sim$", "", target.name, flags=re.I)
+        name = re.sub(r"[^A-Za-z0-9]", "", called.title()).lstrip("0123456789")
+        (target / "wsts-system.yaml").write_text(starter_system(elements, report["system_hints"], name or "System"))
         written.append(str(target / "wsts-system.yaml"))
     if gitignore and analysed and not (target / ".gitignore").exists():
         (target / ".gitignore").write_text(GITIGNORE)

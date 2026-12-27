@@ -108,8 +108,9 @@ hub) needs no `keep`: in a system, the GDS connects to the `ground` element.
 **Survey:** `main(): yes/no`, and `extern "C"` entry points when there is no `main()`. The
 trial generation stops with "has no main()" for such a deployment.
 
-**Ask** the user how the target starts the deployment, if the entry points do not make it
-obvious: which function, with which arguments (hub ports, a configuration path). The
+`init` writes the `main` section when one entry point plainly starts the deployment, with `0` or `""`
+for the arguments it knows nothing about: look for their flight values. **Ask** the user how the
+target starts the deployment, if the entry points do not make it obvious: which function, with which arguments (hub ports, a configuration path). The
 generated `main()` provides `hostname` and `port` from `-a` and `-p`:
 
 ```yaml
@@ -270,7 +271,7 @@ splitters and their opcode base, each deployment's ID range.
   ends, or when it is not clear which end pairs with which.
 - **Ground.** The element whose ground link is kept (`ground: cdh`). The GDS connects
   there with the merged dictionary.
-- **ID windows.** When a command splitter routes by opcode, `ids` of each element must
+- **ID windows.** `init` writes them for two elements and one splitter whose base it can read. When a command splitter routes by opcode, `ids` of each element must
   match the routing: below the splitter's remote base for the local element, and from the
   base for the remote one (`[0x00000000, 0x1FFFFFFF]` and `[0x20000000, 0x2FFFFFFF]` for a
   base of `0x20000000`). Each element's `wstsControl` is placed inside its window, so

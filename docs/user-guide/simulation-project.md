@@ -35,9 +35,22 @@ my-mission-sim/               # the simulation project: its own git repository
 
 `init` surveys the flight project, prints what it found, and writes a starter `wsts.yaml` for one
 deployment, or a manifest per deployment and a `wsts-system.yaml` for several (`--deployment NAME`
-picks some). What it could work out is filled in: the ground link under `keep`, a register
-interface under `substitute`, the hub link of a system, the bus endpoints that will want a
-model. What only you know is marked `TODO`. It never writes over a file that exists, and
+picks some). What it could work out is filled in, with the reason in a comment:
+
+| In the starter | Worked out from |
+|---|---|
+| `keep`, or `ground_relay` | The byte stream driver wired to the ground stack |
+| `main` | The `extern "C"` entry points, when there is no `main()`. An argument other than the host and port is given as `0` or `""`, and marked for you to check |
+| `substitute` | Register interface components, and drivers on F´'s buffer driver interface (SpaceWire) |
+| `shims: [vxworks]` | Project code that calls the VxWorks kernel without a guard |
+| `cmake.stub_variants` | Modules that need the target's SDK and have a variant without it under `if (BUILD_TESTING)` |
+| `links` and `ids` of a system | The two ends of a hub, and the opcode the command splitter is configured with |
+| `config/` and `library.cmake` | Flight's command dispatcher table is too small for the simulation's commands too: a copy of its configuration header with a larger one, for the simulated build only |
+
+`substitute`, `shims` and `cmake.stub_variants` come from a trial generation, and are written only if
+it succeeds with them (`--no-trial` skips it). What only you know is marked `TODO`, including
+headers and libraries that the build needs and this machine lacks. The device models are listed as
+a comment: a first run does not need them. `init` never writes over a file that exists, and
 never writes into the flight project.
 
 Add `--models` and every bus endpoint also gets a device model to start from (`Models/`, as

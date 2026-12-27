@@ -24,11 +24,60 @@ def test_init_writes_a_system_that_loads(tmp_path, capsys):
     assert (system.links[0].a, system.links[0].b) == (("cdh", "hubDriver"), ("payload", "hubDriver"))
     payload = load_manifest(sim / "payload.yaml")
     assert payload.project_root() == MISSION.resolve() and payload.deployment == "Payload"
-    assert [(s.instance, s.surrogate) for s in payload.substitutions] == [("Payload.fpgaRegs", "Wsts.SimRegister")]
+    assert [(s.instance, s.surrogate) for s in payload.substitutions] == [
+        ("Payload.fpgaRegs", "Wsts.SimRegister"), ("Payload.spw", "Wsts.SimSpaceWire")]
     # A second run changes nothing: what the user has edited since is theirs
     (sim / "payload.yaml").write_text("deployment: Payload\n")
     assert main(["init", str(MISSION), "--output", str(sim), "--no-trial"]) == 0
     assert "Nothing written" in capsys.readouterr().out and (sim / "payload.yaml").read_text() == "deployment: Payload\n"
+
+
+@needs_fpp
+def test_init_fills_in_what_flight_code_answers(tmp_path, capsys):
+    """The example's flight project, whose first run needs an answer for each of these. What is left to
+    the user is the value of one argument and a header of the target's sysroot"""
+    sim = tmp_path / "mission-sim"
+    assert main(["init", str(MISSION), "--output", str(sim), "--no-submodule"]) == 0
+    assert "settle the 2 TODO(s)" in capsys.readouterr().out
+    cdh, payload = load_manifest(sim / "cdh.yaml"), load_manifest(sim / "payload.yaml")
+    assert (cdh.main.start, cdh.main.stop) == ("cdhStart(hostname, port, 0)", "cdhStop()")
+    assert cdh.shims == ["vxworks"] and "need a decision" not in (sim / "cdh.yaml").read_text()
+    assert payload.stub_variants == ["Components/Imager"], "and not Units, which builds as in flight"
+    assert "#   header board/revision.h (Components/Imager/Imager.cpp:4)" in (sim / "payload.yaml").read_text()
+    # The command splitter's opcode base, a constant in CdhTopology.cpp
+    assert {e.name: e.ids for e in load_system(sim / "wsts-system.yaml").elements} == {
+        "cdh": (0, 0x1FFFFFFF), "payload": (0x20000000, 0xFFFFFFFF)}
+    # Flight's command table is sized for flight: Cdh would assert when the simulation's commands register
+    assert "CMD_DISPATCHER_DISPATCH_TABLE_SIZE = 150," in (sim / "config" / "CommandDispatcherImplCfg.hpp").read_text()
+    assert main(["generate", str(sim / "wsts-system.yaml"), "--json"]) == 0
+    printed = capsys.readouterr().out
+    reports = json.loads(printed[printed.index("{"):printed.rindex("}") + 1])["reports"]
+    assert {name: report["warnings"] for name, report in reports.items()} == {"cdh": [], "payload": []}
+
+
+def test_a_command_table_is_copied_only_when_every_element_has_the_same(tmp_path):
+    from fprime_wsts.survey import command_table_override
+
+    def element(name, size=None):
+        source = tmp_path / name / "CommandDispatcherImplCfg.hpp"
+        source.parent.mkdir(exist_ok=True)
+        source.write_text(f"enum {{ CMD_DISPATCHER_DISPATCH_TABLE_SIZE = {size}, }};\n")
+        full = {"command_table": {"used": 100, "size": size, "source": str(source)}} if size else {}
+        return tmp_path / name, {"trial": full}
+
+    def written(*analysed, own=False):
+        target = tmp_path / f"sim{len(list(tmp_path.glob('sim*')))}"
+        target.mkdir()
+        if own:
+            (target / "library.cmake").write_text("mine")
+        return [Path(p).name for p in command_table_override(list(analysed), target, False)]
+
+    assert written(element("a", 36), element("b", 36)) == ["CommandDispatcherImplCfg.hpp", "CMakeLists.txt", "library.cmake"]
+    assert "TABLE_SIZE = 200," in (tmp_path / "sim0" / "config" / "CommandDispatcherImplCfg.hpp").read_text()
+    assert written(element("a", 36), element("b", 40)) == [], "one file would replace two that differ"
+    assert written(element("a", 36), element("b")) == [], "b has a configuration of its own that nothing is wrong with"
+    assert written(element("a")) == []
+    assert written(element("a", 36), own=True) == [], "a library.cmake that was there is the user's"
 
 
 @needs_fpp

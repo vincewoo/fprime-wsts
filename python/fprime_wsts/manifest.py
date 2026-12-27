@@ -922,6 +922,10 @@ def parse_manifest(data: dict, path: Optional[Path] = None) -> Manifest:
     )
     if manifest.main.generate and not manifest.main.start:
         raise WstsError(f"{where}: main.generate needs main.start (the C++ expression that starts the deployment)")
+    for key, code in (("start", manifest.main.start), ("stop", manifest.main.stop)):
+        if manifest.main.generate and re.search(r"\bTODO\b(?![^/]*\*/)", code):
+            raise WstsError(f"{where}: main.{key} is still to be written: '{code}'. Give the C++ expression that "
+                            f"{key}s the deployment, as the target's start-up script does")
 
     setup = data.get("setup")
     if isinstance(setup, str):
