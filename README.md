@@ -237,7 +237,8 @@ This writes a simulation project, `my-mission-sim`, with starter manifests, the 
 that tag and this toolkit, both as git submodules. `--models` adds a device model to start from for
 every bus endpoint. Later, `fprime-wsts flight my-mission-sim --ref v1.3.0` moves it to another
 release, and `--sandbox ../my-mission` reads the flight software from a checkout you are developing
-in. The
+in. The computers of a system can each be at
+[a version of their own](docs/user-guide/systems.md#computers-on-different-flight-software-versions). The
 [user guide](https://vincewoo.github.io/fprime-wsts/) takes it from there.
 
 ## Driving a simulation

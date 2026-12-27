@@ -125,6 +125,76 @@ element's `wstsControl` is placed inside its window, so its commands are routed 
 like any other, and stay distinct in the merged dictionary. Without `ids`, each sits just
 above its element's flight IDs.
 
+## Computers on different flight software versions
+
+A tag belongs to one checkout of flight software, not to the system: every element's manifest names its
+own `project`, so each computer can be simulated at the release it flies. Keep one submodule per
+version, and one manifest per computer:
+
+```
+my-mission-sim/
+  flight/cdh-fsw/             # submodule at v1.2.0
+  flight/payload-fsw/         # submodule at v3.1.0
+  lib/fprime-wsts/            # submodule: the toolkit, for the whole system
+  cdh.yaml                    # project: flight/cdh-fsw
+  payload.yaml                # project: flight/payload-fsw
+  wsts-system.yaml            # both elements, and the links between them
+```
+
+**Set it up.** `init` starts the project with the first repository:
+
+```bash
+fprime-wsts init https://github.com/my-org/cdh-fsw.git --ref v1.2.0 --output my-mission-sim
+```
+
+It sets up one flight repository, so add the others with git, each checked out at its tag:
+
+```bash
+cd my-mission-sim
+git submodule add https://github.com/my-org/payload-fsw.git flight/payload-fsw
+git -C flight/payload-fsw checkout v3.1.0
+git -C flight/payload-fsw submodule update --init --recursive
+```
+
+Then have the survey of the `wsts-configure` skill, which comes with the toolkit, write a starter
+manifest per computer and the `wsts-system.yaml` that joins them:
+
+```bash
+python lib/fprime-wsts/.claude/skills/wsts-configure/scripts/survey.py flight/cdh-fsw flight/payload-fsw --starter-dir .
+```
+
+It never writes over a file. The `wsts.yaml` that `init` wrote for the first computer alone is
+replaced by `cdh.yaml`: move over anything you settled in it, and delete it. Settle each `TODO`, build, and
+commit: one commit then names the version of every computer.
+
+**Two versions of one repository.** When the computers come from the same repository but fly
+different releases, `init` has already written a manifest for each and the `wsts-system.yaml`, all on
+one version. Add the repository again under another name, at the other tag (`git submodule add <url>
+flight/my-mission-payload`, then the two `git -C` commands above), and change `project:` in the manifest of the
+computer that flies it. The survey is not needed. Computers on the same release share one submodule.
+
+**Move one computer to another version.** Name its flight project:
+
+```bash
+fprime-wsts flight . --project payload-fsw --ref v3.2.0
+```
+
+```bash
+fprime-wsts build wsts-system.yaml --fresh
+```
+
+`--sandbox DIR` and `--pinned` take `--project` too, to develop one computer's flight software against
+released versions of the others. `fprime-wsts flight .` lists the version of each. Build with
+`--fresh` after a change of version: otherwise the dictionaries can go on naming the old one.
+
+**What has to agree:**
+
+- **F´ may differ, within what the toolkit builds with** (v4.4). The GDS cannot merge the dictionaries of
+  different F´ versions: give the element that differs [`gds: false`](../systems.md#elements-the-gds-does-not-decode).
+  Different versions of the flight software itself do not prevent the merge.
+- **The computers must understand each other.** The link carries what each version sends, as in
+  flight: two releases with different port types or hub connections fail here as they would there.
+
 ## Another simulation project as an element
 
 What your computer talks to may be simulated already: a radio, an instrument or a payload with F´
@@ -303,6 +373,8 @@ lockstep too, step the system in the background while they wait, as the `conduct
   message is one datagram, and a send while the peer has not started goes nowhere (in
   lockstep it waits for it). It has no connection, so it never shows as "up".
 - **Build both elements from the same checkout state.** The GDS refuses to merge
-  dictionaries whose project versions differ (`-dirty` on one of them).
+  dictionaries whose project versions differ (`-dirty` on one of them). That version is the
+  simulation project's, so elements at [different flight software
+  versions](#computers-on-different-flight-software-versions) do merge.
 
 The full description is in the reference's [Systems](../systems.md) page.
