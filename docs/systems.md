@@ -253,13 +253,72 @@ links:
   master keeps the others); a master whose instance is missing leaves the bus out. Both are
   listed under `skipped_links`, and `--strict` makes them errors.
 
-Not modelled: the line's baud rate (bytes arrive as fast as the sockets carry them), the
-drive-enable or direction pin of a half-duplex transceiver, and electrical effects. Two
-boards that answer at once are both delivered, whole, in the order their messages arrive;
-there is no collision. Each board is its own element and process; boards built from one
+With a baud rate the bus is one line that its ends share, and they can collide on it:
+[Link timing](#link-timing). Without one, two boards that answer at once are both delivered,
+whole, in the order their messages arrive.
+
+Not modelled: the drive-enable or direction pin of a half-duplex transceiver, and electrical
+effects. Each board is its own element and process; boards built from one
 flight deployment are still generated and built once per element, and can tell themselves
 apart by an environment variable (`fprime-wsts run --env nodeB.MULTIDROP=3`) or a `main.start`
 or `setup` snippet of their manifests.
+
+#### Link timing
+
+By default what is sent on a link has arrived at once. Give the link the timing of the line it
+stands for, and time-outs, throughput margins and bus contention behave as they would on it:
+
+```yaml
+links:
+  - name: hub
+    a: cdh.hubDriver
+    b: payload.hubDriver
+    baud: 115200                         # bits a second, each way
+    latency_ms: 2.5                      # from a bit leaving one end to its arrival at the other
+  - name: pwrbus
+    kind: bus
+    a: host.busUart
+    b: [nodeA.uart, nodeB.uart]
+    baud: 9600
+    duplex: half                         # the default: one pair for everyone
+```
+
+| Key | Meaning |
+|---|---|
+| `baud` | Bits a second on the line. A message takes its bytes times `bits_per_byte`; one sent while the line is busy waits for those this end sent before it. Each direction of a link has a line of its own |
+| `bits_per_byte` | Bits on the line per byte: 10 (the default) for a UART with 8 data bits, no parity and 1 stop bit. For a rate given in payload bits (Ethernet, a SpaceWire data rate) use 8 |
+| `latency_ms` | Milliseconds of propagation, switching or modem delay. May be given without a `baud`. The only one a `gpio` link takes |
+| `tx_buffer` | Bytes that may wait for the line at each end (default 65536). A message that does not fit behind what waits is lost whole, and counted. One sent on an idle line always goes. Flight software is not told, and is never held up |
+| `duplex` | A bus: `half` (the default), one pair that every end sends on, or `full`, where the master sends on a pair of its own and only the boards share one |
+| `collisions` | A bus with a `baud`: `false` leaves collisions out (default `true`) |
+
+**When a message is delivered.** Whole, when its last byte has arrived. In real time that is
+measured on the host's clock (at `set_rate(10)`, ten times faster). In lockstep it is simulated
+time, the same in every run, and the message is delivered at the receiver's first tick after
+its arrival. So lockstep adds up to one of the receiver's tick periods to each hop: a link faster
+than the ticks looks no faster than they are.
+
+**Collisions.** A message that is on a bus's line while another end is sending is still
+delivered, with the bytes that overlapped garbled, for everyone who hears it. Flight software
+sees what it would on the wire: a bad check byte or a frame it cannot find. In lockstep the same
+bytes are garbled into the same values in every run. What an end sends in a tick is on the line
+from the tick's time on (or from the cycle or the end of the delay within the tick it is sent
+in), so boards that keep out of each other's way by counting microseconds in a loop, not by
+waiting, look as if they sent at once. Use `collisions: false` for them.
+
+**Changing it during a run.** `system.set_link_timing("hub", baud=9600, latency_ms=20)` sets it at
+every end, from the next message on: a throughput margin can be found by lowering `baud` until
+flight software complains, without building again. (`baud=0` takes the time on the line away.)
+Each end is the model `link.<name>` of its element (`link.pwrbus` at a bus's master,
+`link.pwrbus.nodeB` at a board), so `model_set` in a scenario, from `fprime-wsts ctl` or from the
+GDS (`wstsControl.MODEL_SET`) does the same for one direction. The link must have a timing in the
+system manifest to start from.
+
+**Seeing it.** `fprime-wsts status`, `link_traffic` in `status()`, and the channels
+`<link>_Load` (percent of the time the line carried what this element sent), `_Queue`
+(milliseconds until all it has sent is on its way), `_Lost` and `_Collisions`
+([reference](reference.md#simulation-telemetry)). They are of what one element sends: the load of
+a half-duplex bus is the sum over its ends, and the master's is the same on each of its branches.
 
 Links join byte streams (point to point, or a bus), GPIO discretes and datagrams. A register block is not linked
 between elements: a register interface component is replaced inside its own element, and the
@@ -512,8 +571,9 @@ for the session; the `wsts_system` fixture is a `WstsSystem`, and fprime-gds's
   the hub, so a paused Payload still reports that it was paused.
 - **Message boundaries are kept.** Each send by flight software is delivered whole to the
   other side (in pieces of at most the surrogate's `chunk`, 1024 bytes by default). A real
-  UART or TCP stream gives no such guarantee, so missing framing does not show up here.
-- **No link timing.** Bytes arrive as fast as the host delivers them; add latency with a
-  `delay` fault. Bytes sent while the peer is not connected are lost (in lockstep they wait
+  UART or TCP stream gives no such guarantee, so missing framing does not show up here. This is so
+  with a baud rate too: a message is late, not in pieces.
+- **No link timing unless you give it.** Without `baud` or `latency_ms`
+  ([Link timing](#link-timing)) bytes arrive as fast as the host delivers them. Bytes sent while the peer is not connected are lost (in lockstep they wait
   for it). In lockstep what a link brings arrives at the receiver's next tick, a latency of
   up to one of its tick periods that the wire does not have.

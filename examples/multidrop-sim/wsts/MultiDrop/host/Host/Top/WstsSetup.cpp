@@ -32,7 +32,10 @@ void setup() {
     configure("link pwrbus", Wsts::configureModel(&link_pwrbus, "link", "pwrbus"), "link");
     configure("link pwrbus", Wsts::configureModel(&link_pwrbus, "role", "master"), "role");
     configure("link pwrbus", Wsts::configureModel(&link_pwrbus, "branches", "nodeA,nodeB,nodeC"), "branches");
+    configure("link pwrbus", Wsts::configureModel(&link_pwrbus, "baud", "115200"), "baud");
+    configure("link pwrbus", Wsts::configureModel(&link_pwrbus, "line", "pwrbus"), "line");
     Wsts::Bus::get().attachByteStream("busUart", &link_pwrbus);
+    Wsts::registerModel("link.pwrbus", &link_pwrbus);
 
     ::Host::wstsControl.wstsBind("", "");
 

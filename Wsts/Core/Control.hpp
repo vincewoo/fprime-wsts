@@ -213,8 +213,13 @@ class Control : public BusObserver {
     //! action holds the gate (ActionGate), between two ticks. The action is recorded in the
     //! next tick, and so is what flight software sends while handling it: a receiver due at
     //! that tick does not take it, and its tick after does, whichever process gets there
-    //! first (docs/darts.md, phase 0)
+    //! first (docs/darts.md, phase 0). The same holds for what is finished between the grant of a
+    //! tick and its start (delays that end before its instant): the others may be taking the
+    //! same instant already
     std::uint64_t sendTimeNs() const;
+    //! sendTimeNs(), to the cycle or the end of a delay being issued within the tick where that
+    //! is later: what a link with a baud rate counts the time on its line from (LinkTimer)
+    std::uint64_t sendInstantNs() const;
     //! Where simulated time starts, in seconds since 1970 (default: 2000-01-01T00:00:00Z)
     void setEpoch(std::uint64_t seconds) { m_epochSeconds.store(seconds); }
     std::uint64_t epoch() const { return m_epochSeconds.load(); }
@@ -468,6 +473,7 @@ class Control : public BusObserver {
     bool m_tickOpen = false;       //!< a tick is being taken and has not finished
     bool m_actionOpen = false;     //!< an action from outside is being applied
     std::atomic<bool> m_actionHeld{false};  //!< m_actionOpen, read without the mutex (sendTimeNs)
+    std::atomic<bool> m_grantTaken{false};  //!< lockstep: a grant is taken and its tick has not begun (sendTimeNs)
     std::uint32_t m_actionsWaiting = 0;
     std::uint64_t m_granted = 0;   //!< lockstep: ticks granted and not taken yet
     std::string m_stuck;

@@ -24,7 +24,7 @@ namespace {
 const int POLL_MS = 100;                           //!< How often blocked calls look at the stop flag
 const std::uint32_t MAX_MESSAGE = 16 * 1024 * 1024;  //!< Larger lengths mean a corrupted stream
 const std::size_t MAX_WAITING = 65536;               //!< Lockstep: messages kept for a peer not yet connected
-const std::size_t HEADER = 12;                       //!< Length (4 bytes), then the time it was sent at (8)
+const std::size_t HEADER = LinkHeader::SIZE;           //!< The message's length and its times
 
 bool unixAddress(const std::string& path, sockaddr_un& address) {
     std::memset(&address, 0, sizeof(address));
@@ -72,40 +72,27 @@ void LinkByteStream::traffic(JsonObj& out) {
     LinkRegistry::traffic(out);
 }
 
-std::uint64_t LinkByteStream::received() const {
-    std::lock_guard<std::mutex> lock(m_inboxMutex);
-    return m_received;
-}
-
-void LinkByteStream::expect(std::uint64_t received) {
-    std::lock_guard<std::mutex> lock(m_inboxMutex);
-    m_expected = received;
-}
-
 std::string LinkByteStream::deliverDue(std::uint64_t beforeNs, std::chrono::steady_clock::time_point limit) {
-    std::vector<Bytes> due;
-    std::string late;
-    {
-        std::unique_lock<std::mutex> lock(m_inboxMutex);
-        const Activity::OwnWait wait;
-        if (!m_arrived.wait_until(lock, limit, [this]() { return m_received >= m_expected; })) {
-            late = "link " + m_name + ": " + std::to_string(m_received) + " of the " + std::to_string(m_expected) +
-                   " messages the other element sent had arrived";
-        }
-        // In the order they arrived, which is the order they were sent in, and so of their times
-        while (!m_inbox.empty() && m_inbox.front().timeNs < beforeNs) {
-            due.push_back(std::move(m_inbox.front().data));
-            m_inbox.pop_front();
-        }
-    }
-    for (const Bytes& data : due) {
-        Bus::get().byteStreamInject(m_endpoint, data, "link");
-        Control::get().settleDelivery();
-    }
-    return late;
+    return m_inbox.deliverDue(m_name, beforeNs, limit, [this](Bytes& data, const LinkStamp& stamp, bool simulated) {
+        this->deliver(data, stamp, simulated);
+    });
+}
+
+void LinkByteStream::deliverArrived() {
+    m_inbox.deliverArrived([this](Bytes& data, const LinkStamp& stamp, bool simulated) {
+        this->deliver(data, stamp, simulated);
+    });
+}
+
+bool LinkByteStream::get(const std::string& key, std::string& value) {
+    return LinkTimer::isKey(key) && m_timer->get(key, value);
 }
 
 bool LinkByteStream::set(const std::string& key, const std::string& value) {
+    // The timing may change while the link runs: it holds for what is sent from then on
+    if (LinkTimer::isKey(key)) {
+        return m_timer->set(key, value);
+    }
     if (m_running.load()) {
         return false;  // the link is configured before it starts
     }
@@ -117,6 +104,10 @@ bool LinkByteStream::set(const std::string& key, const std::string& value) {
         m_address = value;
     } else if (key == "role" && (value == "listen" || value == "connect")) {
         m_listen = (value == "listen");
+    } else if (key == "line") {
+        m_lineName = value;
+    } else if (key == "duplex" && (value == "half" || value == "full")) {
+        m_hearsLine = (value == "half");
     } else {
         return false;
     }
@@ -143,6 +134,9 @@ void LinkByteStream::start() {
         std::fprintf(stderr, "[WSTS] link %s: socket path is too long: %s\n", m_name.c_str(), m_address.c_str());
         return;
     }
+    if (!m_lineName.empty() && m_ownLine.open(linkPath(m_lineName, ".line"))) {
+        m_line = &m_ownLine;
+    }
     m_running.store(true);
     LinkRegistry::add(this);
     Control::get().addInbound(this);
@@ -163,33 +157,60 @@ void LinkByteStream::stop() {
     }
 }
 
-bool LinkByteStream::writeMessage(std::uint64_t timeNs, const Bytes& data) {
+bool LinkByteStream::writeMessage(const LinkStamp& stamp, const Bytes& data) {
     if (m_fd < 0) {
         return false;
     }
     std::uint8_t header[HEADER];
-    const std::uint32_t size = static_cast<std::uint32_t>(data.size());
-    for (std::size_t i = 0; i < 4; i++) {
-        header[i] = static_cast<std::uint8_t>(size >> (8 * i));
-    }
-    for (std::size_t i = 0; i < 8; i++) {
-        header[4 + i] = static_cast<std::uint8_t>(timeNs >> (8 * i));
-    }
+    LinkHeader::encode(static_cast<std::uint32_t>(data.size()), stamp, header);
     return writeFully(m_fd, header, sizeof(header)) && writeFully(m_fd, data.data(), data.size());
+}
+
+void LinkByteStream::deliver(Bytes& data, const LinkStamp& stamp, bool simulated) {
+    if (m_line != nullptr && m_hearsLine && m_line->garble(m_from, stamp, simulated, data)) {
+        m_collisions++;
+    }
+    Bus::get().byteStreamInject(m_endpoint, data, "link");
+}
+
+bool LinkByteStream::use(LinkUse& use) const {
+    if (!m_timer->timed()) {
+        return false;
+    }
+    use = m_timer->use();
+    use.collisions = m_collisions.load();
+    return true;
+}
+
+void LinkByteStream::joinBus(LinkTimer& timer, LinkLine* line, const std::string& board) {
+    m_timer = &timer;
+    m_line = line;
+    m_from = LinkLine::sender(board);
 }
 
 void LinkByteStream::onBytes(const Bytes& tx, ByteSink& reply) {
     (void)reply;
-    const std::uint64_t now = Control::get().sendTimeNs();
+    std::lock_guard<std::mutex> lock(m_timeMutex);  // on the line in the order it is stamped in
+    LinkStamp stamp;
+    if (!m_timer->plan(tx.size(), stamp)) {
+        return;  // no room in the transmit buffer: counted by the timer
+    }
+    if (m_line != nullptr) {
+        m_line->transmit(LinkLine::sender(m_name), stamp);
+    }
+    this->transmit(tx, stamp);
+}
+
+void LinkByteStream::transmit(const Bytes& tx, const LinkStamp& stamp) {
     std::lock_guard<std::mutex> lock(m_sendMutex);
-    if (this->writeMessage(now, tx)) {
+    if (this->writeMessage(stamp, tx)) {
         m_sent++;
         return;
     }
     if (Control::get().lockstep() && m_running.load() && m_outbox.size() < MAX_WAITING) {
         // Lockstep: whether the peer is there yet must not decide what it gets. It is
         // connected before the conductor takes the first instant.
-        m_outbox.push_back(Message{now, tx});
+        m_outbox.push_back(Message{stamp, tx});
         m_sent++;
         return;
     }
@@ -258,7 +279,7 @@ void LinkByteStream::serve(int fd) {
         std::lock_guard<std::mutex> lock(m_sendMutex);
         m_fd = fd;
         // What waited for the peer goes first, in order
-        while (!m_outbox.empty() && this->writeMessage(m_outbox.front().timeNs, m_outbox.front().data)) {
+        while (!m_outbox.empty() && this->writeMessage(m_outbox.front().stamp, m_outbox.front().data)) {
             m_outbox.pop_front();
         }
     }
@@ -266,40 +287,27 @@ void LinkByteStream::serve(int fd) {
     std::fprintf(stderr, "[WSTS] link %s: up\n", m_name.c_str());
 
     while (m_running.load()) {
+        // What came in is delivered when it has arrived: at once, but for a link with timing
+        this->deliverArrived();
+        const int ready = waitReadable(fd, m_inbox.untilNext(std::chrono::milliseconds(POLL_MS)));
+        if (ready == 0 || (ready < 0 && errno == EINTR)) {
+            continue;
+        }
         std::uint8_t header[HEADER];
         if (!this->readFully(fd, header, sizeof(header))) {
             break;
         }
         std::uint32_t size = 0;
-        for (std::size_t i = 0; i < 4; i++) {
-            size |= static_cast<std::uint32_t>(header[i]) << (8 * i);
-        }
-        std::uint64_t timeNs = 0;
-        for (std::size_t i = 0; i < 8; i++) {
-            timeNs |= static_cast<std::uint64_t>(header[4 + i]) << (8 * i);
-        }
+        LinkStamp stamp;
+        LinkHeader::decode(header, size, stamp);
         if (size > MAX_MESSAGE) {
             break;
         }
-        Message message{timeNs, Bytes(size)};
-        if (size > 0 && !this->readFully(fd, message.data.data(), size)) {
+        Bytes data(size);
+        if (size > 0 && !this->readFully(fd, data.data(), size)) {
             break;
         }
-        bool hold = false;
-        {
-            std::lock_guard<std::mutex> lock(m_inboxMutex);
-            m_received++;
-            // Lockstep: held for the tick it belongs to. Decided under the lock, so that
-            // the end of lockstep, which delivers what is held, misses nothing.
-            hold = Control::get().lockstep();
-            if (hold) {
-                m_inbox.push_back(message);
-            }
-        }
-        m_arrived.notify_all();
-        if (!hold) {
-            Bus::get().byteStreamInject(m_endpoint, message.data, "link");
-        }
+        m_inbox.put(stamp, std::move(data));
     }
 
     m_up.store(false);
@@ -310,6 +318,11 @@ void LinkByteStream::serve(int fd) {
     (void)::close(fd);
     if (m_running.load()) {
         std::fprintf(stderr, "[WSTS] link %s: down\n", m_name.c_str());
+    }
+    // The peer is gone, but not what it had put on the line
+    while (m_running.load() && !Control::get().lockstep() && !m_inbox.empty()) {
+        std::this_thread::sleep_for(m_inbox.untilNext(std::chrono::milliseconds(POLL_MS)));
+        this->deliverArrived();
     }
 }
 

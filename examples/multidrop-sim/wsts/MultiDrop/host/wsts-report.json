@@ -16,7 +16,10 @@
         "pwrbus.nodeA",
         "pwrbus.nodeB",
         "pwrbus.nodeC"
-      ]
+      ],
+      "timing": {
+        "baud": 115200
+      }
     }
   ],
   "generator": "fprime-wsts",
@@ -248,7 +251,7 @@
       "pwrbus.nodeC"
     ],
     "timing": true,
-    "channels": 21
+    "channels": 33
   },
   "bridge": "tcp:50300",
   "dictionary": {
@@ -374,12 +377,24 @@
         "Host.wstsTlm.pwrbus_nodeA_Sent",
         "Host.wstsTlm.pwrbus_nodeA_Received",
         "Host.wstsTlm.pwrbus_nodeA_Up",
+        "Host.wstsTlm.pwrbus_nodeA_Load",
+        "Host.wstsTlm.pwrbus_nodeA_Queue",
+        "Host.wstsTlm.pwrbus_nodeA_Lost",
+        "Host.wstsTlm.pwrbus_nodeA_Collisions",
         "Host.wstsTlm.pwrbus_nodeB_Sent",
         "Host.wstsTlm.pwrbus_nodeB_Received",
         "Host.wstsTlm.pwrbus_nodeB_Up",
+        "Host.wstsTlm.pwrbus_nodeB_Load",
+        "Host.wstsTlm.pwrbus_nodeB_Queue",
+        "Host.wstsTlm.pwrbus_nodeB_Lost",
+        "Host.wstsTlm.pwrbus_nodeB_Collisions",
         "Host.wstsTlm.pwrbus_nodeC_Sent",
         "Host.wstsTlm.pwrbus_nodeC_Received",
         "Host.wstsTlm.pwrbus_nodeC_Up",
+        "Host.wstsTlm.pwrbus_nodeC_Load",
+        "Host.wstsTlm.pwrbus_nodeC_Queue",
+        "Host.wstsTlm.pwrbus_nodeC_Lost",
+        "Host.wstsTlm.pwrbus_nodeC_Collisions",
         "Host.wstsNodeA.Reachable",
         "Host.wstsNodeA.Tick",
         "Host.wstsNodeA.SimSeconds",

@@ -11,7 +11,10 @@
       "endpoint": "busUart",
       "role": "connect",
       "peer": "host.busUart",
-      "kind": "bus"
+      "kind": "bus",
+      "timing": {
+        "baud": 115200
+      }
     }
   ],
   "setup": {

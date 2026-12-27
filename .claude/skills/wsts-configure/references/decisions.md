@@ -269,8 +269,12 @@ splitters and their opcode base, each deployment's ID range.
   elements' flight IDs do not overlap. The generator reports any overlap.
 - **Bridges.** Leave them out: elements get `tcp:50100`, `tcp:50101`, … in order. Set
   them only if those ports are taken on the user's machine.
-- **Links not built yet:** GPIO lines between computers, and datagram semantics. Tell the
-  user if the flight system needs them (`docs/systems.md`, "Things to know").
+- **Link timing.** By default a link takes no time. **Ask** for the line's rate and latency when
+  the user wants to test time-outs, throughput or bus contention, and give them as `baud` and
+  `latency_ms` (`docs/systems.md`, "Link timing"). The survey's set-up lines often show a UART's
+  baud rate. For a first bring-up leave them out.
+- **Other kinds of link.** A discrete wire is `kind: gpio`, connectionless messages
+  `kind: datagram`, one master and several boards on a shared line `kind: bus`.
 
 ## 11. Simulators the project already has
 

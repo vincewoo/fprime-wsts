@@ -43,6 +43,18 @@ def test_channels_and_the_code_that_writes_them():
     assert sim_tlm.check(plan) == ""
 
 
+def test_a_link_with_timing_has_channels_for_its_line():
+    plan = sim_tlm.Plan([], ["bus.a", "hub", "pps"], False, timed=["bus.a", "hub"], colliding=["bus.a"])
+    assert plan.channel_names() == [
+        "bus_a_Sent", "bus_a_Received", "bus_a_Up", "bus_a_Load", "bus_a_Queue", "bus_a_Lost", "bus_a_Collisions",
+        "hub_Sent", "hub_Received", "hub_Up", "hub_Load", "hub_Queue", "hub_Lost", "pps_Sent", "pps_Received", "pps_Up"]
+    fpp, header = sim_tlm.render_fpp(plan), sim_tlm.render_header(plan)
+    assert "telemetry hub_Load: F32" in fpp and "hub_Collisions" not in fpp + header
+    assert "this->tlmWrite_bus_a_Collisions(use.collisions);" in header and "m_lastBusy[1] = use.busyNs;" in header
+    assert "std::array<std::uint64_t, 2> m_lastBusy{};" in header
+    assert "m_lastBusy" not in sim_tlm.render_header(sim_tlm.Plan([], ["hub"], False))
+
+
 @needs_fpp
 def test_generated_deployment_publishes_its_simulation_telemetry(tmp_path):
     result = generate(MISSION, element_manifest("payload", telemetry={"links": False}), tmp_path / "out")

@@ -92,10 +92,27 @@ Every board hears what the master sends and filters by address itself; the maste
 every board, and boards do not hear each other. A board that is absent or stopped is silent,
 so the master's flight code sees its real timeouts. Each board is a link of its own named
 `pwrbus.nodeA`, ..., which faults address (`system.fault_set("pwrbus.nodeB", "drop")`
-silences board B alone) and `status` counts. Baud rate, drive-enable timing and collisions
-are not modelled: see [Bus links](../systems.md#bus-links-multi-drop) in the reference, and
+silences board B alone) and `status` counts. Drive-enable timing is not modelled: see [Bus links](../systems.md#bus-links-multi-drop) in the reference, and
 [`examples/multidrop-sim`](https://github.com/vincewoo/fprime-wsts/tree/main/examples/multidrop-sim)
 for a host and three boards.
+
+**The speed of a link.** By default what is sent has arrived at once. Give a link the rate and
+latency of the real line to test time-outs and throughput margins:
+
+```yaml
+links:
+  - name: hub
+    a: cdh.hubDriver
+    b: payload.hubDriver
+    baud: 115200                         # 10 bits a byte, unless bits_per_byte says otherwise
+    latency_ms: 2.5
+```
+
+Messages then wait for the ones before them and arrive when their last byte would. On a bus with
+a `baud`, two ends that send at once garble each other. `system.set_link_timing("hub",
+baud=9600)` changes it during a run, and `fprime-wsts status` and the `<link>_Load`, `_Queue`,
+`_Lost` and `_Collisions` channels show how the line is used. In lockstep all of it is the same in
+every run. See [Link timing](../systems.md#link-timing) in the reference.
 
 A link with an end that is not in its element's topology (a flight branch without that
 driver) is left out, with a warning: the element without the end has nothing for it, and the
@@ -208,7 +225,7 @@ lockstep too, step the system in the background while they wait, as the `conduct
   other threads (events through a hub, for instance) still arrives.
 - **Message boundaries are kept.** Each send is delivered whole to the other side, which a
   real UART or TCP stream does not guarantee; missing framing does not show up here.
-- **No link timing.** Add latency with a `delay` fault. Bytes sent while the peer is not
+- **No link timing unless you give it** (`baud`, `latency_ms`, above). Bytes sent while the peer is not
   connected are lost. In lockstep a link's bytes arrive at the receiver's next tick.
 - **A datagram link** (`kind: datagram`) keeps message boundaries by construction: one
   message is one datagram, and a send while the peer has not started goes nowhere (in

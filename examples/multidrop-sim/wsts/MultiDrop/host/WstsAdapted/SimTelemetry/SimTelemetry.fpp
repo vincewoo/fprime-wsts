@@ -56,6 +56,18 @@ module WstsAdapted {
     @ Link pwrbus.nodeA: The other element is connected
     telemetry pwrbus_nodeA_Up: bool
 
+    @ Link pwrbus.nodeA: Percent of the time since the last publication the line carried what this element sent
+    telemetry pwrbus_nodeA_Load: F32
+
+    @ Link pwrbus.nodeA: Milliseconds until all this element has sent is on its way
+    telemetry pwrbus_nodeA_Queue: F32
+
+    @ Link pwrbus.nodeA: Messages lost because the transmit buffer had no room for them
+    telemetry pwrbus_nodeA_Lost: U64
+
+    @ Link pwrbus.nodeA: Messages received that another end garbled by sending at the same time
+    telemetry pwrbus_nodeA_Collisions: U64
+
     @ Link pwrbus.nodeB: Messages sent to the other element
     telemetry pwrbus_nodeB_Sent: U64
 
@@ -65,6 +77,18 @@ module WstsAdapted {
     @ Link pwrbus.nodeB: The other element is connected
     telemetry pwrbus_nodeB_Up: bool
 
+    @ Link pwrbus.nodeB: Percent of the time since the last publication the line carried what this element sent
+    telemetry pwrbus_nodeB_Load: F32
+
+    @ Link pwrbus.nodeB: Milliseconds until all this element has sent is on its way
+    telemetry pwrbus_nodeB_Queue: F32
+
+    @ Link pwrbus.nodeB: Messages lost because the transmit buffer had no room for them
+    telemetry pwrbus_nodeB_Lost: U64
+
+    @ Link pwrbus.nodeB: Messages received that another end garbled by sending at the same time
+    telemetry pwrbus_nodeB_Collisions: U64
+
     @ Link pwrbus.nodeC: Messages sent to the other element
     telemetry pwrbus_nodeC_Sent: U64
 
@@ -73,6 +97,18 @@ module WstsAdapted {
 
     @ Link pwrbus.nodeC: The other element is connected
     telemetry pwrbus_nodeC_Up: bool
+
+    @ Link pwrbus.nodeC: Percent of the time since the last publication the line carried what this element sent
+    telemetry pwrbus_nodeC_Load: F32
+
+    @ Link pwrbus.nodeC: Milliseconds until all this element has sent is on its way
+    telemetry pwrbus_nodeC_Queue: F32
+
+    @ Link pwrbus.nodeC: Messages lost because the transmit buffer had no room for them
+    telemetry pwrbus_nodeC_Lost: U64
+
+    @ Link pwrbus.nodeC: Messages received that another end garbled by sending at the same time
+    telemetry pwrbus_nodeC_Collisions: U64
 
   }
 

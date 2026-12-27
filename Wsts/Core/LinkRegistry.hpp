@@ -23,6 +23,15 @@ namespace Wsts {
 
 class LinkByteStream;
 
+//! How one end of a link has used its line (LinkTiming.hpp). Times are simulated time.
+struct LinkUse {
+    std::uint64_t busyNs = 0;         //!< the line has carried what this end sent for
+    std::uint64_t queueNs = 0;        //!< until all this end has sent is on its way
+    std::uint64_t longestWaitNs = 0;  //!< the longest a message has waited for the line
+    std::uint64_t lost = 0;           //!< messages the transmit buffer had no room for
+    std::uint64_t collisions = 0;     //!< a bus: messages received that another end garbled
+};
+
 //! One end of a link between simulated deployments, as the bridge and the conductor see it
 class LinkEnd {
   public:
@@ -37,6 +46,12 @@ class LinkEnd {
     virtual bool isUp() const = 0;
     //! Lockstep: this many messages will have arrived before the next tick takes what is due
     virtual void expect(std::uint64_t received) = 0;
+
+    //! How this end has used its line. False for a link without timing.
+    virtual bool use(LinkUse& use) const {
+        (void)use;
+        return false;
+    }
 
     //! This link as a stream link, or null for another transport
     virtual LinkByteStream* byteStream() { return nullptr; }
@@ -58,7 +73,8 @@ class LinkRegistry {
     static LinkEnd* find(const std::string& name);
 
     //! What each link started in this process sent and received, as `link.<name>.sent` and
-    //! `link.<name>.received` (bridge status)
+    //! `link.<name>.received` (bridge status). For a link with timing also its LinkUse:
+    //! `busy_us`, `queue_us`, `longest_wait_us`, `lost`, `collisions`
     static void traffic(JsonObj& out);
 };
 

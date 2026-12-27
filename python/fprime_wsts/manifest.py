@@ -269,6 +269,28 @@ class LinkEnd:
     dropped: bool = False
     # The master's end of a bus: the board elements it has a branch to (`<link>.<board>` each)
     branches: List[str] = field(default_factory=list)
+    # The timing of the line the link stands for (system.TIMING_KEYS), as the system manifest gives it
+    timing: Dict[str, object] = field(default_factory=dict)
+    # A bus: the line its ends share and collide on (Wsts::LinkLine); empty when collisions are not simulated
+    line: str = ""
+
+
+def describe_timing(timing: Dict[str, object]) -> str:
+    """The timing of a link, for a person: "9600 baud, 2.5 ms latency"."""
+    found = []
+    if "baud" in timing:
+        found.append(f"{timing['baud']} baud")
+    if "bits_per_byte" in timing:
+        found.append(f"{timing['bits_per_byte']} bits per byte")
+    if "latency_ms" in timing:
+        found.append(f"{timing['latency_ms']} ms latency")
+    if "tx_buffer" in timing:
+        found.append(f"transmit buffer of {timing['tx_buffer']} bytes")
+    if "duplex" in timing:
+        found.append(f"{timing['duplex']} duplex")
+    if timing.get("collisions") is False:
+        found.append("no collisions")
+    return ", ".join(found)
 
 
 @dataclass

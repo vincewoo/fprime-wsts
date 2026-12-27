@@ -65,13 +65,20 @@ def bridge_address(directory) -> str:
         return json.load(file).get("bridge", "none")
 
 
+#: How an end of a link with timing has used its line, in microseconds of simulated time: what it sent was
+#: on the line for, what it has sent will take to be on its way, the longest a message waited for the line;
+#: messages lost for want of room in the transmit buffer, and received garbled by a collision
+LINE_COUNTERS = ("busy_us", "queue_us", "longest_wait_us", "lost", "collisions")
+
+
 def link_traffic(response: dict) -> dict:
     """Gather the flat `link.<name>.sent` and `link.<name>.received` of a status into
-    response["link_traffic"] = {name: {"sent": n, "received": n}}"""
+    response["link_traffic"] = {name: {"sent": n, "received": n}}; a link with timing also has
+    LINE_COUNTERS"""
     traffic: Dict[str, Dict[str, int]] = {}
     for key in [key for key in response if key.startswith("link.")]:
         name, _, count = key[len("link."):].rpartition(".")
-        if name and count in ("sent", "received"):
+        if name and count in ("sent", "received", *LINE_COUNTERS):
             traffic.setdefault(name, {"sent": 0, "received": 0})[count] = int(response.pop(key))
     response["link_traffic"] = traffic
     return response
@@ -896,6 +903,26 @@ class WstsSystem:
             raise BridgeError(f"'{target}' is neither a link ({', '.join(fault_targets(self.description)) or 'none'}) nor "
                               f"<element>.<endpoint> with one of the elements {', '.join(self.elements)}")
         return element, endpoint, direction
+
+    def set_link_timing(self, link: str, **timing) -> None:
+        """Change the timing of a link's line during a run, at every end of it: `baud` (0: no time on
+        the line), `bits_per_byte`, `latency_ms`, `tx_buffer`. It holds for what is sent from then on.
+        A bus by its name is changed at the master and every board; `<bus>.<board>` at that board only.
+        The system manifest must give the link timing of its own to start from."""
+        found = [entry for name, entry in self.links.items() if link in (name, entry.get("bus"))]
+        if not found:
+            raise BridgeError(f"no link '{link}' in this system ({', '.join(fault_targets(self.description)) or 'none'})")
+        if not all(entry.get("timing") for entry in found):
+            raise BridgeError(f"link '{link}' has no timing: give it 'baud' or 'latency_ms' in the system manifest, "
+                              "and generate and build again")
+        ends = {}  # (element, model)
+        for entry in found:
+            if entry["name"] != link or not entry.get("bus"):
+                ends[(entry["a"]["element"], f"link.{entry.get('bus') or entry['name']}")] = None
+            ends[(entry["b"]["element"], f"link.{entry['name']}")] = None
+        for element, model in ends:
+            for key, value in timing.items():
+                self[element].model_set(model, key, str(value))
 
     def fault_set(self, target: str, kind: str, arg: int = 0, count: int = 0, ticks: int = 0, direction: str = "both") -> None:
         """Arm a fault on a link (by name) or on "<element>.<endpoint>" """

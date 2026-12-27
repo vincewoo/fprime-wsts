@@ -21,7 +21,6 @@
 #define WSTS_CORE_LINKDATAGRAM_HPP
 
 #include <atomic>
-#include <condition_variable>
 #include <deque>
 #include <mutex>
 #include <string>
@@ -30,6 +29,7 @@
 #include <Wsts/Core/Bus.hpp>
 #include <Wsts/Core/Control.hpp>
 #include <Wsts/Core/LinkRegistry.hpp>
+#include <Wsts/Core/LinkTiming.hpp>
 
 namespace Wsts {
 
@@ -46,6 +46,7 @@ class LinkDatagram : public Model, public ByteStreamDevice, public Inbound, publ
     LinkDatagram& operator=(const LinkDatagram&) = delete;
 
     bool set(const std::string& key, const std::string& value) override;
+    bool get(const std::string& key, std::string& value) override;
     void onBytes(const Bytes& tx, ByteSink& reply) override;
     bool peer() const override { return true; }
 
@@ -59,27 +60,30 @@ class LinkDatagram : public Model, public ByteStreamDevice, public Inbound, publ
 
     //! Messages sent to the peer (or waiting for it, in lockstep), and received from it
     std::uint64_t sent() const override { return m_sent.load(); }
-    std::uint64_t received() const override;
+    std::uint64_t received() const override { return m_inbox.received(); }
     //! Lockstep: this many messages will have arrived before the next tick takes what is due
-    void expect(std::uint64_t received) override;
+    void expect(std::uint64_t received) override { m_inbox.expect(received); }
     std::string deliverDue(std::uint64_t beforeNs, std::chrono::steady_clock::time_point limit) override;
 
     //! A datagram link has no connection, so it is never up (bridge status)
     bool isUp() const override { return false; }
 
     const std::string& name() const override { return m_name; }
+    bool use(LinkUse& use) const override;
 
   private:
+    //! Hand what has arrived to flight software (real time)
+    void deliverArrived();
     void run();
     //! Bind this end's socket; -1 if it cannot be bound
     int bindSocket();
     //! Send one datagram (m_sendMutex held). False if the peer's socket is not there.
-    bool sendDatagram(const std::string& path, std::uint64_t timeNs, const Bytes& data);
+    bool sendDatagram(const std::string& path, const LinkStamp& stamp, const Bytes& data);
     //! Send what waited for the peer's socket, in order (m_sendMutex held)
     void flushOutbox();
 
     struct Message {
-        std::uint64_t timeNs;  //!< simulated time it was sent at
+        LinkStamp stamp;
         Bytes data;
     };
 
@@ -99,11 +103,8 @@ class LinkDatagram : public Model, public ByteStreamDevice, public Inbound, publ
     int m_fd = -1;
     std::deque<Message> m_outbox;  //!< lockstep: sent before the peer's socket existed
 
-    mutable std::mutex m_inboxMutex;  //!< the three below
-    std::condition_variable m_arrived;
-    std::deque<Message> m_inbox;   //!< lockstep: arrived, not yet due
-    std::uint64_t m_received = 0;
-    std::uint64_t m_expected = 0;
+    LinkInbox m_inbox;  //!< arrived, not yet delivered
+    LinkTimer m_timer;
 };
 
 }  // namespace Wsts

@@ -7,17 +7,21 @@
 // sends on one side arrives on the other, as it would over a UART or a network connection
 // between the two computers.
 //
+// A link may have the timing of the line it stands for, a baud rate and a latency
+// (LinkTiming.hpp). Without, what is sent has arrived at once.
+//
 // The link is a device model, so it sits behind the bus like any other: faults on either
 // endpoint act on the traffic, and each side's recorder sees it.
 //
 // Transport: a Unix stream socket named <WSTS_LINK_DIR>/<link>.sock, which `fprime-wsts run`
 // sets for every element of a system. One side listens and the other connects; both keep
 // trying, so elements may start in any order and may be restarted. Each send by flight
-// software travels as one message and is delivered whole: a length, the simulated time it
-// was sent at (Control::elapsedNs()), the bytes.
+// software travels as one message and is delivered whole: a length, the times it is on the
+// line and has arrived at (LinkStamp), the bytes.
 //
 // Lockstep (docs/stepped-time.md, phase 4): what arrives is held, and delivered at the start
-// of the first tick of this element later than the time it was sent at. What flight
+// of the first tick of this element later than the time it has arrived at (the time it was sent
+// at, for a link without timing). What flight
 // software sends before the peer is connected waits for it rather than being lost. Each end
 // counts what it sent and received; the conductor tells the receiving end how many messages
 // will have arrived before a tick (expect()), so that a tick never starts before them.
@@ -26,7 +30,6 @@
 #define WSTS_CORE_LINK_HPP
 
 #include <atomic>
-#include <condition_variable>
 #include <deque>
 #include <mutex>
 #include <string>
@@ -34,13 +37,18 @@
 
 #include <Wsts/Core/Bus.hpp>
 #include <Wsts/Core/Control.hpp>
+#include <Wsts/Core/LinkLine.hpp>
 #include <Wsts/Core/LinkRegistry.hpp>
+#include <Wsts/Core/LinkTiming.hpp>
 
 namespace Wsts {
 
 //! One end of a byte stream link to another simulated deployment.
 //! Parameters: endpoint, link (name), role ("listen" or "connect"), address (socket path;
-//! default <WSTS_LINK_DIR>/<link>.sock).
+//! default <WSTS_LINK_DIR>/<link>.sock), and those of its timing (LinkTiming.hpp), which may
+//! change while it runs. A board of a bus also: line (the bus's name, or a path: the line the
+//! ends share, on which they collide) and duplex ("half", the default: a board hears its master
+//! on the wire the boards send on; "full": on a pair of its own).
 class LinkByteStream : public Model, public ByteStreamDevice, public Inbound, public LinkEnd {
   public:
     LinkByteStream() = default;
@@ -49,6 +57,7 @@ class LinkByteStream : public Model, public ByteStreamDevice, public Inbound, pu
     LinkByteStream& operator=(const LinkByteStream&) = delete;
 
     bool set(const std::string& key, const std::string& value) override;
+    bool get(const std::string& key, std::string& value) override;
     void onBytes(const Bytes& tx, ByteSink& reply) override;
     bool peer() const override { return true; }
 
@@ -64,12 +73,19 @@ class LinkByteStream : public Model, public ByteStreamDevice, public Inbound, pu
 
     //! Messages sent to the peer (or waiting for it, in lockstep), and received from it
     std::uint64_t sent() const override { return m_sent.load(); }
-    std::uint64_t received() const override;
+    std::uint64_t received() const override { return m_inbox.received(); }
     //! Lockstep: this many messages will have arrived before the next tick takes what is due
-    void expect(std::uint64_t received) override;
+    void expect(std::uint64_t received) override { m_inbox.expect(received); }
     std::string deliverDue(std::uint64_t beforeNs, std::chrono::steady_clock::time_point limit) override;
 
     bool isUp() const override { return m_up.load(); }
+    bool use(LinkUse& use) const override;
+
+    //! This end is a bus's master's branch to `board` (its link's name), timed and on the line as
+    //! the master is. `line` is null where collisions are not simulated.
+    void joinBus(LinkTimer& timer, LinkLine* line, const std::string& board);
+    //! Send a message that has been given its times
+    void transmit(const Bytes& tx, const LinkStamp& stamp);
     const std::string& name() const override { return m_name; }
     LinkByteStream* byteStream() override { return this; }
 
@@ -85,6 +101,9 @@ class LinkByteStream : public Model, public ByteStreamDevice, public Inbound, pu
     static void traffic(JsonObj& out);
 
   private:
+    //! Hand a message that has arrived to flight software
+    void deliver(Bytes& data, const LinkStamp& stamp, bool simulated);
+    void deliverArrived();
     void run();
     int listenSocket();
     int connectSocket();
@@ -92,10 +111,10 @@ class LinkByteStream : public Model, public ByteStreamDevice, public Inbound, pu
     void serve(int fd);
     bool readFully(int fd, std::uint8_t* data, std::size_t size);
     //! Write one message (m_sendMutex held). False if the peer is not there.
-    bool writeMessage(std::uint64_t timeNs, const Bytes& data);
+    bool writeMessage(const LinkStamp& stamp, const Bytes& data);
 
     struct Message {
-        std::uint64_t timeNs;  //!< simulated time it was sent at
+        LinkStamp stamp;
         Bytes data;
     };
 
@@ -109,15 +128,20 @@ class LinkByteStream : public Model, public ByteStreamDevice, public Inbound, pu
     std::atomic<bool> m_up{false};
     std::atomic<std::uint64_t> m_dropped{0};
     std::atomic<std::uint64_t> m_sent{0};
+    std::mutex m_timeMutex;  //!< held from timing a message to sending it
     std::mutex m_sendMutex;  //!< m_fd, writes to it, and m_outbox
     int m_fd = -1;
     std::deque<Message> m_outbox;  //!< lockstep: sent before the peer was connected
 
-    mutable std::mutex m_inboxMutex;  //!< the three below
-    std::condition_variable m_arrived;
-    std::deque<Message> m_inbox;   //!< lockstep: arrived, not yet due
-    std::uint64_t m_received = 0;
-    std::uint64_t m_expected = 0;
+    LinkInbox m_inbox;  //!< arrived, not yet delivered
+    LinkTimer m_ownTimer;
+    LinkTimer* m_timer = &m_ownTimer;  //!< a bus's master has one for all its branches
+    LinkLine m_ownLine;
+    LinkLine* m_line = nullptr;  //!< a bus: the line its ends share, while collisions are simulated
+    std::string m_lineName;
+    bool m_hearsLine = true;     //!< what others send garbles what this end receives
+    std::uint32_t m_from = LinkLine::MASTER;  //!< who sends what this end receives, on the line
+    std::atomic<std::uint64_t> m_collisions{0};
 };
 
 }  // namespace Wsts

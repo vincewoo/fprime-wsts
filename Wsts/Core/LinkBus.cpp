@@ -12,7 +12,15 @@ LinkBus::~LinkBus() {
     this->stop();
 }
 
+bool LinkBus::get(const std::string& key, std::string& value) {
+    return LinkTimer::isKey(key) && m_timer.get(key, value);
+}
+
 bool LinkBus::set(const std::string& key, const std::string& value) {
+    // The timing may change while the bus runs: it holds for what is sent from then on
+    if (LinkTimer::isKey(key)) {
+        return m_timer.set(key, value);
+    }
     if (m_started) {
         return false;  // configured before it starts
     }
@@ -41,6 +49,10 @@ bool LinkBus::set(const std::string& key, const std::string& value) {
             return false;
         }
         m_branches = std::move(branches);
+    } else if (key == "line") {
+        m_lineName = value;
+    } else if (key == "duplex" && (value == "half" || value == "full")) {
+        m_halfDuplex = (value == "half");
     } else if (key.compare(0, 8, "address.") == 0 && key.size() > 8) {
         m_addresses[key.substr(8)] = value;
     } else {
@@ -54,11 +66,13 @@ void LinkBus::start() {
         return;
     }
     m_started = true;
+    LinkLine* line = (!m_lineName.empty() && m_line.open(linkPath(m_lineName, ".line"))) ? &m_line : nullptr;
     for (Branch& branch : m_branches) {
         LinkByteStream& link = *branch.link;
         (void)link.set("endpoint", m_endpoint);
         (void)link.set("link", m_name + "." + branch.board);
         (void)link.set("role", "listen");
+        link.joinBus(m_timer, line, m_name + "." + branch.board);
         const auto address = m_addresses.find(branch.board);
         if (address != m_addresses.end()) {
             (void)link.set("address", address->second);
@@ -78,9 +92,19 @@ void LinkBus::stop() {
 }
 
 void LinkBus::onBytes(const Bytes& tx, ByteSink& reply) {
+    (void)reply;
+    std::lock_guard<std::mutex> lock(m_sendMutex);
+    // One transmission, whatever the number of boards
+    LinkStamp stamp;
+    if (!m_timer.plan(tx.size(), stamp)) {
+        return;  // no room in the transmit buffer: counted by the timer
+    }
+    if (m_halfDuplex) {
+        m_line.transmit(LinkLine::MASTER, stamp);  // full duplex: on a pair of its own
+    }
     // Every board hears what the master sends, as on the wire; each filters for itself
     for (Branch& branch : m_branches) {
-        branch.link->onBytes(tx, reply);
+        branch.link->transmit(tx, stamp);
     }
 }
 

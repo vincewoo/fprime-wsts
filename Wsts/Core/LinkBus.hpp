@@ -20,14 +20,20 @@
 // dropped in real time (counted in that branch's dropped()), as on a wire with no board at
 // that drop, and held for it in lockstep, as on any link.
 //
-// Not modelled: the line's baud rate, drive-enable timing, collisions. Two boards answering
-// at once are both delivered, whole, in the order their messages arrive.
+// With a baud rate (LinkTiming.hpp) what the master sends takes its time on the line once, for
+// all boards, and the ends share one line (LinkLine.hpp): what one sends while another is
+// sending is garbled for whoever hears it. On a full duplex bus (two pairs: the master sends on
+// one, the boards share the other) only boards collide with each other. Without a baud rate, or
+// without `line`, two boards answering at once are both delivered, whole.
+//
+// Not modelled: drive-enable timing.
 // ======================================================================
 #ifndef WSTS_CORE_LINKBUS_HPP
 #define WSTS_CORE_LINKBUS_HPP
 
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -40,7 +46,9 @@ namespace Wsts {
 //! The master's end of a multi-drop bus link.
 //! Parameters: endpoint, link (the bus's name), role ("master"), branches (the boards'
 //! names, comma-separated, each once), address.<board> (a branch's socket path; default
-//! <WSTS_LINK_DIR>/<bus>.<board>.sock).
+//! <WSTS_LINK_DIR>/<bus>.<board>.sock), line (the name of the line the ends collide on, or a
+//! path; none: no collisions), duplex ("half", the default, or "full"), and those of the timing
+//! of what the master sends (LinkTiming.hpp), which may change while the bus runs.
 class LinkBus : public Model, public ByteStreamDevice {
   public:
     LinkBus() = default;
@@ -49,6 +57,7 @@ class LinkBus : public Model, public ByteStreamDevice {
     LinkBus& operator=(const LinkBus&) = delete;
 
     bool set(const std::string& key, const std::string& value) override;
+    bool get(const std::string& key, std::string& value) override;
     void onBytes(const Bytes& tx, ByteSink& reply) override;
     bool peer() const override { return true; }
 
@@ -73,6 +82,11 @@ class LinkBus : public Model, public ByteStreamDevice {
     std::map<std::string, std::string> m_addresses;  //!< address.<board>, until the branches exist
     std::vector<Branch> m_branches;
     bool m_started = false;
+    std::mutex m_sendMutex;  //!< held from timing a message to sending it on every branch
+    LinkTimer m_timer;
+    LinkLine m_line;
+    std::string m_lineName;
+    bool m_halfDuplex = true;
 };
 
 }  // namespace Wsts

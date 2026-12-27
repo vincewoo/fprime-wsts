@@ -15,13 +15,15 @@ Groups (`telemetry` in the manifest turns each off):
 * timing: `SimSeconds`, `BusyTicks`, `LateTicks`, and `Speed` (simulated seconds per second of
   the host's clock). Speed depends on the host, so it is written in real time only: in stepped
   time a system's telemetry crosses its links, and two runs must send the same bytes.
-* links: per link, `<link>_Sent`, `<link>_Received` (messages) and `<link>_Up`.
+* links: per link, `<link>_Sent`, `<link>_Received` (messages) and `<link>_Up`. For a link with
+  timing (`baud`, `latency_ms`) also `_Load`, `_Queue` and `_Lost`, and on a bus with collisions
+  `_Collisions`.
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List
 
@@ -59,6 +61,12 @@ LINKS = [
     ("Received", "U64", "Messages received from the other element"),
     ("Up", "bool", "The other element is connected"),
 ]
+LINE = [
+    ("Load", "F32", "Percent of the time since the last publication the line carried what this element sent"),
+    ("Queue", "F32", "Milliseconds until all this element has sent is on its way"),
+    ("Lost", "U64", "Messages lost because the transmit buffer had no room for them"),
+]
+COLLISIONS = [("Collisions", "U64", "Messages received that another end garbled by sending at the same time")]
 
 
 @dataclass
@@ -66,6 +74,11 @@ class Plan:
     endpoints: List[str]
     links: List[str]
     timing: bool
+    timed: List[str] = field(default_factory=list)  # links with a line to load
+    colliding: List[str] = field(default_factory=list)  # ... that other ends send on too
+
+    def link_channels(self, link: str) -> list:
+        return LINKS + (LINE if link in self.timed else []) + (COLLISIONS if link in self.colliding else [])
 
     def __bool__(self) -> bool:
         return bool(self.endpoints or self.links or self.timing)
@@ -74,7 +87,7 @@ class Plan:
         names = [f"{_identifier(e)}_{suffix}" for e in self.endpoints for suffix, *_ in BUS]
         names += [f"{_identifier(e)}_{suffix}" for e in self.endpoints for suffix, *_ in RATES]
         names += [name for name, *_ in TIMING] if self.timing else []
-        names += [f"{_identifier(link)}_{suffix}" for link in self.links for suffix, *_ in LINKS]
+        names += [f"{_identifier(link)}_{suffix}" for link in self.links for suffix, *_ in self.link_channels(link)]
         return names
 
 
@@ -128,10 +141,29 @@ def render_fpp(plan: Plan) -> str:
         for name, kind, description in TIMING:
             lines += [f"    @ {description}", f"    telemetry {name}: {kind}", ""]
     for link in plan.links:
-        for suffix, kind, description in LINKS:
+        for suffix, kind, description in plan.link_channels(link):
             lines += [f"    @ Link {link}: {description}", f"    telemetry {_identifier(link)}_{suffix}: {kind}", ""]
     lines += ["  }", "", "}"]
     return "\n".join(lines) + "\n"
+
+
+def _line_body(plan: Plan, link: str) -> List[str]:
+    if link not in plan.timed:
+        return []
+    name, index = _identifier(link), plan.timed.index(link)
+    return [
+        "                Wsts::LinkUse use;",
+        "                if (link->use(use)) {",
+        "                    if (seconds > 0.0) {",
+        f"                        const float load = rate(use.busyNs, m_lastBusy[{index}], seconds) * 1e-7F;",
+        f"                        this->tlmWrite_{name}_Load((load > 100.0F) ? 100.0F : load);",
+        "                    }",
+        f"                    m_lastBusy[{index}] = use.busyNs;",
+        f"                    this->tlmWrite_{name}_Queue(static_cast<F32>(static_cast<double>(use.queueNs) * 1e-6));",
+        f"                    this->tlmWrite_{name}_Lost(use.lost);",
+        *([f"                    this->tlmWrite_{name}_Collisions(use.collisions);"] if link in plan.colliding else []),
+        "                }",
+    ]
 
 
 def render_header(plan: Plan) -> str:
@@ -178,6 +210,7 @@ def render_header(plan: Plan) -> str:
             f"                this->tlmWrite_{name}_Sent(link->sent());",
             f"                this->tlmWrite_{name}_Received(link->received());",
             f"                this->tlmWrite_{name}_Up(link->isUp());",
+            *_line_body(plan, link),
             "            }",
             "        }",
         ]
@@ -224,6 +257,7 @@ def render_header(plan: Plan) -> str:
         "    std::uint64_t m_lastNs = 0;",
         "    std::chrono::steady_clock::time_point m_lastWall;",
         f"    std::array<std::array<std::uint64_t, {len(RATES)}>, {max(len(plan.endpoints), 1)}> m_last{{}};",
+        *([f"    std::array<std::uint64_t, {len(plan.timed)}> m_lastBusy{{}};"] if plan.timed else []),
         "};",
         "",
         f"}}  // namespace {ADAPTED_MODULE}",

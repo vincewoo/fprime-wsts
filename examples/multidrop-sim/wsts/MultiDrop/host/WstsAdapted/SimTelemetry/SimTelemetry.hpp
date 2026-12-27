@@ -62,6 +62,17 @@ class SimTelemetry final : public SimTelemetryComponentBase {
                 this->tlmWrite_pwrbus_nodeA_Sent(link->sent());
                 this->tlmWrite_pwrbus_nodeA_Received(link->received());
                 this->tlmWrite_pwrbus_nodeA_Up(link->isUp());
+                Wsts::LinkUse use;
+                if (link->use(use)) {
+                    if (seconds > 0.0) {
+                        const float load = rate(use.busyNs, m_lastBusy[0], seconds) * 1e-7F;
+                        this->tlmWrite_pwrbus_nodeA_Load((load > 100.0F) ? 100.0F : load);
+                    }
+                    m_lastBusy[0] = use.busyNs;
+                    this->tlmWrite_pwrbus_nodeA_Queue(static_cast<F32>(static_cast<double>(use.queueNs) * 1e-6));
+                    this->tlmWrite_pwrbus_nodeA_Lost(use.lost);
+                    this->tlmWrite_pwrbus_nodeA_Collisions(use.collisions);
+                }
             }
         }
         {
@@ -70,6 +81,17 @@ class SimTelemetry final : public SimTelemetryComponentBase {
                 this->tlmWrite_pwrbus_nodeB_Sent(link->sent());
                 this->tlmWrite_pwrbus_nodeB_Received(link->received());
                 this->tlmWrite_pwrbus_nodeB_Up(link->isUp());
+                Wsts::LinkUse use;
+                if (link->use(use)) {
+                    if (seconds > 0.0) {
+                        const float load = rate(use.busyNs, m_lastBusy[1], seconds) * 1e-7F;
+                        this->tlmWrite_pwrbus_nodeB_Load((load > 100.0F) ? 100.0F : load);
+                    }
+                    m_lastBusy[1] = use.busyNs;
+                    this->tlmWrite_pwrbus_nodeB_Queue(static_cast<F32>(static_cast<double>(use.queueNs) * 1e-6));
+                    this->tlmWrite_pwrbus_nodeB_Lost(use.lost);
+                    this->tlmWrite_pwrbus_nodeB_Collisions(use.collisions);
+                }
             }
         }
         {
@@ -78,6 +100,17 @@ class SimTelemetry final : public SimTelemetryComponentBase {
                 this->tlmWrite_pwrbus_nodeC_Sent(link->sent());
                 this->tlmWrite_pwrbus_nodeC_Received(link->received());
                 this->tlmWrite_pwrbus_nodeC_Up(link->isUp());
+                Wsts::LinkUse use;
+                if (link->use(use)) {
+                    if (seconds > 0.0) {
+                        const float load = rate(use.busyNs, m_lastBusy[2], seconds) * 1e-7F;
+                        this->tlmWrite_pwrbus_nodeC_Load((load > 100.0F) ? 100.0F : load);
+                    }
+                    m_lastBusy[2] = use.busyNs;
+                    this->tlmWrite_pwrbus_nodeC_Queue(static_cast<F32>(static_cast<double>(use.queueNs) * 1e-6));
+                    this->tlmWrite_pwrbus_nodeC_Lost(use.lost);
+                    this->tlmWrite_pwrbus_nodeC_Collisions(use.collisions);
+                }
             }
         }
         m_lastNs = now;
@@ -93,6 +126,7 @@ class SimTelemetry final : public SimTelemetryComponentBase {
     std::uint64_t m_lastNs = 0;
     std::chrono::steady_clock::time_point m_lastWall;
     std::array<std::array<std::uint64_t, 2>, 1> m_last{};
+    std::array<std::uint64_t, 3> m_lastBusy{};
 };
 
 }  // namespace WstsAdapted
