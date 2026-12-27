@@ -68,14 +68,17 @@ This fetches the flight repository and checks its submodule (and the F´ and lib
 the tag. A branch or a commit works too. Then build, run, and commit the new version:
 
 ```bash
-fprime-wsts build my-mission-sim/wsts.yaml
+fprime-wsts build my-mission-sim/wsts.yaml --fresh
 ```
 
 ```bash
 git -C my-mission-sim add -u && git -C my-mission-sim commit -m "Simulate my-mission v1.3.0"
 ```
 
-`fprime-wsts flight my-mission-sim` alone prints the version in use. When the new version adds,
+`--fresh` configures the build again, so that the dictionary names the new version.
+`fprime-wsts flight my-mission-sim` alone prints the version in use. A system can have each computer
+at a version of its own: [Computers on different flight software
+versions](systems.md#computers-on-different-flight-software-versions). When the new version adds,
 renames or removes hardware, `generate` reports it; the [`wsts-sync` agent skill](agents.md) works
 through the changes.
 

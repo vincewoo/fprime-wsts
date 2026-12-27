@@ -371,7 +371,9 @@ names (`Payload.instrument.TAKE_SAMPLE`, `Cdh.wstsControl.SIM_PAUSE`,
 
 The merge needs every dictionary to come from the same project and framework versions
 (`projectVersion` and `frameworkVersion` in their metadata); `build` warns and `run --gds`
-stops when they differ.
+stops when they differ. The project version is that of the simulation project the elements are
+generated in, not of the flight software, so [elements at different flight software
+versions](user-guide/systems.md#computers-on-different-flight-software-versions) merge.
 
 A project that already merges its dictionaries with options of its own gives the same ones
 under `merge`, so that the names in the GDS are the ones it uses elsewhere:

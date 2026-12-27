@@ -52,7 +52,7 @@ another; given a manifest it runs `fprime-wsts generate` first. The executable i
 |---|---|
 | `-j N` | Parallel build jobs (default: the number of processors) |
 | `--element NAME` | Build only this element of a system (repeatable) |
-| `--fresh` | Configure again from nothing, removing the build directory |
+| `--fresh` | Configure again from nothing, removing the build directory. Use it after moving to another version of the flight software |
 | `-D NAME=VALUE` | A CMake option for the configure step, such as `-D CMAKE_BUILD_TYPE=Debug` |
 | `--keep-going` | Build the remaining elements of a system after one fails |
 | `--json` | Print a summary instead of the build output |

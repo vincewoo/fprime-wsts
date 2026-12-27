@@ -115,7 +115,9 @@ fprime-wsts init <repository URL, or ../my-mission> --ref v1.2.0 --output ../my-
 
 For a checkout to be used in place, with no version pinned, leave out `--ref`. For deployments of
 several flight projects, use `scripts/survey.py <dirs> --starter-dir ../my-mission-sim`, which
-writes starters that refer to the checkouts.
+writes starters that refer to the checkouts, or to the submodules when `<dirs>` are those under
+`flight/` (each can be at its own tag: "Computers on different flight software versions" in
+`docs/user-guide/systems.md`).
 
 This writes `wsts.yaml` for one deployment, or `<element>.yaml` per deployment plus
 `wsts-system.yaml`. Paths are relative to the simulation project. A new simulation project

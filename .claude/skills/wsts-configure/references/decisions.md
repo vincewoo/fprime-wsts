@@ -41,7 +41,10 @@ talk to each other in flight) or separate deployments.
 | A system where the user wants to start with one computer | Write the system manifest with both elements, and run one element alone (`fprime-wsts run <system dir>/<element>`): its link end is simulated and stays down, as if the other computer were silent. Or write a single manifest for the one deployment, with its hub driver substituted (§5) |
 
 Deployments of a system may come from different flight projects. Each element manifest
-names its own `project`.
+names its own `project`, so each may be at its own tag: one submodule per version under `flight/`
+(two of the same repository when two releases of it fly together). `init` sets up the first; add the
+others with `git submodule add` and check out their tags ("Computers on different flight software
+versions" in `docs/user-guide/systems.md`).
 
 ## 2. Where the simulation project lives
 
