@@ -139,7 +139,8 @@ versions that go together:
 my-mission-sim/               # your simulation project
   lib/fprime-wsts/            # submodule: the toolkit, for the whole system
   wsts-system.yaml
-  wsts.yaml                   # project: ../my-mission (or a submodule here too: project: flight)
+  flight/my-mission/          # submodule: your flight project
+  wsts.yaml                   # project: flight/my-mission
   elements/
     radio/                    # submodule: the radio's flight project
     radio-sim/                # submodule: its simulation project

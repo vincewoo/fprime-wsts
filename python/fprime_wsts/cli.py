@@ -217,6 +217,12 @@ def cmd_init(args: argparse.Namespace) -> int:
     return init_cli(args)
 
 
+def cmd_flight(args: argparse.Namespace) -> int:
+    from .flight import flight_cli
+
+    return flight_cli(args)
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     from .runner import run_cli
 
@@ -428,7 +434,7 @@ def cmd_scaffold(args: argparse.Namespace) -> int:
 #: The argument that names what a command works on, for those that work on a simulation project
 TARGETS = {"generate": "manifest", "check-host": "target", "build": "target", "report": "directory",
            "run": "directory", "status": "directory", "ctl": "directory", "scaffold": "output",
-           "new-model": "project", "snapshot": "directory"}
+           "new-model": "project", "snapshot": "directory", "flight": "directory"}
 
 
 def _target_of(args: argparse.Namespace):
@@ -454,8 +460,12 @@ def main(argv=None) -> int:
     init = commands.add_parser(
         "init", help="start a simulation project for a flight project: survey it, then write a starter manifest per "
                      "deployment (and a system manifest for several); never overwrites")
-    init.add_argument("project", help="flight F Prime project root")
-    init.add_argument("--output", help="simulation project directory (default: <project>-sim beside the flight project)")
+    init.add_argument("project", help="the flight project's git repository (a URL), kept in the simulation project as a "
+                                      "submodule at flight/<name>; or a directory, the root of a checkout to use in place")
+    init.add_argument("--ref", help="the tag (or branch, or commit) of the flight project to simulate (default: the "
+                                    "latest tag). With a directory: clone it as a submodule, instead of using it in place")
+    init.add_argument("--output", help="simulation project directory (default: <project>-sim in the current directory for "
+                                       "a repository, beside the flight project for a directory)")
     init.add_argument("--deployment", action="append", default=[], metavar="NAME",
                       help="only deployments with this directory name (repeatable; default: all)")
     init.add_argument("--no-trial", action="store_true", help="skip the trial generation with a minimal manifest")
@@ -468,6 +478,19 @@ def main(argv=None) -> int:
                            "first run")
     init.add_argument("--json", action="store_true", help="print the survey and what was written as JSON")
     init.set_defaults(handler=cmd_init)
+
+    flight = commands.add_parser(
+        "flight", help="show which version of the flight software a simulation project simulates, move it to another "
+                       "(--ref), or read it from a checkout you are developing in (--sandbox)")
+    flight.add_argument("directory", nargs="?", default=".", help="the simulation project (default: the current directory)")
+    which = flight.add_mutually_exclusive_group()
+    which.add_argument("--ref", help="check the submodule out at this tag, branch or commit, and use it")
+    which.add_argument("--sandbox", metavar="DIR", help="read the flight project from this checkout instead, on this "
+                                                        "machine only; the manifests and the submodule stay as they are")
+    which.add_argument("--pinned", action="store_true", help="go back from a sandbox to the project the manifests name")
+    flight.add_argument("--project", metavar="NAME", help="which flight project, when the manifests name several")
+    flight.add_argument("--json", action="store_true", help="print the state as JSON")
+    flight.set_defaults(handler=cmd_flight)
 
     generate = commands.add_parser("generate", help="create a simulated deployment from a flight deployment, or a simulated system from several")
     generate.add_argument("manifest", help="deployment manifest (wsts.yaml), or a system manifest naming several")
@@ -659,6 +682,11 @@ def main(argv=None) -> int:
             toolkit = foreign(target)
             if toolkit is not None:
                 return delegate(toolkit, sys.argv[1:] if argv is None else list(argv), replace=argv is None)
+            if args.command in ("generate", "check-host", "build", "run") and not getattr(args, "project", None):
+                from .flight import notice
+                said = notice(target)
+                if said:
+                    print(f"fprime-wsts: {said}", file=sys.stderr)
         return args.handler(args)
     except WstsError as error:
         print(f"fprime-wsts: error: {error}", file=sys.stderr)

@@ -8,7 +8,7 @@ order you usually need the keys. Every key is in the
 ## Start minimal
 
 ```yaml title="wsts.yaml"
-project: ../my-mission
+project: flight/my-mission            # the flight project, relative to this file
 deployment: MyDeployment
 topology: MyDeployment.MyDeployment   # only if Top/ has several
 topology_dir: MyDeployment            # only if the topology is not in Top/ (found by itself when the deployment's CMakeLists.txt adds one directory with a topology, or when the topology is in the deployment's own directory)

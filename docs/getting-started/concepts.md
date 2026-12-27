@@ -32,10 +32,10 @@ device models.
 The **flight project** is your existing F´ project. `fprime-wsts` only ever reads it.
 
 The **simulation project** is where everything you write for simulation lives: the
-manifest, device models, surrogates, scenarios. It is usually a sibling directory in its
-own repository that names the flight project with `project: ../my-mission`, and it is
-itself an F´ library, so its modules build alongside the flight modules. It pins the
-toolkit as a git submodule, `lib/fprime-wsts`, and is built against that.
+manifest, device models, surrogates, scenarios. It is a git repository of its own that pins the
+flight project (`flight/my-mission`, at a tag) and the toolkit (`lib/fprime-wsts`) as submodules,
+and it is itself an F´ library, so its modules build alongside the flight modules. During
+development it can read the flight project from another checkout, a **sandbox**, instead.
 [Create one](../user-guide/simulation-project.md).
 
 ### Manifest

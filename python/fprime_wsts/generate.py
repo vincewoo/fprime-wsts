@@ -3025,6 +3025,10 @@ def generate(project_root: Path, manifest: Manifest, output: Optional[Path] = No
     """With `strict`, a flight name the manifest depends on and the topology lacks is an error; without it,
     what depends on it is left out, with a warning, and listed under `skipped` in the report."""
     project_root = project_root.resolve()
+    if not project_root.is_dir() or not any(project_root.iterdir()):
+        raise WstsError(f"the flight project {project_root} is not there. A submodule is checked out with `git submodule "
+                        "update --init --recursive`; a sandbox is changed with `fprime-wsts flight --sandbox DIR`, or left "
+                        "with `--pinned`")
     settings = fpp.read_settings(project_root)
     project_root = settings.project_root
     if output is None:
@@ -3163,6 +3167,9 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
 
     # ---- Analyse the flight topology ----
     early_warnings: List[str] = []
+    release_warning = fpp.check_framework_release(settings.framework_path)
+    if release_warning:
+        early_warnings.append(release_warning)
     version_warning = fpp.check_tool_version(settings.framework_path)
     if version_warning:
         early_warnings.append(version_warning)

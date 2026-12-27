@@ -7,22 +7,17 @@ and mission, each time with a recommendation.
 
 ## Set up
 
-Check out your flight project beside the toolkit, and start the agent in the `fprime-wsts`
-checkout, where it finds the skills:
+Start the agent in the `fprime-wsts` checkout, where it finds the skills, and ask, in your own words:
 
-```
-work/
-  fprime-wsts/        # start the agent here
-  my-mission/         # your flight project: read, never written
-```
+> Set up a WSTS simulation of https://github.com/my-org/my-mission.git at v1.2.0
 
-Then ask, in your own words:
+or, for a checkout you have beside the toolkit:
 
 > Set up a WSTS simulation of ../my-mission
 
 ## `wsts-configure`
 
-Configures, builds and runs a simulation of a flight project checked out beside this one:
+Configures, builds and runs a simulation of a flight project, from its repository or a checkout:
 one deployment, or a system of several.
 
 1. **Survey.** A script finds your deployments, their hardware instances and what the
@@ -31,9 +26,9 @@ one deployment, or a system of several.
    runs a trial generation.
 2. **Interview.** It asks what only you know: which components reach hardware, how the
    deployment starts, which computers are linked, which devices matter most.
-3. **Write** a simulation project beside yours (`../my-mission-sim`) with a manifest per
+3. **Write** a simulation project (`../my-mission-sim`) with a manifest per
    deployment, or a whole system, each non-obvious line commented with its reason. The
-   toolkit is pinned in it as a git submodule, `lib/fprime-wsts`.
+   flight project (at a tag) and the toolkit are pinned in it as git submodules.
 4. **Build loop.** Generate, check the host, build and run; stop at the first failure,
    fix one thing, and go again, until the simulated deployment runs.
 

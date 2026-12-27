@@ -772,6 +772,8 @@ GITIGNORE = """# Generated simulated deployments (fprime-wsts generate) and thei
 # Run and build output
 wsts-logs/
 *.wsts-rec.jsonl
+# Where this machine has the flight software (fprime-wsts flight --sandbox)
+/.wsts-local.json
 """
 
 
@@ -914,11 +916,27 @@ def survey_cli(args) -> int:
 
 
 def init_cli(args) -> int:
-    """`fprime-wsts init <flight project> [--output DIR]`: survey, then write the simulation project"""
-    project = Path(args.project).resolve()
+    """`fprime-wsts init <repository or flight project> [--ref REF] [--output DIR]`: clone the flight
+    project into the simulation project, or use a checkout in place; survey it; write the manifests"""
+    from .flight import Clone, is_repository_url
+
+    if not args.ref and not is_repository_url(args.project):
+        return _init(args, Path(args.project).resolve())
+    clone = Clone(args.project, args.ref, args.output)
+    try:
+        return _init(args, clone.fetch(), clone)
+    except BaseException:
+        clone.discard()
+        raise
+
+
+def _init(args, project: Path, clone=None) -> int:
     if not (project / "settings.ini").is_file() or not is_fprime_settings(project / "settings.ini"):
         raise WstsError(f"{project} is not an F Prime project root (no settings.ini with an [fprime] section)")
-    target = Path(args.output).resolve() if args.output else project.parent / f"{project.name}-sim"
+    if clone is not None:
+        target = clone.target
+    else:
+        target = Path(args.output).resolve() if args.output else project.parent / f"{project.name}-sim"
     if target == project or project in target.parents:
         raise WstsError(f"{target} is inside the flight project, which fprime-wsts only reads: choose a directory "
                         "beside it (the default), or elsewhere")
@@ -939,6 +957,8 @@ def init_cli(args) -> int:
     fresh = not (target.is_dir() and any(target.glob("*.yaml")))
     report["starters_written"] = written = write_starters(report, target, gitignore=True,
                                                           models=getattr(args, "models", False))
+    if clone is not None:
+        report["flight"] = clone.register()
     if fresh and written and not getattr(args, "no_submodule", False):
         # The new project builds against this toolkit, pinned: generated paths point into it
         from .toolkit import pin
@@ -947,6 +967,13 @@ def init_cli(args) -> int:
         print(json.dumps(report, indent=2))
         return 0
     print(render(report))
+    flight = report.get("flight", {})
+    if flight:
+        print(f"Flight software: {flight['url']} at {flight['version']} ({flight['how']}), a git submodule at "
+              f"{flight['submodule']}")
+        release = fpp.check_framework_release(fpp.read_settings(project).framework_path)
+        for warning in [*flight["warnings"], *([release] if release else [])]:
+            print(f"warning: {warning}")
     toolkit = report.get("toolkit", {})
     print_pinned(toolkit)
     system = len(analysed) > 1
@@ -962,10 +989,14 @@ def init_cli(args) -> int:
                      "(the TODOs in each; `fprime-wsts new-model` starts another)")
     steps += [f"fprime-wsts build {manifest}     # generate, then configure and build",
               "fprime-wsts run <the directory it wrote> --gds"]
-    if toolkit.get("added"):
-        steps.append(f"commit the simulation project with its submodule (git -C {target} add . && git -C {target} "
+    if flight or toolkit.get("added"):
+        steps.append(f"commit the simulation project with its submodule{'s' if flight else ''} (git -C {target} add . && git -C {target} "
                      "commit -m 'Simulation project'); "
-                     f"a clone of it checks the toolkit out with `git submodule update --init {toolkit['path']}`")
+                     + ("`git clone --recurse-submodules` then gets all of it" if flight else
+                        f"a clone of it checks the toolkit out with `git submodule update --init {toolkit['path']}`"))
+    if flight:
+        steps.append(f"fprime-wsts flight {target} --ref <tag>     # later: simulate another version, or --sandbox "
+                     "<your checkout> while you develop")
     for number, step in enumerate(steps, 1):
         print(f"  {number}. {step}")
     return 0

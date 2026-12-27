@@ -100,13 +100,11 @@ jobs:
   simulation:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4      # the simulation project, with its lib/fprime-wsts submodule
-        with: {path: my-mission-sim, submodules: true}
-      - uses: actions/checkout@v4      # the flight project, where `project:` says it is
-        with: {repository: my-org/my-mission, path: my-mission, submodules: true}
+      - uses: actions/checkout@v4      # the simulation project, with the flight project and the toolkit
+        with: {path: my-mission-sim, submodules: recursive}
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
-      - run: pip install -r my-mission/lib/fprime/requirements.txt -e ./my-mission-sim/lib/fprime-wsts/python pytest
+      - run: pip install -r my-mission-sim/flight/my-mission/lib/fprime/requirements.txt -e ./my-mission-sim/lib/fprime-wsts/python pytest
       - run: fprime-wsts generate my-mission-sim/wsts.yaml
       - run: fprime-wsts check-host my-mission-sim/wsts/MyDeployment
       - run: fprime-wsts build my-mission-sim/wsts/MyDeployment

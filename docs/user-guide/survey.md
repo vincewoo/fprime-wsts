@@ -7,7 +7,7 @@ you will have to say in the manifest.
 !!! tip "Let the toolkit survey for you"
 
     ```bash
-    fprime-wsts survey my-mission
+    fprime-wsts survey my-mission          # a checkout of your flight project
     ```
 
     lists, for every deployment of the project, the instances that touch hardware and what
