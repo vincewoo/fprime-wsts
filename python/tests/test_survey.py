@@ -15,6 +15,8 @@ def test_init_writes_a_system_that_loads(tmp_path, capsys):
     sim = tmp_path / "mission-sim"
     assert main(["init", str(MISSION), "--output", str(sim), "--no-trial", "--no-submodule"]) == 0
     printed = capsys.readouterr().out
+    decisions = sum(path.read_text().count("TODO:") for path in sim.glob("*.yaml"))
+    assert decisions and f"settle the {decisions} TODO(s)" in printed
     assert "Next:" in printed and f"fprime-wsts build {sim / 'wsts-system.yaml'}" in printed
     assert sorted(p.name for p in sim.iterdir()) == [".gitignore", "cdh.yaml", "payload.yaml", "wsts-system.yaml"]
     system = load_system(sim / "wsts-system.yaml")

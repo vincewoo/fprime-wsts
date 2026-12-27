@@ -120,7 +120,10 @@ def pin(project: Path) -> dict:
     if _git(["status", "--porcelain", "--untracked-files=no"], TOOLKIT_ROOT):
         warnings.append(f"the toolkit's checkout has changes that are not committed: the submodule has commit "
                         f"{commit[:12]} without them")
-    if not _git(["branch", "-r", "--contains", commit], TOOLKIT_ROOT, check=False):
+    branches = _git(["branch", "-r"], TOOLKIT_ROOT, check=False)
+    # A shallow clone of a release (`git clone --depth 1 --branch v0.1.0`) has its tag and no branches
+    released = not branches and _git(["tag", "--points-at", commit], TOOLKIT_ROOT, check=False)
+    if not released and not _git(["branch", "-r", "--contains", commit], TOOLKIT_ROOT, check=False):
         warnings.append(f"commit {commit[:12]} of the toolkit is on no branch of a remote: push it, or a clone of "
                         "the simulation project cannot check out its submodule")
     inside = _git(["rev-parse", "--show-toplevel"], project, check=False)

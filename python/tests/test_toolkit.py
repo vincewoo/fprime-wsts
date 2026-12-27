@@ -106,6 +106,9 @@ def test_init_pins_the_toolkit_as_a_submodule(tmp_path, capsys):
     assert git("config", "-f", ".gitmodules", "submodule.lib/fprime-wsts.url").strip() == toolkit.public_url(_origin())
     assert git("ls-files", "--stage", "lib/fprime-wsts").split()[:2] == ["160000", head]
     assert not (submodule / "lib" / "fprime" / "cmake").exists(), "the toolkit's own submodules are not checked out"
+    # What `init` says to run commits the manifest too, not only the submodule it staged
+    git("add", ".")
+    assert {"wsts.yaml", ".gitignore", ".gitmodules", "lib/fprime-wsts"} <= set(git("ls-files").split())
     # The submodule is not a flight project of its own, and its example is not one either
     assert main(["survey", str(sim), "--no-trial", "--json"]) == 1
     assert json.loads(capsys.readouterr().out)["projects"] == []
@@ -119,3 +122,25 @@ def test_init_pins_the_toolkit_as_a_submodule(tmp_path, capsys):
     assert main(["init", str(MISSION), "--output", str(tmp_path / "plain"), "--deployment", "Payload",
                  "--no-trial", "--no-submodule", "--json"]) == 0
     assert "toolkit" not in json.loads(capsys.readouterr().out) and not (tmp_path / "plain" / "lib").exists()
+
+
+def test_a_shallow_clone_of_a_release_is_not_warned_about(tmp_path, monkeypatch):
+    """`git clone --depth 1 --branch <tag>` has the tag and no remote branch: others can fetch it"""
+    origin, clone = tmp_path / "origin", tmp_path / "clone"
+    git = lambda cwd, *args: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd,
+                                            capture_output=True, text=True, check=True).stdout
+    origin.mkdir()
+    git(origin, "init", "--quiet")
+    git(origin, "commit", "--quiet", "--allow-empty", "-m", "release")
+    git(origin, "tag", "v1.0.0")
+    git(tmp_path, "clone", "--quiet", "--depth", "1", "--branch", "v1.0.0", origin.as_uri(), str(clone))
+    monkeypatch.setattr(toolkit, "TOOLKIT_ROOT", clone)
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file:https:http:ssh")
+    (tmp_path / "sim").mkdir()
+    pinned = toolkit.pin(tmp_path / "sim")
+    assert pinned["added"] and pinned["warnings"] == []
+    # A commit made in the clone is on nothing that others can fetch
+    git(clone, "commit", "--quiet", "--allow-empty", "-m", "local")
+    (tmp_path / "other").mkdir()
+    (warning,) = toolkit.pin(tmp_path / "other")["warnings"]
+    assert "is on no branch of a remote" in warning

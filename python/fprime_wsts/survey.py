@@ -953,7 +953,8 @@ def init_cli(args) -> int:
     manifest = target / ("wsts-system.yaml" if system else "wsts.yaml")
     if not written:
         print(f"Nothing written: {target} already has these manifests\n")
-    todos = sum(path.read_text().count("TODO") for path in target.glob("*.yaml"))
+    # "TODO:" starts a decision; the other TODOs are its blanks
+    todos = sum(path.read_text().count("TODO:") for path in target.glob("*.yaml"))
     print("Next:")
     steps = [f"settle the {todos} TODO(s) in the manifest{'s' if system else ''}: each says what to decide"] if todos else []
     if getattr(args, "models", False) and (target / "Models").is_dir():
@@ -962,7 +963,8 @@ def init_cli(args) -> int:
     steps += [f"fprime-wsts build {manifest}     # generate, then configure and build",
               "fprime-wsts run <the directory it wrote> --gds"]
     if toolkit.get("added"):
-        steps.append(f"commit the simulation project with its submodule (git -C {toolkit['repository']} commit); "
+        steps.append(f"commit the simulation project with its submodule (git -C {target} add . && git -C {target} "
+                     "commit -m 'Simulation project'); "
                      f"a clone of it checks the toolkit out with `git submodule update --init {toolkit['path']}`")
     for number, step in enumerate(steps, 1):
         print(f"  {number}. {step}")

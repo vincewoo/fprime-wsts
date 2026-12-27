@@ -159,7 +159,9 @@ device models. [docs/design.md](docs/design.md) has more detailed diagrams of ea
 
 ## Quick start
 
-Requirements: Linux, CMake, a C++ compiler, Python 3.9 or later.
+Requirements: Linux, git, a C++ compiler, Python 3.10 or later with `venv` (CMake and the F´
+tools come with the `pip install` below). On Ubuntu or Debian:
+`sudo apt install build-essential git python3-dev python3-venv`.
 
 ```bash
 git clone --recurse-submodules https://github.com/vincewoo/fprime-wsts.git && cd fprime-wsts
