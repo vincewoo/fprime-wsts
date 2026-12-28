@@ -345,6 +345,10 @@ version, unset `JAVA_HOME` so the bundled JRE is used.
   never be before an instant others may already be taking (`m_grantTaken`). A link with timing is
   registered as the model `link.<name>`, so `model_set` changes it. New keys go in
   `system.TIMING_KEYS`, the schema, `manifest.describe_timing` and `LinkTimer`.
+- Merged messages (`merge_messages`, `LinkInbox::reads`): the receiving end of a `bytestream` link joins
+  what is due into reads of at most `read_size` (the surrogate's `chunk`), as TCP does. In lockstep that is all
+  that is due at a tick, and each read is followed by `settleDelivery()`. A link that has the key, true or
+  false, is registered as the model `link.<name>`. The example has it `false`: its hubs have no framing.
 - `I2C_ANY_ADDRESS` (`address: any`): the device for the addresses of an endpoint that have none.
 - `Bus` counts traffic per endpoint and per I2C address or register offset in `emit()`
   (`traffic()`, the bridge's `bus_stats`, `status --bus`, `final_status.bus_traffic`). A record

@@ -59,7 +59,7 @@ ELEMENT_KEYS = {"manifest", "bridge", "ids", "gds", "env"}
 # The timing of a link's line (Wsts/Core/LinkTiming.hpp), and of a bus's
 TIMING_KEYS = ("baud", "bits_per_byte", "latency_ms", "tx_buffer")
 BUS_TIMING_KEYS = ("duplex", "collisions")
-LINK_KEYS = {"name", "kind", "a", "b", "wait", *TIMING_KEYS, *BUS_TIMING_KEYS}
+LINK_KEYS = {"name", "kind", "a", "b", "wait", "merge_messages", *TIMING_KEYS, *BUS_TIMING_KEYS}
 LINK_KINDS = {"bytestream", "gpio", "datagram", "bus"}
 # When `fprime-wsts run` takes a bus to be up: every board connected to the master, or one
 BUS_WAITS = ("all", "any")
@@ -100,6 +100,9 @@ class LinkSpec:
     # The timing of the line, as given: `baud`, `bits_per_byte`, `latency_ms`, `tx_buffer`, and for a bus
     # `duplex` and `collisions`. Empty: what is sent has arrived at once.
     timing: Dict[str, object] = field(default_factory=dict)
+    # Whether what has arrived is delivered as one run of bytes, as from a TCP connection, rather than
+    # message by message. None: not said (whole messages); False can be changed during a run.
+    merge_messages: Optional[bool] = None
 
     @property
     def line(self) -> str:
@@ -296,6 +299,12 @@ def parse_system(data: dict, path: Optional[Path] = None) -> SystemManifest:
                 raise WstsError(f"{where}: link '{name}': 'wait' is for a link of kind bus")
             link = LinkSpec(name=name, kind=kind, a=end(name, "a", entry["a"]), b=end(name, "b", entry["b"]))
         link.timing = parse_timing(entry, kind, f"{where}: link '{name}'")
+        if "merge_messages" in entry:
+            if kind != "bytestream":
+                raise WstsError(f"{where}: link '{name}': 'merge_messages' is for a link of kind bytestream")
+            if not isinstance(entry["merge_messages"], bool):
+                raise WstsError(f"{where}: link '{name}': 'merge_messages' must be true or false")
+            link.merge_messages = entry["merge_messages"]
         if not LINK_NAME.fullmatch(link.name):
             raise WstsError(f"{where}: link name '{link.name}' may only contain letters, digits, '_' and '-'")
         if link.name in names or any(link.name == other.name for other in system.links):
@@ -357,7 +366,7 @@ def _element_manifests(system: SystemManifest) -> Dict[str, Manifest]:
             for (name, instance), role, peer in ((link.a, "listen", link.b), (link.b, "connect", link.a)):
                 if name == element.name:
                     manifest.links.append(LinkEnd(link=link.name, kind=link.kind, instance=instance, role=role,
-                                                  peer=".".join(peer), **timing))
+                                                  peer=".".join(peer), merge_messages=link.merge_messages, **timing))
         manifests[element.name] = manifest
     return manifests
 
@@ -546,6 +555,7 @@ def generate_system(system: SystemManifest, output: Optional[Path] = None, check
                 },
                 # Written only when given, so descriptions of links without it stay as they were
                 **({"timing": link.timing} if link.timing else {}),
+                **({"merge_messages": link.merge_messages} if link.merge_messages is not None else {}),
             }
             for link in system.links if link.name not in dropped and link.kind != "bus"
         ] + [

@@ -101,6 +101,42 @@ def test_link_timing_is_kept_as_given():
     assert parse_system(hub(baud=9600)).links[0].line == "", "two ends, each with a wire of its own"
 
 
+def test_merging_messages_is_kept_as_given():
+    assert parse_system(hub()).links[0].merge_messages is None
+    for merge in (True, False):
+        assert parse_system(hub(merge_messages=merge)).links[0].merge_messages is merge
+
+
+@pytest.mark.parametrize("data, message", [
+    (hub(merge_messages="yes"), "'merge_messages' must be true or false"),
+    (hub(merge_messages=None), "'merge_messages' must be true or false"),
+    (hub(kind="datagram", merge_messages=True), "'merge_messages' is for a link of kind bytestream"),
+    (bus(merge_messages=True), "'merge_messages' is for a link of kind bytestream"),
+])
+def test_merging_messages_errors(data, message):
+    with pytest.raises(WstsError, match=message):
+        parse_system(data)
+
+
+@needs_fpp
+def test_a_link_that_merges_messages_does_at_both_ends(tmp_path):
+    system = mission_system(tmp_path)
+    system.links[0].merge_messages = True
+    result = generate_system(system, tmp_path / "out")
+    for element, deployment in (("cdh", "Cdh"), ("payload", "Payload")):
+        setup = (tmp_path / "out" / element / deployment / "Top" / "WstsSetup.cpp").read_text()
+        assert 'Wsts::configureModel(&link_hub, "merge_messages", "true")' in setup
+        assert 'Wsts::registerModel("link.hub", &link_hub);' in setup, "model_set reaches it during a run"
+        assert result.elements[element].report["links"][0]["merge_messages"] is True
+        assert "Merges messages" in (tmp_path / "out" / element / "wsts-report.md").read_text()
+    assert result.description["links"][0]["merge_messages"] is True
+    system.links[0].merge_messages = None
+    result = generate_system(system, tmp_path / "unsaid")
+    assert "merge_messages" not in result.description["links"][0]
+    setup = (tmp_path / "unsaid" / "cdh" / "Cdh" / "Top" / "WstsSetup.cpp").read_text()
+    assert "merge_messages" not in setup and "link.hub" not in setup
+
+
 @pytest.mark.parametrize("data, message", [
     (hub(baud=0), "'baud' is a whole number from 1"),
     (hub(baud="9600"), "'baud' is a whole number"),
@@ -278,11 +314,12 @@ def test_mission_system(tmp_path):
         "name": "hub", "kind": "bytestream",
         "a": {"element": "cdh", "instance": "Cdh.hubDriver", "endpoint": "hubDriver"},
         "b": {"element": "payload", "instance": "Payload.hubDriver", "endpoint": "hubDriver"},
+        "merge_messages": False,
     }]
     report = result.elements["payload"].report
     assert report["system"] == {"name": "Mission", "element": "payload", "ids": [0x20000000, 0x2FFFFFFF]}
     assert report["links"] == [{"link": "hub", "instance": "Payload.hubDriver", "endpoint": "hubDriver",
-                                "role": "connect", "peer": "cdh.hubDriver"}]
+                                "role": "connect", "peer": "cdh.hubDriver", "merge_messages": False}]
     assert "## Links" in (tmp_path / "out" / "payload" / "wsts-report.md").read_text()
 
     # Regenerating over the output is allowed, and --check finds it current
@@ -806,6 +843,19 @@ def test_the_timing_of_a_line_is_set_at_every_end_of_it(bus_client):
     assert sent() == {"host": [], "nodeA": [], "nodeB": [("link.pwrbus.nodeB", "baud", "300")]}, "one board alone"
     with pytest.raises(BridgeError, match="no link 'hub'"):
         client.set_link_timing("hub", baud=9600)
+
+
+def test_merging_is_set_at_both_ends_of_a_link(bus_client):
+    client, sims = bus_client
+    with pytest.raises(BridgeError, match="no link 'hub'"):
+        client.set_link_merging("hub")
+    with pytest.raises(BridgeError, match="merge_messages: false"):
+        client.set_link_merging("pwrbus.nodeA")
+    client.links["pwrbus.nodeA"]["merge_messages"] = False  # stands in for a point-to-point link
+    client.set_link_merging("pwrbus.nodeA")
+    for name in ("host", "nodeA"):
+        assert [(r["model"], r["key"], r["value"]) for r in sims[name].requests if r["op"] == "model_set"] == \
+            [("link.pwrbus.nodeA", "merge_messages", "true")]
 
 
 def test_a_bus_is_up_when_its_boards_are_or_one_of_them():

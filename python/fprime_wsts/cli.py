@@ -14,7 +14,7 @@ from .fpp import WstsError
 
 def cmd_generate(args: argparse.Namespace, hint: bool = True) -> int:
     from .generate import generate
-    from .manifest import describe_timing, load_manifest
+    from .manifest import describe_link, load_manifest
     from .system import find_project, generate_system, is_system_manifest, load_system
 
     manifest_path = Path(args.manifest).resolve()
@@ -39,7 +39,7 @@ def cmd_generate(args: argparse.Namespace, hint: bool = True) -> int:
             for link in result.description["links"]:
                 print(f"link {link['name']}: {link['a']['element']}.{link['a']['endpoint']} <-> "
                       f"{link['b']['element']}.{link['b']['endpoint']}"
-                      + (f" ({describe_timing(link['timing'])})" if link.get("timing") else ""))
+                      + (f" ({describe_link(link)})" if describe_link(link) else ""))
             for link in result.description.get("skipped_links", []):
                 print(f"link {link['name']}: left out, {link['missing']} is not in its element's topology")
         options = {name: report.get("configure_options", []) for name, report in reports.items()}

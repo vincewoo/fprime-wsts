@@ -46,7 +46,9 @@ namespace Wsts {
 //! One end of a byte stream link to another simulated deployment.
 //! Parameters: endpoint, link (name), role ("listen" or "connect"), address (socket path;
 //! default <WSTS_LINK_DIR>/<link>.sock), and those of its timing (LinkTiming.hpp), which may
-//! change while it runs. A board of a bus also: line (the bus's name, or a path: the line the
+//! change while it runs. merge_messages ("true": what has arrived is delivered as one run of bytes, in
+//! reads of at most read_size, 1024 by default, as from a TCP connection; "false", the default: each
+//! message whole) may change while it runs too. A board of a bus also: line (the bus's name, or a path: the line the
 //! ends share, on which they collide) and duplex ("half", the default: a board hears its master
 //! on the wire the boards send on; "full": on a pair of its own).
 class LinkByteStream : public Model, public ByteStreamDevice, public Inbound, public LinkEnd {
@@ -109,6 +111,8 @@ class LinkByteStream : public Model, public ByteStreamDevice, public Inbound, pu
     int connectSocket();
     //! Receive from the peer until it disconnects or the link is stopped
     void serve(int fd);
+    //! Take in one message. Its size on the socket, or 0: disconnected, stopped or corrupted
+    std::size_t readMessage(int fd);
     bool readFully(int fd, std::uint8_t* data, std::size_t size);
     //! Write one message (m_sendMutex held). False if the peer is not there.
     bool writeMessage(const LinkStamp& stamp, const Bytes& data);
@@ -134,6 +138,8 @@ class LinkByteStream : public Model, public ByteStreamDevice, public Inbound, pu
     std::deque<Message> m_outbox;  //!< lockstep: sent before the peer was connected
 
     LinkInbox m_inbox;  //!< arrived, not yet delivered
+    std::atomic<bool> m_merge{false};  //!< merge what has arrived into reads of m_readSize
+    std::size_t m_readSize = 1024;
     LinkTimer m_ownTimer;
     LinkTimer* m_timer = &m_ownTimer;  //!< a bus's master has one for all its branches
     LinkLine m_ownLine;
