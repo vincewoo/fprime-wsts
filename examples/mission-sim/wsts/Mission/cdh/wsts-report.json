@@ -629,6 +629,7 @@
   },
   "project_modules": [
     "Cdh/Heartbeat",
+    "Components/CommandGate",
     "config/project"
   ],
   "reused_sources": {
@@ -749,6 +750,13 @@
         "module": "Cdh/Heartbeat",
         "instances": [
           "Cdh.heartbeat (Cdh.Heartbeat)"
+        ]
+      },
+      {
+        "module": "Components/CommandGate",
+        "instances": [
+          "Cdh.cmdGate (Components.CommandGate)",
+          "Cdh.payloadGate (Components.CommandGate)"
         ]
       },
       {

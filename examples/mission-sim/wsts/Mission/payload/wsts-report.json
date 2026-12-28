@@ -780,6 +780,7 @@
   },
   "project_modules": [
     "Components/Adc",
+    "Components/CommandGate",
     "Components/FpgaMonitor",
     "Components/HeaterControl",
     "Components/Imager",
@@ -969,6 +970,12 @@
         "module": "Components/Adc",
         "instances": [
           "Payload.adc (Components.Adc)"
+        ]
+      },
+      {
+        "module": "Components/CommandGate",
+        "instances": [
+          "Payload.cmdGate (Components.CommandGate)"
         ]
       },
       {

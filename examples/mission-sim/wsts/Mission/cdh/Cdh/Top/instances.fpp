@@ -42,6 +42,12 @@ module Cdh {
   @ Sends commands for the payload computer (opcodes from 0x20000000) to the hub
   instance cmdSplitter: Svc.CmdSplitter base id 0x10012000
 
+  @ Refuses commands for this computer that its dispatcher has no room for
+  instance cmdGate: Components.CommandGate base id 0x1001A000
+
+  @ Refuses commands for the payload computer that the hub has no buffers for
+  instance payloadGate: Components.CommandGate base id 0x1001B000
+
   instance hub: Svc.GenericHub base id 0x10013000
 
   # Hub messages go over a byte stream, which does not keep them apart: TCP joins and splits

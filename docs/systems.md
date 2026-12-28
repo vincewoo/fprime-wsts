@@ -395,8 +395,27 @@ of the framing components. What to get right:
   drivers do each time they connect. A UART driver does so once, when it is opened: after a failed send
   the hub stays silent.
 
-Framing keeps messages whole. It does not send lost ones again, and a burst of commands longer than the
-other computer's command dispatcher can queue still stops that computer with an assert.
+Framing keeps messages whole. It does not send lost ones again, and it does not hold back a sender.
+
+#### Bursts of commands
+
+`Svc.CommandDispatcher` takes commands and their responses on one queue. A command that finds it full is
+dropped with an event, but a response that does stops the computer with an assert. A burst longer than the queue does
+that on any computer, with a hub or without: the example's Cdh, with the framework's usual queue of 10, stopped at 11
+commands. `Svc.GenericHub` asserts too, when a burst for the other computer leaves it no buffer. And
+commands kept during an outage arrive as a burst when the other computer is back.
+
+The example's `Components.CommandGate` stands in front of each dispatcher, and in front of Cdh's hub. It lets
+20 commands wait for their responses and refuses more, with a `CommandRefused` event and a `BUSY` response.
+What to get right:
+
+- **The dispatcher's queue has room for more than the limit** (30 here). A command in progress takes one place in it at
+  most, and the dispatcher's `run` and `pingIn` calls need some too.
+- **The limit is below the dispatcher's own** (`CMD_DISPATCHER_SEQUENCER_TABLE_SIZE`, 25 in the example).
+- **Responses can be lost** with the link. After 10 seconds without one the gate no longer waits for them
+  (`ResponsesMissing`, reported with the next command), or an outage would end commanding for good.
+
+A longer sequence has to be sent at the pace of its responses.
 
 ### ID windows
 

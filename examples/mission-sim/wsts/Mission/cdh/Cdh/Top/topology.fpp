@@ -34,6 +34,8 @@ module Cdh {
     instance rateGroupDriver
     instance chronoTime
     instance cmdSplitter
+    instance cmdGate
+    instance payloadGate
     instance hub
     instance hubQueue
     instance hubFramer
@@ -103,15 +105,19 @@ module Cdh {
 
       # Commands from the ground go to this computer's dispatcher or, by opcode, to the hub
       ComCcsds.Subtopology.commandOut     -> cmdSplitter.CmdBuff[0]
-      cmdSplitter.LocalCmd[0]             -> CdhCore.Subtopology.seqCmdBuff
-      CdhCore.Subtopology.seqCmdStatus    -> cmdSplitter.seqCmdStatus[0]
+      cmdSplitter.LocalCmd[0]             -> cmdGate.cmdIn
+      cmdGate.cmdOut                      -> CdhCore.Subtopology.seqCmdBuff
+      CdhCore.Subtopology.seqCmdStatus    -> cmdGate.statusIn
+      cmdGate.statusOut                   -> cmdSplitter.seqCmdStatus[0]
       cmdSplitter.forwardSeqCmdStatus[0]  -> ComCcsds.Subtopology.cmdResponseIn
     }
 
     connections Hub {
       # Commands for the payload computer, and their responses
-      cmdSplitter.RemoteCmd[0] -> hub.cmdDispIn[0]
-      hub.cmdRespOut[0]        -> cmdSplitter.seqCmdStatus[0]
+      cmdSplitter.RemoteCmd[0] -> payloadGate.cmdIn
+      payloadGate.cmdOut       -> hub.cmdDispIn[0]
+      hub.cmdRespOut[0]        -> payloadGate.statusIn
+      payloadGate.statusOut    -> cmdSplitter.seqCmdStatus[0]
 
       # Events and telemetry from the payload computer join this computer's own
       hub.eventOut -> CdhCore.events.LogRecv

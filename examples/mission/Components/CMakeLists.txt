@@ -1,4 +1,5 @@
 add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/Adc")
+add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/CommandGate")
 add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/FpgaMonitor")
 add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/HeaterControl")
 add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/Imager")

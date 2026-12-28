@@ -28,6 +28,8 @@ Fw::MallocAllocator mallocator;
 Svc::FrameDetectors::FprimeFrameDetector hubFrames;
 
 enum TopologyConstants {
+    COMMANDS_WAITING = 20,         // commands in progress at once, on each computer
+    COMMAND_TIMEOUT_SECONDS = 10,  // without a response for so long, none is waited for
     COMM_PRIORITY = 34,
     HUB_PRIORITY = 33,
     HUB_QUEUE_DEPTH = 20,   // messages kept while the hub link is down or busy
@@ -53,6 +55,8 @@ void setupTopology(const TopologyState& state) {
     rateGroup10Hz.configure(rateGroup10HzContext);
     rateGroup1Hz.configure(rateGroup1HzContext);
     cmdSplitter.configure(PAYLOAD_BASE_OPCODE);
+    cmdGate.configure(COMMANDS_WAITING, COMMAND_TIMEOUT_SECONDS);
+    payloadGate.configure(COMMANDS_WAITING, COMMAND_TIMEOUT_SECONDS);
 
     // The hub's messages are its queue's one buffer port. Its other ports are not connected,
     // but every entry needs a depth.

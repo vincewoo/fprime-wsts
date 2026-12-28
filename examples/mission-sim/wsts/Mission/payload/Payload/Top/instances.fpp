@@ -26,8 +26,9 @@ module Payload {
     stack size Default.STACK_SIZE \
     priority 42
 
+  @ Its queue has room for the commands cmdGate lets through (20), and for its other calls
   instance cmdDisp: Svc.CommandDispatcher base id 0x20003000 \
-    queue size Default.QUEUE_SIZE \
+    queue size 30 \
     stack size Default.STACK_SIZE \
     priority 41
 
@@ -70,6 +71,9 @@ module Payload {
   # ----------------------------------------------------------------------
 
   instance hub: Svc.GenericHub base id 0x20020000
+
+  @ Refuses commands from the hub that cmdDisp has no room for
+  instance cmdGate: Components.CommandGate base id 0x20027000
 
   # Hub messages go over a byte stream, which does not keep them apart: TCP joins and splits
   # them as it likes. They travel in F Prime frames (start word, length, CRC), by the

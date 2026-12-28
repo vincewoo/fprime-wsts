@@ -113,6 +113,7 @@ D=examples/mission-sim/wsts/CdhRadio; pytest tests/e2e-radio -p fprime_wsts.pyte
 | The sandbox of the files of flight software | `SensorSim.prmDb` saves `/ram0/SensorSimPrmDb.dat`; `files.sandbox: ./wsts-files` in `cdh.yaml` puts it at `wsts/Mission/cdh/wsts-files/ram0/` (relative to the generated directory), not in the log directory | `test_files.py::test_a_saved_parameter_database_lands_in_the_sandbox` |
 | A system of several elements | `wsts-system.yaml`: two elements, their ID windows, the `hub` link | `test_system.py` |
 | A hub with framing, over a link that merges messages as TCP does | `connections Hub` of both topologies (`Svc.ComQueue`, `Svc.FprimeFramer`, `Svc.ComStub`, `Svc.FrameAccumulator`, `Svc.FprimeDeframer`, `Svc.PassThroughRouter`); `merge_messages` of the `hub` link | `test_lockstep.py` (merged messages), `test_system.py` (failed sends) |
+| Bursts of commands held off | `Components.CommandGate`: `cmdGate` on both computers, `payloadGate` in front of Cdh's hub ([Bursts of commands](../docs/systems.md#bursts-of-commands)) | `test_system.py` (a burst, responses that never come) |
 | Faults on a link and on an element's endpoint | the `hub` link; `payload.hubDriver` | `test_system.py` |
 | Pause, resume and time scale | each element, and the whole system | `test_system.py`, `test_cdh.py`, `test_payload.py` |
 | Faults, injection, GPIO, I2C registers, model parameters | from the bridge and as `wstsControl` commands through the GDS | `test_payload.py`, `test_cdh.py` |

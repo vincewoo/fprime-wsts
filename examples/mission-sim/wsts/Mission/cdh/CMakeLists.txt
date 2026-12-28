@@ -108,6 +108,7 @@ add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/WstsAdapted/SimTelemetry")
 add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/WstsAdapted/EndpointControl")
 set(WSTS_FLIGHT_PROJECT "${CMAKE_CURRENT_LIST_DIR}/../../../../mission")
 add_fprime_subdirectory("${WSTS_FLIGHT_PROJECT}/Cdh/Heartbeat")
+add_fprime_subdirectory("${WSTS_FLIGHT_PROJECT}/Components/CommandGate")
 add_fprime_subdirectory("${WSTS_FLIGHT_PROJECT}/config/project")
 
 # Configuration overrides of the simulation: registered after the flight project's, so that

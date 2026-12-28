@@ -33,6 +33,8 @@ Fw::MallocAllocator mallocator;
 Svc::FrameDetectors::FprimeFrameDetector hubFrames;
 
 enum TopologyConstants {
+    COMMANDS_WAITING = 20,         // commands in progress at once: cmdDisp's queue has room for them
+    COMMAND_TIMEOUT_SECONDS = 10,  // without a response for so long, none is waited for
     HUB_PRIORITY = 33,
     HUB_QUEUE_DEPTH = 150,  // messages kept while the hub link is down or busy
     HUB_STORE_SIZE = 4096,  // received bytes in which hub frames are looked for
@@ -89,6 +91,7 @@ void setupTopology(const TopologyState& state) {
     rateGroupDriver.configure(rateGroupDivisors);
     rateGroup10Hz.configure(rateGroup10HzContext);
     rateGroup1Hz.configure(rateGroup1HzContext);
+    cmdGate.configure(COMMANDS_WAITING, COMMAND_TIMEOUT_SECONDS);
 
     Svc::BufferManager::BufferBins bins;
     (void)std::memset(&bins, 0, sizeof(bins));

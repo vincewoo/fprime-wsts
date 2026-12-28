@@ -7,6 +7,8 @@ WSTS. One GDS is connected to `Cdh` with the merged dictionary.
 
 import time
 
+import pytest
+
 from conftest import QUIET, T, channels_seen, events_seen
 
 
@@ -151,6 +153,37 @@ def test_failed_sends_do_not_end_the_hub_link(gds, wsts_system):
     gds.send_command("Payload.instrument.TAKE_SAMPLE", [4])
     gds.assert_event("Payload.instrument.SampleTaken", timeout=T)
     gds.assert_telemetry("Payload.instrument.Uptime", timeout=T)
+
+
+@pytest.mark.parametrize("command", ["CdhCore.cmdDisp.CMD_NO_OP", "Payload.cmdDisp.CMD_NO_OP"])
+def test_a_burst_of_commands_does_not_stop_a_computer(gds, wsts_system, command):
+    """Svc.CommandDispatcher asserts when a response finds its queue full: before Components.CommandGate, a
+    burst longer than the queue stopped Cdh, and could stop Payload"""
+    for _ in range(100):
+        gds.send_command(command)
+    time.sleep(QUIET)
+    for element in ("cdh", "payload"):
+        assert wsts_system[element].status()["endpoints"]
+    gds.clear_histories()
+    gds.send_command(command)
+    gds.assert_event(command.replace("CMD_NO_OP", "NoOpReceived"), timeout=T)
+
+
+def test_commands_without_responses_are_refused_and_then_given_up(gds, wsts_system):
+    """Cdh lets 20 commands wait for Payload's responses. It refuses the next ones, until none has been
+    answered for 10 seconds"""
+    wsts_system.fault_set("hub", "drop", direction="a_to_b")
+    for _ in range(25):
+        gds.send_command("Payload.instrument.TAKE_SAMPLE", [5])
+    gds.assert_event("Cdh.payloadGate.CommandRefused", timeout=T)
+    # Cdh's own commands have a gate of their own
+    gds.send_and_assert_command("CdhCore.cmdDisp.CMD_NO_OP", timeout=T)
+    wsts_system.fault_clear("hub")
+    time.sleep(10.5)
+    gds.clear_histories()
+    gds.send_command("Payload.instrument.TAKE_SAMPLE", [6])
+    gds.assert_event("Cdh.payloadGate.ResponsesMissing", timeout=T)
+    gds.assert_event("Payload.instrument.SampleTaken", timeout=T)
 
 
 def test_wsts_commands_reach_the_remote_element(gds, wsts_system):

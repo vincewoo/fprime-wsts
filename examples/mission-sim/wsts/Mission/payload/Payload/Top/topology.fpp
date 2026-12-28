@@ -23,6 +23,7 @@ module Payload {
     instance rateGroup10Hz
     instance rateGroup1Hz
     instance cmdDisp
+    instance cmdGate
     instance fpga
     instance posixTime
     instance rateGroupDriver
@@ -90,8 +91,10 @@ module Payload {
 
     connections Hub {
       # Commands from the Cdh computer, and their responses
-      hub.cmdDispOut[0]       -> cmdDisp.seqCmdBuff[0]
-      cmdDisp.seqCmdStatus[0] -> hub.cmdRespIn[0]
+      hub.cmdDispOut[0]       -> cmdGate.cmdIn
+      cmdGate.cmdOut          -> cmdDisp.seqCmdBuff[0]
+      cmdDisp.seqCmdStatus[0] -> cmdGate.statusIn
+      cmdGate.statusOut       -> hub.cmdRespIn[0]
 
       hub.allocate   -> bufferManager.bufferGetCallee
       hub.deallocate -> bufferManager.bufferSendIn
