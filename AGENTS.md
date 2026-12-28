@@ -348,7 +348,11 @@ version, unset `JAVA_HOME` so the bundled JRE is used.
 - Merged messages (`merge_messages`, `LinkInbox::reads`): the receiving end of a `bytestream` link joins
   what is due into reads of at most `read_size` (the surrogate's `chunk`), as TCP does. In lockstep that is all
   that is due at a tick, and each read is followed by `settleDelivery()`. A link that has the key, true or
-  false, is registered as the model `link.<name>`. The example has it `false`: its hubs have no framing.
+  false, is registered as the model `link.<name>`. The example has it `false`, and its hubs
+  do not need it so: their messages travel in F´ frames (`docs/systems.md`, "Framing a hub"). `survey.bytestream_role`
+  tells such a hub from a ground link, which has the same components, by the hub's driver ports.
+- `SimByteStream` in place of a socket driver (its topology code calls `configure()`) reports `ready` again two
+  ticks after a send that failed, as the driver does when it has connected again: `Svc.ComStub` sends nothing before.
 - `I2C_ANY_ADDRESS` (`address: any`): the device for the addresses of an endpoint that have none.
 - `Bus` counts traffic per endpoint and per I2C address or register offset in `emit()`
   (`traffic()`, the bridge's `bus_stats`, `status --bus`, `final_status.bus_traffic`). A record

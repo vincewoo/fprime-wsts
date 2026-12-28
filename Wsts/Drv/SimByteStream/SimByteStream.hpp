@@ -57,6 +57,7 @@ class SimByteStream final : public SimByteStreamComponentBase {
     //! Stand-ins for the set-up calls of the socket drivers (TcpClient, TcpServer, Udp)
     template <typename... Args>
     Drv::SocketIpStatus configure(Args&&...) {
+        m_socket = true;
         return Drv::SOCK_SUCCESS;
     }
     template <typename... Args>
@@ -83,12 +84,18 @@ class SimByteStream final : public SimByteStreamComponentBase {
     void run_handler(FwIndexType portNum, U32 context) override;
 
     void signalReady();
+    //! At each tick: report ready again some ticks after a socket driver's send failed
+    void reconnect();
     //! Deliver bytes arriving from the simulated device to flight software
     void receive(const Bytes& data);
 
     std::string m_endpoint;
     FwSizeType m_chunk;
     std::atomic<bool> m_ready;
+    //! Stands in for a socket driver, which connects again after a failed send
+    std::atomic<bool> m_socket;
+    //! Ticks until the connection is up again; 0 while it is
+    std::atomic<U32> m_reconnectTicks;
     Os::Mutex m_receiveLock;
 };
 

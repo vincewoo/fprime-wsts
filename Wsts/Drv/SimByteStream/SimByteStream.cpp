@@ -8,16 +8,20 @@
 #include <cstring>
 
 #include <Wsts/Core/Bus.hpp>
+#include <Wsts/Core/Control.hpp>
 
 namespace Wsts {
 
 namespace {
 //! Marks buffers this component allocated itself (allocate port not connected)
 const U32 OWN_BUFFER_CONTEXT = 0x53534542;
+//! A whole tick at least passes before a connection is back, so that flight software has taken
+//! in that the send failed when it hears that the driver is ready
+const U32 RECONNECT_TICKS = 2;
 }  // namespace
 
 SimByteStream::SimByteStream(const char* compName)
-    : SimByteStreamComponentBase(compName), m_chunk(1024), m_ready(false) {}
+    : SimByteStreamComponentBase(compName), m_chunk(1024), m_ready(false), m_socket(false), m_reconnectTicks(0) {}
 
 SimByteStream::~SimByteStream() {
     if (!m_endpoint.empty()) {
@@ -35,10 +39,17 @@ void SimByteStream::wstsBind(const char* endpoint, const char* options) {
         }
     }
     Bus::get().bindByteStream(m_endpoint, [this](const Bytes& data) { this->receive(data); });
+    Control::get().addTickListener([this](std::uint64_t, bool) { this->reconnect(); });
 }
 
 void SimByteStream::signalReady() {
     if (!m_ready.exchange(true) && this->isConnected_ready_OutputPort(0)) {
+        this->ready_out(0);
+    }
+}
+
+void SimByteStream::reconnect() {
+    if (m_reconnectTicks.load() > 0 && m_reconnectTicks.fetch_sub(1) == 1 && this->isConnected_ready_OutputPort(0)) {
         this->ready_out(0);
     }
 }
@@ -52,8 +63,13 @@ Drv::ByteStreamStatus SimByteStream::send_handler(FwIndexType portNum, Fw::Buffe
     if (status == 0) {
         return Drv::ByteStreamStatus::OP_OK;
     }
-    return (status == Drv::ByteStreamStatus::SEND_RETRY) ? Drv::ByteStreamStatus::SEND_RETRY
-                                                         : Drv::ByteStreamStatus::OTHER_ERROR;
+    if (status == Drv::ByteStreamStatus::SEND_RETRY) {
+        return Drv::ByteStreamStatus::SEND_RETRY;
+    }
+    if (m_socket.load()) {
+        m_reconnectTicks.store(RECONNECT_TICKS);
+    }
+    return Drv::ByteStreamStatus::OTHER_ERROR;
 }
 
 void SimByteStream::recvReturnIn_handler(FwIndexType portNum, Fw::Buffer& fwBuffer) {
