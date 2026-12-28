@@ -47,7 +47,8 @@ You can go straight to [your own flight project](../user-guide/simulation-projec
 everything a simulation is built from. `fprime-wsts init` adds the toolkit to your simulation project as
 a git submodule, at the commit the package was built from.
 
-To update, run the same command with `--force-reinstall --no-deps`. That changes the command on your
+To update, run the same command with `--no-cache-dir --force-reinstall --no-deps` (pip may otherwise reuse
+the archive it downloaded before). That changes the command on your
 path. Each simulation project stays on
 [the toolkit it pins](../user-guide/simulation-project.md#the-toolkit-submodule) until you move that.
 
