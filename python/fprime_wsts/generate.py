@@ -2174,15 +2174,22 @@ def render_setup(plan: Plan, manifest: Manifest, topology_header: str) -> str:
         branches = (("branches", ",".join(link.end.branches)),) if link.master else ()
         timing = tuple((key, str(value)) for key, value in link.end.timing.items() if key != "collisions")
         line = (("line", link.end.line),) if link.end.line else ()
+        merging = ()
+        if link.end.merge_messages is not None:
+            # A read of the flight driver's is at most what its surrogate hands on at once
+            chunk = next((found.group(1) for sub in plan.substitutions if sub.endpoint == link.endpoint
+                          and (found := re.search(r"chunk=(\w+)", sub.options or ""))), None)
+            merging = (*((("read_size", chunk),) if chunk else ()),
+                       ("merge_messages", str(link.end.merge_messages).lower()))
         for key, value in (("endpoint", link.endpoint), ("link", link.end.link), ("role", link.end.role), *branches,
-                           *timing, *line):
+                           *timing, *line, *merging):
             lines.append(
                 f"    configure({name}, Wsts::configureModel(&{var}, {_cpp_string(key)}, {_cpp_string(value)}), {_cpp_string(key)});"
             )
         attach = "attachGpio" if link.kind == "gpio" else "attachByteStream"
         lines.append(f"    Wsts::Bus::get().{attach}({_cpp_string(link.endpoint)}, &{var});")
-        if link.end.timing:
-            # model_set changes its timing during a run
+        if link.end.timing or merging:
+            # model_set changes its timing, and whether it merges messages, during a run
             lines.append(f"    Wsts::registerModel({_cpp_string(link.model_name)}, &{var});")
     if plan.ground_relay:
         endpoint = _cpp_string(plan.ground_relay.endpoint)
@@ -2455,7 +2462,8 @@ def build_report(plan: Plan, model: fpp.Model, manifest: Manifest, libraries: Di
                  # Only for a bus, so that reports of other links are unchanged
                  **({"kind": "bus"} if link.kind == "bus" else {}),
                  **({"branches": link.registered} if link.master else {}),
-                 **({"timing": link.end.timing} if link.end.timing else {})}
+                 **({"timing": link.end.timing} if link.end.timing else {}),
+                 **({"merge_messages": link.end.merge_messages} if link.end.merge_messages is not None else {})}
                 for link in plan.links
             ],
         }
@@ -2725,7 +2733,8 @@ def render_report(report: dict) -> str:
             where = (f"`{link['instance']}` (endpoint `{link['endpoint']}`" if link["instance"]
                      else f"endpoint `{link['endpoint']}` (declared in `gpio_endpoints`")
             timing = f". Timing: {describe_timing(link['timing'])}" if link.get("timing") else ""
-            lines.append(f"- `{link['link']}`: {where}, {link['role']}s) to `{link['peer']}`{timing}")
+            merging = ". Merges messages, as a TCP connection does" if link.get("merge_messages") else ""
+            lines.append(f"- `{link['link']}`: {where}, {link['role']}s) to `{link['peer']}`{timing}{merging}")
         if not report["links"]:
             lines.append("- none")
     if report.get("simulators"):

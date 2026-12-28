@@ -250,7 +250,7 @@ std::string LinkInbox::deliverDue(const std::string& link,
             m_messages.pop_front();
         }
     }
-    for (Message& message : due) {
+    for (Message& message : this->reads(std::move(due))) {
         deliver(message.data, message.stamp, true);
         Control::get().settleDelivery();
     }
@@ -259,20 +259,51 @@ std::string LinkInbox::deliverDue(const std::string& link,
 
 void LinkInbox::deliverArrived(const Deliver& deliver) {
     while (true) {
-        Message message;
+        std::deque<Message> arrived;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             // Lockstep: held for the tick it belongs to. Decided under the lock, so that the end
             // of lockstep, which delivers what is held, misses nothing.
-            if (Control::get().lockstep() || m_messages.empty() ||
-                m_messages.front().stamp.hostNs > hostMonotonicNs()) {
-                return;
+            const bool merging = m_readSize.load() > 0;
+            while (!Control::get().lockstep() && !m_messages.empty() &&
+                   m_messages.front().stamp.hostNs <= hostMonotonicNs()) {
+                arrived.push_back(std::move(m_messages.front()));
+                m_messages.pop_front();
+                if (!merging) {
+                    break;  // one at a time
+                }
             }
-            message = std::move(m_messages.front());
-            m_messages.pop_front();
         }
-        deliver(message.data, message.stamp, false);
+        if (arrived.empty()) {
+            return;
+        }
+        for (Message& message : this->reads(std::move(arrived))) {
+            deliver(message.data, message.stamp, false);
+        }
     }
+}
+
+std::deque<LinkInbox::Message> LinkInbox::reads(std::deque<Message> messages) const {
+    const std::size_t readSize = m_readSize.load();
+    if (readSize == 0) {
+        return messages;
+    }
+    std::deque<Message> reads;
+    for (const Message& message : messages) {
+        std::size_t taken = 0;
+        while (taken < message.data.size()) {
+            if (reads.empty() || reads.back().data.size() >= readSize) {
+                reads.push_back(Message{message.stamp, Bytes()});
+            }
+            Message& read = reads.back();
+            const std::size_t size = std::min(readSize - read.data.size(), message.data.size() - taken);
+            const auto from = message.data.begin() + static_cast<Bytes::difference_type>(taken);
+            read.data.insert(read.data.end(), from, from + static_cast<Bytes::difference_type>(size));
+            read.stamp = message.stamp;
+            taken += size;
+        }
+    }
+    return reads;
 }
 
 std::chrono::nanoseconds LinkInbox::untilNext(std::chrono::nanoseconds longest) const {

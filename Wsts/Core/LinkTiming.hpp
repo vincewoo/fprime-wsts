@@ -20,11 +20,13 @@
 // are of the host's monotonic clock, which every process on it shares, and durations are divided
 // by the rate the simulation runs at.
 //
-// A message is delivered whole, when its last byte has arrived.
+// A message is delivered whole, when its last byte has arrived. A link may be told to merge messages
+// instead (LinkInbox::merge), as a TCP connection does: what has arrived is then one run of bytes.
 // ======================================================================
 #ifndef WSTS_CORE_LINKTIMING_HPP
 #define WSTS_CORE_LINKTIMING_HPP
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -101,6 +103,12 @@ class LinkInbox {
     //! Hands a message to flight software. `simulated`: the clock its stamp is read on.
     using Deliver = std::function<void(Bytes& data, const LinkStamp& stamp, bool simulated)>;
 
+    //! Merge messages (0, the default: do not): those that have arrived by the time they are
+    //! delivered are handed on as one run of bytes, cut into reads of at most this many. Where one
+    //! message ends and the next begins is lost, and a cut may fall inside one, as on a TCP
+    //! connection. May change while the link runs.
+    void merge(std::size_t readSize) { m_readSize.store(readSize); }
+
     //! A message came in from the other end
     void put(const LinkStamp& stamp, Bytes data);
     std::uint64_t received() const;
@@ -121,6 +129,10 @@ class LinkInbox {
         LinkStamp stamp;
         Bytes data;
     };
+    //! The reads these messages make: themselves, unless they are merged
+    std::deque<Message> reads(std::deque<Message> messages) const;
+
+    std::atomic<std::size_t> m_readSize{0};  //!< 0: messages are not merged
     mutable std::mutex m_mutex;
     std::condition_variable m_arrived;
     std::deque<Message> m_messages;  //!< in the order they were sent in, and so of their arrival

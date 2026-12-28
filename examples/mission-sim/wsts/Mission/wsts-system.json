@@ -39,7 +39,8 @@
         "element": "payload",
         "instance": "Payload.hubDriver",
         "endpoint": "hubDriver"
-      }
+      },
+      "merge_messages": false
     }
   ],
   "dynamics": [

@@ -284,6 +284,9 @@ splitters and their opcode base, each deployment's ID range.
   the user wants to test time-outs, throughput or bus contention, and give them as `baud` and
   `latency_ms` (`docs/systems.md`, "Link timing"). The survey's set-up lines often show a UART's
   baud rate. For a first bring-up leave them out.
+- **Merging messages.** A link keeps each send whole; TCP does not. Where a hub runs over TCP, suggest
+  `merge_messages: true` on the link once the system runs (`docs/systems.md`, "Merging messages"): it
+  shows whether framing is missing between the hub and the driver.
 - **Other kinds of link.** A discrete wire is `kind: gpio`, connectionless messages
   `kind: datagram`, one master and several boards on a shared line `kind: bus`.
 

@@ -321,6 +321,40 @@ system manifest to start from.
 ([reference](reference.md#simulation-telemetry)). They are of what one element sends: the load of
 a half-duplex bus is the sum over its ends, and the master's is the same on each of its branches.
 
+#### Merging messages
+
+A link delivers each send as a read of its own. A TCP connection does not: what was sent in quick
+succession may come in one read, and a read may end inside a message. Flight software that takes a
+read for a message works on the link and loses data in flight. F´'s `Svc.GenericHub` is an example: on
+`Drv.TcpClient` and `Drv.TcpServer` with only a `Drv.ByteStreamBufferAdapter` between, it discards
+a read that holds two messages, without a warning. To find out, have the link merge messages:
+
+```yaml
+links:
+  - name: hub
+    a: cdh.hubDriver
+    b: payload.hubDriver
+    merge_messages: true
+```
+
+What has arrived by the time it is delivered is then one run of bytes, handed on in reads of at most
+the surrogate's `chunk` (1024 bytes by default). No byte is lost or reordered, so flight software with
+framing between the hub and the driver does not notice.
+
+- **In lockstep** everything that arrives between two of the receiver's ticks is merged, the same in every
+  run. That is more than TCP usually merges, and nothing it may not do.
+- **In real time** what is there when the link looks is merged, so how much depends on the host. In the
+  example nearly every message shared a read, where the flight TCP drivers on one machine merged about three
+  in four. So a run shows whether flight software copes, not what share of its data it would lose.
+- **Faults and recordings** at the receiving end see the merged reads: a `drop` with `count=1` there loses a whole
+  read. The counts of messages sent and received stay those of the sends.
+
+`merge_messages: false` is the default behaviour, and lets a run change it:
+`system.set_link_merging("hub")` turns merging on in both directions, `set_link_merging("hub", False)` off
+(`model_set` of `merge_messages` on the model `link.<name>` does the same for what one element receives).
+Without the key it cannot be changed during a run. It is for links of kind `bytestream`: a datagram
+keeps its boundaries, and on a bus it is not modelled.
+
 Links join byte streams (point to point, or a bus), GPIO discretes and datagrams. A register block is not linked
 between elements: a register interface component is replaced inside its own element, and the
 model behind it lives there (in-process, or attached through that element's bridge). Two
@@ -577,9 +611,10 @@ for the session; the `wsts_system` fixture is a `WstsSystem`, and fprime-gds's
   test of how the rest of the system reacts to a computer that has gone quiet. What it
   sends from other threads still arrives: in the example, Payload's events go straight to
   the hub, so a paused Payload still reports that it was paused.
-- **Message boundaries are kept.** Each send by flight software is delivered whole to the
+- **Message boundaries are kept** unless the link [merges messages](#merging-messages). Each send
+  by flight software is delivered whole to the
   other side (in pieces of at most the surrogate's `chunk`, 1024 bytes by default). A real
-  UART or TCP stream gives no such guarantee, so missing framing does not show up here. This is so
+  UART or TCP stream gives no such guarantee, so missing framing does not show up. This is so
   with a baud rate too: a message is late, not in pieces.
 - **No link timing unless you give it.** Without `baud` or `latency_ms`
   ([Link timing](#link-timing)) bytes arrive as fast as the host delivers them. Bytes sent while the peer is not connected are lost (in lockstep they wait

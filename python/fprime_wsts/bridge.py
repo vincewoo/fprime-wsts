@@ -924,6 +924,18 @@ class WstsSystem:
             for key, value in timing.items():
                 self[element].model_set(model, key, str(value))
 
+    def set_link_merging(self, link: str, merge: bool = True) -> None:
+        """Whether a link merges messages, as a TCP connection does, or delivers each whole, from now
+        on, in both directions. The system manifest must have `merge_messages` for the link, true or false."""
+        entry = self.links.get(link)
+        if entry is None:
+            raise BridgeError(f"no link '{link}' in this system ({', '.join(self.links) or 'none'})")
+        if entry.get("merge_messages") is None:
+            raise BridgeError(f"link '{link}' does not say whether it merges messages: give it 'merge_messages: false' "
+                              "in the system manifest, and generate and build again")
+        for side in ("a", "b"):
+            self[entry[side]["element"]].model_set(f"link.{link}", "merge_messages", "true" if merge else "false")
+
     def fault_set(self, target: str, kind: str, arg: int = 0, count: int = 0, ticks: int = 0, direction: str = "both") -> None:
         """Arm a fault on a link (by name) or on "<element>.<endpoint>" """
         element, endpoint, direction = self.resolve(target, direction)

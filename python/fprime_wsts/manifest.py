@@ -295,6 +295,14 @@ class LinkEnd:
     timing: Dict[str, object] = field(default_factory=dict)
     # A bus: the line its ends share and collide on (Wsts::LinkLine); empty when collisions are not simulated
     line: str = ""
+    # Whether messages are merged as a TCP connection does (LinkSpec.merge_messages); None: not said
+    merge_messages: Optional[bool] = None
+
+
+def describe_link(link: dict) -> str:
+    """What a link of a report or a system description does to messages, for a person; "" by default"""
+    found = [describe_timing(link["timing"])] if link.get("timing") else []
+    return ", ".join([*found, *(["merges messages"] if link.get("merge_messages") else [])])
 
 
 def describe_timing(timing: Dict[str, object]) -> str:

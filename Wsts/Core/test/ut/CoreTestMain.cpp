@@ -4265,6 +4265,70 @@ struct TimedBus : public BusOfThree {
 };
 }  // namespace
 
+TEST_F(CoreTest, ALinkThatMergesDeliversWhatHasArrivedAsOneRunOfBytes) {
+    Control& control = Control::get();
+    control.setLockstep(true);
+    Ticker ticker(10);
+    LinkedPair pair;
+    std::string value;
+    ASSERT_TRUE(pair.b.get("merge_messages", value));
+    EXPECT_EQ(value, "false") << "messages are kept whole unless it is told otherwise";
+    EXPECT_FALSE(pair.b.set("merge_messages", "yes"));
+    EXPECT_FALSE(pair.b.set("read_size", "0"));
+    ASSERT_TRUE(pair.b.set("read_size", "8") && pair.b.set("merge_messages", "true"));
+    pair.a.start();
+    pair.b.start();
+    ASSERT_TRUE(eventually([&]() { return pair.a.up() && pair.b.up(); }));
+    EXPECT_FALSE(pair.b.set("read_size", "16")) << "only before it starts";
+    takeTicks(1);
+    // Three sends before a tick: one run of 13 bytes, in reads of 8 at most, cut inside the second
+    sendAcross(pair, text("first"));
+    sendAcross(pair, text("second"));
+    sendAcross(pair, text("3."));
+    takeTicks(1);
+    ASSERT_EQ(pair.sizeAtB(), 2u);
+    EXPECT_EQ(pair.atB[0], text("firstsec"));
+    EXPECT_EQ(pair.atB[1], text("ond3."));
+    EXPECT_EQ(pair.b.received(), 3u) << "messages are counted as they were sent";
+    // One in a tick is alone, and the other direction still keeps messages whole
+    sendAcross(pair, text("alone"));
+    takeTicks(1);
+    ASSERT_EQ(pair.sizeAtB(), 3u);
+    EXPECT_EQ(pair.atB[2], text("alone"));
+    // Changed while it runs
+    ASSERT_TRUE(pair.b.set("merge_messages", "false"));
+    sendAcross(pair, text("one"));
+    sendAcross(pair, text("two"));
+    takeTicks(1);
+    ASSERT_EQ(pair.sizeAtB(), 5u);
+    EXPECT_EQ(pair.atB[4], text("two"));
+}
+
+TEST_F(CoreTest, InRealTimeALinkThatMergesLosesNoBytes) {
+    LinkedPair pair;
+    ASSERT_TRUE(pair.b.set("merge_messages", "true"));
+    pair.a.start();
+    pair.b.start();
+    ASSERT_TRUE(eventually([&]() { return pair.a.up() && pair.b.up(); }));
+    Bytes all;
+    for (int i = 0; i < 2000; i++) {
+        const Bytes message(static_cast<std::size_t>(1 + i % 90), static_cast<std::uint8_t>(i));
+        all.insert(all.end(), message.begin(), message.end());
+        EXPECT_EQ(Bus::get().byteStreamSend("linkA", message), 0);
+    }
+    Bytes got;
+    ASSERT_TRUE(eventually([&]() {
+        std::lock_guard<std::mutex> lock(pair.mutex);
+        got.clear();
+        for (const Bytes& read : pair.atB) {
+            EXPECT_LE(read.size(), 1024u);
+            got.insert(got.end(), read.begin(), read.end());
+        }
+        return got.size() >= all.size();
+    }));
+    EXPECT_EQ(got, all) << "in order";
+}
+
 TEST_F(CoreTest, ALinkWithABaudRateDeliversAMessageWhenItsLastByteHasArrived) {
     Control& control = Control::get();
     control.setLockstep(true);

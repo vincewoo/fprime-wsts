@@ -13,7 +13,8 @@
       "instance": "Payload.hubDriver",
       "endpoint": "hubDriver",
       "role": "connect",
-      "peer": "cdh.hubDriver"
+      "peer": "cdh.hubDriver",
+      "merge_messages": false
     }
   ],
   "simulators": {

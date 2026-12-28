@@ -5,6 +5,7 @@
 #include <Wsts/Core/Link.hpp>
 
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -85,6 +86,10 @@ void LinkByteStream::deliverArrived() {
 }
 
 bool LinkByteStream::get(const std::string& key, std::string& value) {
+    if (key == "merge_messages") {
+        value = m_merge.load() ? "true" : "false";
+        return true;
+    }
     return LinkTimer::isKey(key) && m_timer->get(key, value);
 }
 
@@ -92,6 +97,14 @@ bool LinkByteStream::set(const std::string& key, const std::string& value) {
     // The timing may change while the link runs: it holds for what is sent from then on
     if (LinkTimer::isKey(key)) {
         return m_timer->set(key, value);
+    }
+    if (key == "merge_messages") {
+        if (value != "true" && value != "false") {
+            return false;
+        }
+        m_merge.store(value == "true");
+        m_inbox.merge(m_merge.load() ? m_readSize : 0);
+        return true;
     }
     if (m_running.load()) {
         return false;  // the link is configured before it starts
@@ -104,6 +117,13 @@ bool LinkByteStream::set(const std::string& key, const std::string& value) {
         m_address = value;
     } else if (key == "role" && (value == "listen" || value == "connect")) {
         m_listen = (value == "listen");
+    } else if (key == "read_size") {
+        std::uint64_t size = 0;
+        if (!parseUInt(value, size) || size == 0) {
+            return false;
+        }
+        m_readSize = static_cast<std::size_t>(size);
+        m_inbox.merge(m_merge.load() ? m_readSize : 0);
     } else if (key == "line") {
         m_lineName = value;
     } else if (key == "duplex" && (value == "half" || value == "full")) {
@@ -274,6 +294,25 @@ bool LinkByteStream::readFully(int fd, std::uint8_t* data, std::size_t size) {
     return true;
 }
 
+std::size_t LinkByteStream::readMessage(int fd) {
+    std::uint8_t header[HEADER];
+    if (!this->readFully(fd, header, sizeof(header))) {
+        return 0;
+    }
+    std::uint32_t size = 0;
+    LinkStamp stamp;
+    LinkHeader::decode(header, size, stamp);
+    if (size > MAX_MESSAGE) {
+        return 0;
+    }
+    Bytes data(size);
+    if (size > 0 && !this->readFully(fd, data.data(), size)) {
+        return 0;
+    }
+    m_inbox.put(stamp, std::move(data));
+    return sizeof(header) + size;
+}
+
 void LinkByteStream::serve(int fd) {
     {
         std::lock_guard<std::mutex> lock(m_sendMutex);
@@ -293,21 +332,21 @@ void LinkByteStream::serve(int fd) {
         if (ready == 0 || (ready < 0 && errno == EINTR)) {
             continue;
         }
-        std::uint8_t header[HEADER];
-        if (!this->readFully(fd, header, sizeof(header))) {
-            break;
+        // One message, or for a link that merges all that is there now, as a read of a TCP
+        // connection takes: what comes in meanwhile is for the next one
+        int there = 0;
+        if (m_merge.load() && ::ioctl(fd, FIONREAD, &there) != 0) {
+            there = 0;
         }
-        std::uint32_t size = 0;
-        LinkStamp stamp;
-        LinkHeader::decode(header, size, stamp);
-        if (size > MAX_MESSAGE) {
-            break;
+        std::size_t taken = 0;
+        std::size_t size = 0;
+        do {
+            size = this->readMessage(fd);
+            taken += size;
+        } while (size > 0 && taken < static_cast<std::size_t>(there));
+        if (size == 0) {
+            break;  // what came before is still delivered, below
         }
-        Bytes data(size);
-        if (size > 0 && !this->readFully(fd, data.data(), size)) {
-            break;
-        }
-        m_inbox.put(stamp, std::move(data));
     }
 
     m_up.store(false);

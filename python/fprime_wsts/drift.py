@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from .fpp import WstsError
-from .manifest import describe_timing
+from .manifest import describe_link
 
 BOOTSTRAP = "import sys; from fprime_wsts.cli import main; sys.exit(main())"
 
@@ -102,6 +102,13 @@ def _change(area: str, change: str, subject: str, detail: str = "", decide: str 
 def _keyed(items: Iterable[dict], key: str, fields: Iterable[str]) -> Dict[str, tuple]:
     fields = list(fields)
     return {str(item.get(key)): tuple(item.get(f) for f in fields) for item in items or []}
+
+
+def _links(report: dict) -> Dict[str, tuple]:
+    """A report's links by name. One that does not say whether it merges messages does not"""
+    return {str(link.get("link")): (link.get("endpoint"), link.get("peer"),
+                                    {"timing": link.get("timing"), "merge_messages": bool(link.get("merge_messages"))})
+            for link in report.get("links") or []}
 
 
 def _compare(area: str, old: Dict[str, Any], new: Dict[str, Any], describe: Callable[[Any], str] = str,
@@ -200,9 +207,8 @@ def diff_reports(old: dict, new: dict) -> List[dict]:
     changes += _compare("models", _keyed(old.get("models"), "name", ("class", "endpoint", "kind", "address")),
                         _keyed(new.get("models"), "name", ("class", "endpoint", "kind", "address")),
                         lambda v: f"{v[0]} on {v[1]} ({v[2]})")
-    changes += _compare("links", _keyed(old.get("links"), "link", ("endpoint", "peer", "timing")),
-                        _keyed(new.get("links"), "link", ("endpoint", "peer", "timing")),
-                        lambda v: f"{v[0]} <-> {v[1]}" + (f" ({describe_timing(v[2])})" if v[2] else ""))
+    changes += _compare("links", _links(old), _links(new),
+                        lambda v: f"{v[0]} <-> {v[1]}" + (f" ({text})" if (text := describe_link(v[2])) else ""))
     changes += _compare("left out", _keyed(old.get("skipped"), "name", ("key", "missing")),
                         _keyed(new.get("skipped"), "name", ("key", "missing")),
                         lambda v: f"{v[0]}, {v[1]} not in the flight topology",

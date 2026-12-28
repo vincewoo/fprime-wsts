@@ -12,7 +12,7 @@ import time
 
 import pytest
 
-from conftest import T, events_seen
+from conftest import QUIET, T, events_seen
 from fprime_wsts.bridge import WstsSystem
 from fprime_wsts.runner import read_run_file
 
@@ -61,6 +61,33 @@ def test_a_command_crosses_the_hub_and_its_events_come_back_in_lockstep(gds, loc
             break
     event = gds.assert_event("Payload.instrument.SampleTaken", timeout=T)
     assert event.get_display_text().endswith("taken at gain 5")
+
+
+def test_a_link_that_merges_messages_shows_that_the_hubs_have_no_framing(gds, lockstep):
+    """As on a TCP connection (docs/systems.md, "Merging messages"): the hub takes one message a
+    read, so what Payload sends in one burst is lost when it arrives as one"""
+    def take_sample(gain):
+        gds.clear_histories()
+        taken = int(lockstep["payload"].status()["link_traffic"]["hub"]["received"])
+        gds.send_command("Payload.instrument.TAKE_SAMPLE", [gain])
+        for _ in range(50):
+            lockstep.step(seconds=0.2)
+            if lockstep["payload"].status()["link_traffic"]["hub"]["received"] > taken:
+                break
+        else:
+            pytest.fail("the command did not cross the hub")
+        lockstep.step(seconds=1.0)
+
+    lockstep.set_link_merging("hub")
+    try:
+        take_sample(6)  # alone on the link, so it arrives; its events are a burst
+        time.sleep(QUIET)
+        assert not events_seen(gds, "SampleTaken")
+    finally:
+        lockstep.set_link_merging("hub", False)
+    take_sample(7)
+    event = gds.assert_event("Payload.instrument.SampleTaken", timeout=T)
+    assert event.get_display_text().endswith("taken at gain 7")
 
 
 def test_flight_software_sets_its_clock_in_simulated_time(gds, lockstep):

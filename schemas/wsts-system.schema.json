@@ -163,6 +163,11 @@
             "default": 65536,
             "description": "Bytes that may wait for the line at an end; a message that does not fit behind them is lost whole"
           },
+          "merge_messages": {
+            "type": "boolean",
+            "default": false,
+            "description": "A bytestream link: deliver what has arrived as one run of bytes, as a TCP connection does, so that several sends may come in one read and a read may end inside one. false: each send arrives as a read of its own. Given either way, it can be changed during a run (set_link_merging)"
+          },
           "duplex": {
             "enum": [
               "half",

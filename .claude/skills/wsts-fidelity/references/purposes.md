@@ -68,11 +68,12 @@ The elements' traffic over their links, and how they behave together.
 
 | Raises | Lowers |
 |---|---|
-| Links are ideal unless the system manifest gives them timing (`timing` of a link in the inventory: `baud`, `latency_ms`; on a bus also collisions): each send arrives whole and at once. With timing it arrives whole, when its last byte would. No framing errors or partial reads unless injected as faults; a socket link's loss is not modelled. Elements keep their own time; in real time they are not synchronised, and a pause reaches them one after another; lockstep adds up to one tick of link latency. An element left out of the system (its link end silent) | Device fidelity of each element, except where a device's data crosses the link |
+| Links are ideal unless the system manifest gives them timing (`timing` of a link in the inventory: `baud`, `latency_ms`; on a bus also collisions): each send arrives whole and at once. With timing it arrives whole, when its last byte would. No framing errors or partial reads unless injected as faults or the link has `merge_messages: true`, which merges sends as a TCP connection does; a socket link's loss is not modelled. Elements keep their own time; in real time they are not synchronised, and a pause reaches them one after another; lockstep adds up to one tick of link latency. An element left out of the system (its link end silent) | Device fidelity of each element, except where a device's data crosses the link |
 
 Questions: what does the integration test check (message flow, timing between elements,
 recovery from a link drop)? Are link faults part of it (`fault_set` on a link by name)?
 Does any requirement depend on latency or bandwidth on the link? Then it needs `baud` and `latency_ms`.
+Is the real link TCP or a UART? Then a run with `merge_messages: true` shows whether framing is missing.
 
 ## Training and demonstrations
 

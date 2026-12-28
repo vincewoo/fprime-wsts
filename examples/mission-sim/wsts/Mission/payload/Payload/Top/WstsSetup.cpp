@@ -83,7 +83,9 @@ void setup() {
     configure("link hub", Wsts::configureModel(&link_hub, "endpoint", "hubDriver"), "endpoint");
     configure("link hub", Wsts::configureModel(&link_hub, "link", "hub"), "link");
     configure("link hub", Wsts::configureModel(&link_hub, "role", "connect"), "role");
+    configure("link hub", Wsts::configureModel(&link_hub, "merge_messages", "false"), "merge_messages");
     Wsts::Bus::get().attachByteStream("hubDriver", &link_hub);
+    Wsts::registerModel("link.hub", &link_hub);
 
     ::Payload::wstsControl.wstsBind("", "");
 

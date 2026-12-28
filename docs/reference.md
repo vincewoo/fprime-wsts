@@ -854,6 +854,8 @@ links:
     latency_ms: 2.5              # propagation; the only one a gpio link takes,
     tx_buffer: 65536             # bytes that may wait for the line at an end before a message is lost
                                  # (a bus also: duplex: half or full, collisions: true or false)
+    merge_messages: false        # true: several sends may come in one read, as on a TCP connection; bytestream links
+                                 # only (see "Merging messages" in systems.md)
 ```
 
 An instance at the end of a link is substituted even if no catalog entry replaces its

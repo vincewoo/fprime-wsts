@@ -395,7 +395,9 @@ lockstep too, step the system in the background while they wait, as the `conduct
   the rest of the system reacts to a computer that has gone quiet. What it sends from
   other threads (events through a hub, for instance) still arrives.
 - **Message boundaries are kept.** Each send is delivered whole to the other side, which a
-  real UART or TCP stream does not guarantee; missing framing does not show up here.
+  real UART or TCP stream does not guarantee, so missing framing does not show up. Give the link
+  `merge_messages: true` to merge messages as TCP does ([Merging messages](../systems.md#merging-messages)):
+  worth a run for any hub over TCP.
 - **No link timing unless you give it** (`baud`, `latency_ms`, above). Bytes sent while the peer is not
   connected are lost. In lockstep a link's bytes arrive at the receiver's next tick.
 - **A datagram link** (`kind: datagram`) keeps message boundaries by construction: one
