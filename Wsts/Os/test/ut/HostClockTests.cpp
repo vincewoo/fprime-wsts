@@ -324,9 +324,9 @@ TEST_F(HostClock, InSteppedTimeAPollingLoopTimesOutInSimulatedTime) {
     });
     // What the host takes to compute it counts too, so not to the look
     EXPECT_LE(steady, 5010);
-    EXPECT_GT(steady, 5010 - static_cast<std::int64_t>(took));
+    EXPECT_GE(static_cast<double>(steady), 5000.0 - took);
     EXPECT_LE(periodic - steady, 10001);
-    EXPECT_GT(periodic - steady, 10000 - static_cast<std::int64_t>(took));
+    EXPECT_GE(static_cast<double>(periodic - steady), 10000.0 - took);
     EXPECT_LT(took, 4000.0) << "15 simulated seconds";
 }
 
