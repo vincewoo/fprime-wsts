@@ -369,6 +369,11 @@ it. Events, telemetry and commands of every element are then available under the
 names (`Payload.instrument.TAKE_SAMPLE`, `Cdh.wstsControl.SIM_PAUSE`,
 `Payload.wstsControl.FAULT_SET`, ...).
 
+A name that two elements both use, as two that instantiate the same subtopology do, is prefixed with
+each one's deployment: `Cdh.CdhCore.cmdDisp.CMD_NO_OP` and `Payload.CdhCore.cmdDisp.CMD_NO_OP`. Their
+IDs must differ: the merge stops at an ID that two different items use. The merge tool of F´ v4.3 cannot do this:
+the toolkit runs that of v4.4, which it includes, in its place.
+
 The merge needs every dictionary to come from the same project and framework versions
 (`projectVersion` and `frameworkVersion` in their metadata); `build` warns and `run --gds`
 stops when they differ. The project version is that of the simulation project the elements are

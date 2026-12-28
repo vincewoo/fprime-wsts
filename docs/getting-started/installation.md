@@ -128,13 +128,8 @@ The path is that of the F´ checkout of your flight project. `fprime-wsts genera
 runtime on the `PATH`, which the FPP tools of v4.3 do not bring with them
 (`sudo apt install default-jre-headless`).
 
-Two things differ from v4.4:
-
-- `Os::RawTime` always reads the wall clock: v4.3 has no other source for it on Linux.
-- The GDS of v4.3 cannot merge dictionaries in which two elements of a system use the same name, as two
-  that instantiate the same subtopology do, and of the [`merge` options](../systems.md#running-a-system)
-  it only knows `--permissive`. Leave one of the elements out with
-  [`gds: false`](../systems.md#elements-the-gds-does-not-decode).
+One thing differs from v4.4: `Os::RawTime` always reads the wall clock, since v4.3 has no other source for it
+on Linux.
 
 ## Next
 
