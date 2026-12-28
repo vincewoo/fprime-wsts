@@ -3,7 +3,8 @@ module CdhCoreConfig {
     constant BASE_ID = MissionIds.CDH_CORE
     
     module QueueSizes {
-        constant cmdDisp     = 10
+        @ Room for the commands cmdGate lets through (20), and for the dispatcher's other calls
+        constant cmdDisp     = 30
         constant events      = 10
         constant tlmSend     = 10
         constant $health     = 25

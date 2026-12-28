@@ -379,24 +379,49 @@ hub <- PassThroughRouter <- FprimeDeframer <- FrameAccumulator <- ComStub <- dri
 
 Each message travels in a frame with a start word, its length and a CRC, 12 bytes in all. The accumulator
 finds the frames whatever reads they came in, and a damaged one is dropped alone. No component of the
-project's own is needed: `ComQueue` and `PassThroughRouter` also turn the hub's buffer ports into the ports
+project's own is needed for that: `ComQueue` and `PassThroughRouter` also turn the hub's buffer ports into the ports
 of the framing components. What to get right:
 
 - **`ComQueue`'s depth holds the largest burst.** It sends one message at a time and drops what does not
   fit, with a `QueueOverflow` event. Payload reports about a hundred messages in its 1 Hz tick, the
   simulation's own telemetry included, so its queue is 150 deep.
-- **There are many more buffers than that.** A waiting message holds one, and `GenericHub` asserts when it
-  gets none. When the peer goes away, a send in `Drv.TcpClient` blocks for a second while it tries to
-  connect, and messages pile up behind it: with 250 buffers Payload stopped two seconds after Cdh did,
-  with 500 it runs on and reports again once Cdh is back.
-- **The queue of `ComQueue`'s task has room for every buffer.** The status of each send comes back through
-  it, and `ComQueue` asserts when it is full.
+- **The messages that wait have a limit.** A waiting message holds a buffer, and `GenericHub` asserts when it
+  gets none. When the peer goes away, or hangs with its connection open, a send blocks for a second at a time and
+  messages pile up in front of `ComQueue`'s task, where its depth does not count. No number of buffers is enough
+  for a peer that hangs: with 500 Payload stopped seconds after the socket was full. The example's
+  `Components.HubGuard`, between the hub and `ComQueue`, lets 170 messages wait on Payload and drops the rest.
+- **There are more buffers than the limit**, for the framing and for the other users of the pool (200 on Payload),
+  and the queue of `ComQueue`'s task has room for more messages than the limit (180). The status of
+  each send comes back through that queue, and `ComQueue` asserts when it is full.
+- **A send that times out loses a message, not the link.** After ten time-outs `ComStub` waits for the driver's
+  `ready`, which comes with a new connection only. When a peer that hung goes on, the old connection is still open, and
+  the hub would stay silent. `HubGuard` also stands between `ComStub` and the driver, and reports a send that timed
+  out as done. It counts what was lost in a `MessagesLost` event once there is room again.
 - **`ComQueue` waits while the link is down.** It sends again when the driver reports `ready`, which socket
   drivers do each time they connect. A UART driver does so once, when it is opened: after a failed send
   the hub stays silent.
 
-Framing keeps messages whole. It does not send lost ones again, and a burst of commands longer than the
-other computer's command dispatcher can queue still stops that computer with an assert.
+Framing keeps messages whole. It does not send lost ones again, and it does not hold back a sender.
+
+#### Bursts of commands
+
+`Svc.CommandDispatcher` takes commands and their responses on one queue. A command that finds it full is
+dropped with an event, but a response that does stops the computer with an assert. A burst longer than the queue does
+that on any computer, with a hub or without: the example's Cdh, with the framework's usual queue of 10, stopped at 11
+commands. `Svc.GenericHub` asserts too, when a burst for the other computer leaves it no buffer. And
+commands kept during an outage arrive as a burst when the other computer is back.
+
+The example's `Components.CommandGate` stands in front of each dispatcher, and in front of Cdh's hub. It lets
+20 commands wait for their responses and refuses more, with a `CommandRefused` event and a `BUSY` response.
+What to get right:
+
+- **The dispatcher's queue has room for more than the limit** (30 here). A command in progress takes one place in it at
+  most, and the dispatcher's `run` and `pingIn` calls need some too.
+- **The limit is below the dispatcher's own** (`CMD_DISPATCHER_SEQUENCER_TABLE_SIZE`, 25 in the example).
+- **Responses can be lost** with the link. After 10 seconds without one the gate no longer waits for them
+  (`ResponsesMissing`, reported with the next command), or an outage would end commanding for good.
+
+A longer sequence has to be sent at the pace of its responses.
 
 ### ID windows
 

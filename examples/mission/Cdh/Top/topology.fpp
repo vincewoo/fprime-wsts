@@ -27,7 +27,10 @@ module Cdh {
     instance rateGroupDriver
     instance chronoTime
     instance cmdSplitter
+    instance cmdGate
+    instance payloadGate
     instance hub
+    instance hubGuard
     instance hubQueue
     instance hubFramer
     instance hubCom
@@ -89,15 +92,19 @@ module Cdh {
 
       # Commands from the ground go to this computer's dispatcher or, by opcode, to the hub
       ComCcsds.Subtopology.commandOut     -> cmdSplitter.CmdBuff[0]
-      cmdSplitter.LocalCmd[0]             -> CdhCore.Subtopology.seqCmdBuff
-      CdhCore.Subtopology.seqCmdStatus    -> cmdSplitter.seqCmdStatus[0]
+      cmdSplitter.LocalCmd[0]             -> cmdGate.cmdIn
+      cmdGate.cmdOut                      -> CdhCore.Subtopology.seqCmdBuff
+      CdhCore.Subtopology.seqCmdStatus    -> cmdGate.statusIn
+      cmdGate.statusOut                   -> cmdSplitter.seqCmdStatus[0]
       cmdSplitter.forwardSeqCmdStatus[0]  -> ComCcsds.Subtopology.cmdResponseIn
     }
 
     connections Hub {
       # Commands for the payload computer, and their responses
-      cmdSplitter.RemoteCmd[0] -> hub.cmdDispIn[0]
-      hub.cmdRespOut[0]        -> cmdSplitter.seqCmdStatus[0]
+      cmdSplitter.RemoteCmd[0] -> payloadGate.cmdIn
+      payloadGate.cmdOut       -> hub.cmdDispIn[0]
+      hub.cmdRespOut[0]        -> payloadGate.statusIn
+      payloadGate.statusOut    -> cmdSplitter.seqCmdStatus[0]
 
       # Events and telemetry from the payload computer join this computer's own
       hub.eventOut -> CdhCore.events.LogRecv
@@ -106,17 +113,20 @@ module Cdh {
       hub.allocate   -> ComCcsds.Subtopology.commsBufferGetCallee
       hub.deallocate -> ComCcsds.Subtopology.commsBufferSendIn
 
-      # Hub -> queue -> framer -> Ethernet driver. Each buffer goes back the way it came, and
+      # Hub -> guard -> queue -> framer -> guard -> Ethernet driver. Each buffer goes back the way it came, and
       # the status of each send lets the queue send the next message.
-      hub.toBufferDriver          -> hubQueue.bufferQueueIn[0]
-      hubQueue.bufferReturnOut[0] -> hub.toBufferDriverReturn
+      hub.toBufferDriver          -> hubGuard.messageIn
+      hubGuard.messageOut         -> hubQueue.bufferQueueIn[0]
+      hubQueue.bufferReturnOut[0] -> hubGuard.messageReturnIn
+      hubGuard.messageReturnOut   -> hub.toBufferDriverReturn
       hubQueue.dataOut            -> hubFramer.dataIn
       hubFramer.dataReturnOut     -> hubQueue.dataReturnIn
       hubFramer.comStatusOut      -> hubQueue.comStatusIn
       hubFramer.dataOut           -> hubCom.dataIn
       hubCom.dataReturnOut        -> hubFramer.dataReturnIn
       hubCom.comStatusOut         -> hubFramer.comStatusIn
-      hubCom.drvSendOut           -> hubDriver.$send
+      hubCom.drvSendOut           -> hubGuard.sendIn
+      hubGuard.sendOut            -> hubDriver.$send
       hubDriver.ready             -> hubCom.drvConnected
       hubFramer.bufferAllocate    -> ComCcsds.Subtopology.commsBufferGetCallee
       hubFramer.bufferDeallocate  -> ComCcsds.Subtopology.commsBufferSendIn

@@ -5,9 +5,9 @@ module Cdh {
     constant STACK_SIZE = 64 * 1024
   }
 
-  @ Messages waiting for hubQueue's task. Each holds one of ComCcsds's 50 buffers, so with
-  @ room for all of them and the link's status this queue cannot fill up.
-  constant HUB_QUEUE_SIZE = 60
+  @ Messages waiting for hubQueue's task. hubGuard lets 25 messages wait, so with room for
+  @ all of them and the link's status this queue cannot fill up.
+  constant HUB_QUEUE_SIZE = 30
 
   # Every ID on this computer is below 0x20000000: the command splitter sends opcodes from
   # there up to the payload computer. CdhCore and the SensorLink subtopology of sensor-lib
@@ -42,11 +42,20 @@ module Cdh {
   @ Sends commands for the payload computer (opcodes from 0x20000000) to the hub
   instance cmdSplitter: Svc.CmdSplitter base id 0x10012000
 
+  @ Refuses commands for this computer that its dispatcher has no room for
+  instance cmdGate: Components.CommandGate base id 0x1001A000
+
+  @ Refuses commands for the payload computer that the hub has no buffers for
+  instance payloadGate: Components.CommandGate base id 0x1001B000
+
   instance hub: Svc.GenericHub base id 0x10013000
 
   # Hub messages go over a byte stream, which does not keep them apart: TCP joins and splits
   # them as it likes. They travel in F Prime frames (start word, length, CRC), by the
   # framework's own communications components.
+
+  @ Limits the messages that wait, and keeps the link going when sends time out
+  instance hubGuard: Components.HubGuard base id 0x1001C000
 
   @ Waits for the link to be up and sends one message at a time
   instance hubQueue: Svc.ComQueue base id 0x10003000 \

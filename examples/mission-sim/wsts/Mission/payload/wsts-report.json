@@ -780,8 +780,10 @@
   },
   "project_modules": [
     "Components/Adc",
+    "Components/CommandGate",
     "Components/FpgaMonitor",
     "Components/HeaterControl",
+    "Components/HubGuard",
     "Components/Imager",
     "Components/ImuManager",
     "Components/Instrument",
@@ -972,6 +974,12 @@
         ]
       },
       {
+        "module": "Components/CommandGate",
+        "instances": [
+          "Payload.cmdGate (Components.CommandGate)"
+        ]
+      },
+      {
         "module": "Components/FpgaMonitor",
         "instances": [
           "Payload.fpga (Components.FpgaMonitor)"
@@ -981,6 +989,12 @@
         "module": "Components/HeaterControl",
         "instances": [
           "Payload.heater (Components.HeaterControl)"
+        ]
+      },
+      {
+        "module": "Components/HubGuard",
+        "instances": [
+          "Payload.hubGuard (Components.HubGuard)"
         ]
       },
       {

@@ -14,6 +14,7 @@ module Payload {
     instance rateGroup10Hz
     instance rateGroup1Hz
     instance cmdDisp
+    instance cmdGate
     instance fpga
     instance posixTime
     instance rateGroupDriver
@@ -27,6 +28,7 @@ module Payload {
     instance imager
     instance sunSensor
     instance hub
+    instance hubGuard
     instance hubQueue
     instance hubFramer
     instance hubCom
@@ -81,23 +83,28 @@ module Payload {
 
     connections Hub {
       # Commands from the Cdh computer, and their responses
-      hub.cmdDispOut[0]       -> cmdDisp.seqCmdBuff[0]
-      cmdDisp.seqCmdStatus[0] -> hub.cmdRespIn[0]
+      hub.cmdDispOut[0]       -> cmdGate.cmdIn
+      cmdGate.cmdOut          -> cmdDisp.seqCmdBuff[0]
+      cmdDisp.seqCmdStatus[0] -> cmdGate.statusIn
+      cmdGate.statusOut       -> hub.cmdRespIn[0]
 
       hub.allocate   -> bufferManager.bufferGetCallee
       hub.deallocate -> bufferManager.bufferSendIn
 
-      # Hub -> queue -> framer -> Ethernet driver. Each buffer goes back the way it came, and
+      # Hub -> guard -> queue -> framer -> guard -> Ethernet driver. Each buffer goes back the way it came, and
       # the status of each send lets the queue send the next message.
-      hub.toBufferDriver          -> hubQueue.bufferQueueIn[0]
-      hubQueue.bufferReturnOut[0] -> hub.toBufferDriverReturn
+      hub.toBufferDriver          -> hubGuard.messageIn
+      hubGuard.messageOut         -> hubQueue.bufferQueueIn[0]
+      hubQueue.bufferReturnOut[0] -> hubGuard.messageReturnIn
+      hubGuard.messageReturnOut   -> hub.toBufferDriverReturn
       hubQueue.dataOut            -> hubFramer.dataIn
       hubFramer.dataReturnOut     -> hubQueue.dataReturnIn
       hubFramer.comStatusOut      -> hubQueue.comStatusIn
       hubFramer.dataOut           -> hubCom.dataIn
       hubCom.dataReturnOut        -> hubFramer.dataReturnIn
       hubCom.comStatusOut         -> hubFramer.comStatusIn
-      hubCom.drvSendOut           -> hubDriver.$send
+      hubCom.drvSendOut           -> hubGuard.sendIn
+      hubGuard.sendOut            -> hubDriver.$send
       hubDriver.ready             -> hubCom.drvConnected
       hubFramer.bufferAllocate    -> bufferManager.bufferGetCallee
       hubFramer.bufferDeallocate  -> bufferManager.bufferSendIn

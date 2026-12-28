@@ -475,6 +475,6 @@ def test_subtopology_inside_the_flight_project(tmp_path):
     # The project module is still added from the flight project, and redirected to the
     # copy; the module that overrides its configuration comes after it
     names = [line.split("/")[-1].rstrip('")') for line in added]
-    assert sorted(names) == ["Cdh", "Heartbeat", "SensorLink", "SerialSensor", "SimTelemetry", "project"]
+    assert sorted(names) == ["Cdh", "CommandGate", "Heartbeat", "HubGuard", "SensorLink", "SerialSensor", "SimTelemetry", "project"]
     assert names.index("project") > names.index("SensorLink")
     assert 'add_fprime_subdirectory("${WSTS_FLIGHT_PROJECT}/SensorLib/SensorLink")' in added
