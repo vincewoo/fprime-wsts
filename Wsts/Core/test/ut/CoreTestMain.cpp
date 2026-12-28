@@ -9,6 +9,7 @@
 #include <arpa/inet.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/resource.h>
 #include <netinet/in.h>
 #include <sys/stat.h>
 #include <algorithm>
@@ -1067,6 +1068,29 @@ TEST_F(CoreTest, ClockCyclesBelongToTheirTickInSteppedTime) {
     control.setStepped(false);
 }
 
+TEST_F(CoreTest, CyclesLeftOverFromRealTimeComeWithTheFirstTickOfSteppedTime) {
+    Control& control = Control::get();
+    Wsts::CycleClock clock;
+    ASSERT_TRUE(clock.configure(1000.0, []() {}));
+    clock.start();
+    Ticker ticker(10);
+    // Paused in the middle of a tick, most of whose cycles are still to come
+    ASSERT_TRUE(eventually([&]() { return control.status().tick >= 2 && clock.pending() > 50; }));
+    ASSERT_TRUE(run(R"({"op": "pause"})"));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    ASSERT_GT(clock.pending(), 0u);
+    const std::uint64_t clockStart = clock.cycles() + clock.pending();
+    const std::uint64_t tick = control.status().tick;
+    control.setStepped(true);
+    ASSERT_TRUE(run(R"({"op": "step", "ticks": 3})"));
+    ASSERT_TRUE(eventually([&]() { return control.paused() && control.status().tick == tick + 3; }));
+    ASSERT_TRUE(control.waitQuiescent(std::chrono::milliseconds(2000)));
+    EXPECT_EQ(clock.pending(), 0u);
+    EXPECT_EQ(clock.cycles(), clockStart + 3u * 100u);
+    clock.stop();
+    control.setStepped(false);
+}
+
 // ----------------------------------------------------------------------
 // One at a time: the turn that flight code takes in stepped time
 // ----------------------------------------------------------------------
@@ -1118,6 +1142,83 @@ TEST_F(CoreTest, TheTurnGoesToTheReadyContenderOfLowestRank) {
     task.join();
     EXPECT_EQ(order.back(), 5);
     EXPECT_FALSE(activity.hasTurn());
+}
+
+#if defined(__linux__)
+TEST_F(CoreTest, AThreadWhoseTurnItIsNotIsLeftAsleep) {
+    // What a run's speed rests on: a deployment has many tasks, and each message that wakes them
+    // all, for one to go on, costs as many switches as there are tasks
+    Wsts::Activity& activity = Wsts::Activity::get();
+    activity.setExclusive(true);
+    std::atomic<bool> ready{false};
+    std::atomic<long> switches{-1};
+    std::thread bystander([&]() {
+        const Wsts::Activity::Ready hasMessage = [&ready]() { return ready.load(); };
+        ASSERT_TRUE(activity.awaitTurn(1000, hasMessage));
+        struct rusage usage;
+        ASSERT_EQ(::getrusage(RUSAGE_THREAD, &usage), 0);
+        switches.store(usage.ru_nvcsw);
+        activity.leave();
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    for (int i = 0; i < 1000; i++) {
+        ASSERT_TRUE(activity.enter());
+        activity.poke();
+        activity.leave();
+        std::this_thread::sleep_for(std::chrono::microseconds(20));  // time for it to wake, if it were woken
+    }
+    ready.store(true);
+    activity.poke();
+    bystander.join();
+    EXPECT_LT(switches.load(), 100) << "woken for turns that were not its own";
+}
+#endif
+
+TEST_F(CoreTest, AContenderThatBecomesReadyAsItGoesToSleepIsNotForgotten) {
+    // A message is sent without the lock of the turn: not there at the contender's first look, there
+    // at the second, which finds the contender to be the next and has no one asleep to wake
+    Wsts::Activity& activity = Wsts::Activity::get();
+    activity.setExclusive(true);
+    std::atomic<int> looks{0};
+    std::atomic<bool> taken{false};
+    std::thread task([&]() {
+        const Wsts::Activity::Ready fromTheSecondLook = [&looks]() { return looks.fetch_add(1) > 0; };
+        taken.store(activity.awaitTurn(1000, fromTheSecondLook));
+        activity.leave();
+    });
+    const bool came = eventually([&taken]() { return taken.load(); });
+    EXPECT_TRUE(came);
+    activity.setExclusive(false);  // lets it go if it was forgotten
+    task.join();
+}
+
+TEST_F(CoreTest, AWaitForWorkElsewhereEndsWithThatWork) {
+    // A link's delivery waits inside the tick, whose own scope is outstanding all along
+    Wsts::Activity& activity = Wsts::Activity::get();
+    Wsts::Activity::Scope tick;
+    activity.begin();
+    std::thread worker([&activity]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        activity.end();
+    });
+    const auto started = std::chrono::steady_clock::now();
+    EXPECT_TRUE(activity.waitQuiescent(std::chrono::milliseconds(5000)));
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::milliseconds(2500)) << "woken, not timed out";
+    worker.join();
+}
+
+TEST_F(CoreTest, RecordsAreWrittenOutOnlyForATapThatWantsThem) {
+    int asked = 0;
+    int taken = 0;
+    bool wanted = false;
+    Control::get().setRecordTap([&taken](const JsonObj&) { taken++; }, [&]() { asked++; return wanted; });
+    (void)Bus::get().byteStreamSend("uart", {1, 2, 3});
+    EXPECT_EQ(asked, 1);
+    EXPECT_EQ(taken, 0);
+    wanted = true;
+    (void)Bus::get().byteStreamSend("uart", {1, 2, 3});
+    EXPECT_EQ(taken, 1);
+    Control::get().setRecordTap(nullptr);
 }
 
 TEST_F(CoreTest, WorkOfTheSimulationTakesTheTurnAndStartUpHoldsTheTasks) {

@@ -31,6 +31,7 @@ import shutil
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Union
 
@@ -288,10 +289,11 @@ def binary_of(directory: Path) -> Optional[Path]:
     return found[0] if found else None
 
 
-def build_element(name: str, directory: Path, log: Path, jobs: Optional[int] = None,
-                  fresh: Union[bool, str] = False, defines: Optional[List[str]] = None, quiet: bool = False,
-                  executable: str = "fprime-util") -> dict:
-    """Configure (when needed) and build one overlay. Returns its part of the summary."""
+def configure_element(name: str, directory: Path, log: Path, fresh: Union[bool, str] = False,
+                      defines: Optional[List[str]] = None, quiet: bool = False,
+                      executable: str = "fprime-util", echo: bool = True) -> dict:
+    """Configure one overlay when needed. Returns the start of its part of the summary. `echo`:
+    print the output too, unless `quiet`"""
     report = json.loads((directory / "wsts-report.json").read_text())
     # Options the generator says must be given when configuring (what project() caches), then the caller's
     options = [*report.get("configure_options", []), *(f"-D{define}" for define in defines or [])]
@@ -304,7 +306,7 @@ def build_element(name: str, directory: Path, log: Path, jobs: Optional[int] = N
             if not quiet:
                 print(f"{name}: configuring ({reason})", flush=True)
             command = [executable, "generate", *(["-f"] if action == "reconfigure" else []), *options]
-            result["exit_code"] = _run(command, directory, out, quiet)
+            result["exit_code"] = _run(command, directory, out, quiet or not echo)
             result["stage"] = "configure"
             if result["exit_code"] == 0:
                 wanted = settings(directory, options)
@@ -312,13 +314,22 @@ def build_element(name: str, directory: Path, log: Path, jobs: Optional[int] = N
                     (build_directory / STAMP).write_text(json.dumps(wanted, indent=2) + "\n")
         elif not quiet:
             print(f"{name}: not configuring again ({reason})", flush=True)
-        if result["exit_code"] == 0:
-            if not quiet:
-                print(f"{name}: building", flush=True)
+    result["seconds"] = round(time.monotonic() - started, 1)
+    return result
+
+
+def build_element(name: str, directory: Path, log: Path, result: dict, jobs: Optional[int] = None,
+                  quiet: bool = False, executable: str = "fprime-util") -> dict:
+    """Build one overlay that configure_element() has configured, whose `result` this completes"""
+    started = time.monotonic()
+    if result["exit_code"] == 0:
+        if not quiet:
+            print(f"{name}: building", flush=True)
+        with log.open("a") as out:
             command = [executable, "build", *(["-j", str(jobs)] if jobs else [])]
             result["exit_code"] = _run(command, directory, out, quiet)
             result["stage"] = "build"
-    result["seconds"] = round(time.monotonic() - started, 1)
+    result["seconds"] = round(result["seconds"] + time.monotonic() - started, 1)
     if result["exit_code"] == 0:
         binary = binary_of(directory)
         result["binary"] = str(binary) if binary else None
@@ -331,7 +342,9 @@ def build_element(name: str, directory: Path, log: Path, jobs: Optional[int] = N
 def build(directory: Path, jobs: Optional[int] = None, fresh: bool = False, only: Optional[List[str]] = None,
           defines: Optional[List[str]] = None, quiet: bool = False, keep_going: bool = False) -> dict:
     """Build a generated deployment, or the elements of a generated system one after
-    another. Stops at the first element that fails unless `keep_going`."""
+    another. Stops at the first element that fails unless `keep_going`. The configure steps of
+    several elements run side by side, before the first build: each keeps about two processors
+    busy, where a build uses all it is given."""
     directory = Path(directory).resolve()
     elements = elements_of(directory)
     system = len(elements) > 1 or elements[0][1] != directory
@@ -352,12 +365,19 @@ def build(directory: Path, jobs: Optional[int] = None, fresh: bool = False, only
         # All of them: a configure step also writes the version of the simulation project, and the
         # GDS merges the dictionaries of one state of it only
         fresh = f"{MOVED} the system was configured" if system else f"{MOVED} it was configured"
+    chosen = [(name, element_directory,
+               directory / "wsts-logs" / name / "build.log" if system else directory / "wsts-logs" / "build.log")
+              for name, element_directory in elements if not only or name in only]
+    workers = max(1, min(len(chosen), (jobs or os.cpu_count() or 1) // 2))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        # Side by side, their output would be mixed up: it is in the logs then
+        steps = {name: pool.submit(configure_element, name, element_directory, log, fresh, defines, quiet, executable,
+                                   echo=workers == 1)
+                 for name, element_directory, log in chosen}
+        configured_elements = {name: step.result() for name, step in steps.items()}
     summary: Dict[str, dict] = {}
-    for name, element_directory in elements:
-        if only and name not in only:
-            continue
-        log = directory / "wsts-logs" / name / "build.log" if system else directory / "wsts-logs" / "build.log"
-        summary[name] = build_element(name, element_directory, log, jobs, fresh, defines, quiet, executable)
+    for name, element_directory, log in chosen:
+        summary[name] = build_element(name, element_directory, log, configured_elements[name], jobs, quiet, executable)
         if summary[name]["exit_code"] != 0 and not keep_going:
             break
     result = {"output": str(directory), "ok": all(r["exit_code"] == 0 for r in summary.values()) and bool(summary),

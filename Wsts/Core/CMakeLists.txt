@@ -56,6 +56,14 @@ register_fprime_module(
 # The module has no F Prime dependencies to inherit include paths from
 target_include_directories(Wsts_Core PUBLIC "${CMAKE_CURRENT_LIST_DIR}/../..")
 
+# Every bus transaction, message and tick goes through this module, and F Prime builds without
+# optimization unless told otherwise: it is optimized by itself, and flight code keeps its flags.
+# Not where a build type says how to compile, nor for unit tests (coverage). No fused
+# multiply-add: signals give the same values on every machine, and in Python
+if(NOT CMAKE_BUILD_TYPE AND NOT BUILD_TESTING)
+    target_compile_options(Wsts_Core PRIVATE -O2 -ffp-contract=off)
+endif()
+
 register_fprime_ut(
     SOURCES
         "${CMAKE_CURRENT_LIST_DIR}/test/ut/CoreTestMain.cpp"

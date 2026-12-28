@@ -205,6 +205,12 @@ def cmd_build(args: argparse.Namespace) -> int:
     return build_cli(args)
 
 
+def cmd_bench(args: argparse.Namespace) -> int:
+    from .bench import bench_cli
+
+    return bench_cli(args)
+
+
 def cmd_survey(args: argparse.Namespace) -> int:
     from .survey import survey_cli
 
@@ -440,7 +446,7 @@ def cmd_scaffold(args: argparse.Namespace) -> int:
 #: The argument that names what a command works on, for those that work on a simulation project
 TARGETS = {"generate": "manifest", "check-host": "target", "build": "target", "report": "directory",
            "run": "directory", "status": "directory", "ctl": "directory", "scaffold": "output",
-           "new-model": "project", "snapshot": "directory", "flight": "directory", "add-element": "directory"}
+           "new-model": "project", "bench": "directory", "snapshot": "directory", "flight": "directory", "add-element": "directory"}
 
 
 def _target_of(args: argparse.Namespace):
@@ -621,6 +627,19 @@ def main(argv=None) -> int:
                           "--duration more). The directory defaults to the snapshot's")
     run.add_argument("--json", action="store_true", help="print a JSON summary when the run ends")
     run.set_defaults(handler=cmd_run)
+
+    bench = commands.add_parser(
+        "bench", help="measure how much faster than real time a built simulated deployment or system runs in stepped time")
+    bench.add_argument("directory", nargs="?", default=".", help="generated simulation deployment or system directory")
+    bench.add_argument("--duration", type=float, default=60.0, help="simulated seconds of each run (default 60)")
+    bench.add_argument("--runs", type=int, default=3, help="runs to take the median of (default 3)")
+    bench.add_argument("--baseline", metavar="FILE",
+                       help="compare with an earlier result (the output of --json) from the same machine; exit status 1 "
+                            "when this one is slower by more than --tolerance")
+    bench.add_argument("--tolerance", type=float, default=25.0, metavar="PERCENT",
+                       help="how much slower than the baseline is still accepted (default 25)")
+    bench.add_argument("--json", action="store_true", help="print the result as JSON")
+    bench.set_defaults(handler=cmd_bench)
 
     snapshot = commands.add_parser(
         "snapshot", help="snapshot a running simulation that keeps a journal (run --stepped --journal)",

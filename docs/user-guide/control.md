@@ -100,6 +100,10 @@ sim.step(1)                                      # the tick that reads it, finis
 sim.step(1200)                                   # a minute at 20 Hz, in a moment
 ```
 
+`fprime-wsts bench my-mission-sim/wsts/MyDeployment` measures how much faster than real time
+it goes and which element's ticks take the longest. Keep its `--json` output, and
+`--baseline <that file>` tells you later whether a change made the simulation slower.
+
 What to know:
 
 - **Check the report first.** The Time section of `wsts-report.md` lists the code in the

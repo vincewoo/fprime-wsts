@@ -139,6 +139,10 @@ jobs:
             ${{ matrix.options }} --wsts-gds \
             --dictionary "${{ matrix.directory }}/${{ matrix.dictionary }}"
 
+      # For the log: a shared runner's speed says too little to fail on
+      - name: Speed in stepped time
+        run: fprime-wsts bench ${{ matrix.directory }}
+
       # The same tests on simulated time, against the same build
       - name: End-to-end tests in stepped time
         if: matrix.stepped

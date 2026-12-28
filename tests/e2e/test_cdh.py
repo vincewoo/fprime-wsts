@@ -279,6 +279,7 @@ def test_in_stepped_time_every_beat_is_counted_in_its_tick(gds, cdh):
         cdh.step(100)  # ten simulated seconds through the seam into stepped time: the hand
         #over from the real-time system clock leaves it with time to catch up, which it
         # pays in the first seconds of stepped time
+        time.sleep(0.5)  # what they sent is in: they take the host less time than the GDS
         gds.clear_histories()
         cdh.step(100)  # ten simulated seconds: ten reports, the last still on its way down
         samples = heartbeat_samples(gds, 9)

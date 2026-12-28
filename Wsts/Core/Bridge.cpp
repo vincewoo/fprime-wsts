@@ -669,18 +669,25 @@ bool Bridge::start(const std::string& address) {
     m_running.store(true);
 
     // Fan bus records and simulation events out to subscribed clients
-    Control::get().setRecordTap([this](const JsonObj& line) {
-        JsonObj out = line;
-        if (!out.has("ev")) {
-            out.set("ev", out.has("rec") ? "rec" : "action");
-        }
-        std::lock_guard<std::mutex> lock(m_mutex);
-        for (const auto& client : m_clients) {
-            if (client->subscribed() && !client->done()) {
-                client->send(out);
+    Control::get().setRecordTap(
+        [this](const JsonObj& line) {
+            JsonObj out = line;
+            if (!out.has("ev")) {
+                out.set("ev", out.has("rec") ? "rec" : "action");
             }
-        }
-    });
+            std::lock_guard<std::mutex> lock(m_mutex);
+            for (const auto& client : m_clients) {
+                if (client->subscribed() && !client->done()) {
+                    client->send(out);
+                }
+            }
+        },
+        [this]() {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            return std::any_of(m_clients.begin(), m_clients.end(), [](const std::shared_ptr<Client>& client) {
+                return client->subscribed() && !client->done();
+            });
+        });
     Control::get().setEventTap([this](const SimEvent& event) {
         const JsonObj out = event.toJson();
         std::lock_guard<std::mutex> lock(m_mutex);
