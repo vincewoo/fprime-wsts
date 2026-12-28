@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
 from .fpp import WstsError
+from .plant_socket import free_port
 
 
 def find_artifacts(directory: Path):
@@ -305,13 +306,6 @@ def _link_established(port: int) -> bool:
 GDS_SETTLE = 0.5
 
 RUN_FILE = "wsts-run.json"  # in the log directory while a run is up: where its bridge and GDS are
-
-
-def free_port() -> int:
-    """A TCP port nothing listens on at the moment, from the range the system hands out"""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
 
 
 def auto_bridge(bridge: str) -> str:
