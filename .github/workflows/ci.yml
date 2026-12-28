@@ -64,6 +64,35 @@ jobs:
           (cd Wsts/Os && fprime-util check -j"$(nproc)")
           (cd Wsts/VxWorks && fprime-util check -j"$(nproc)")
 
+  package:
+    name: Installed with pip
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # As from GitHub's archive of a branch: no git history, no submodules. Not editable
+      - name: Install from an archive of the repository
+        run: |
+          mkdir "$RUNNER_TEMP/archive"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/archive"
+          pip install "$RUNNER_TEMP/archive/python[fprime]"
+          rm -r "$RUNNER_TEMP/archive"
+
+      # A small project of F Prime's own. The toolkit is not pinned in it: the commit of a pull
+      # request's merge is on no branch, and this way the C++ library that is built is the installed one
+      - name: Start a simulation project, build it and run it
+        run: |
+          cd "$RUNNER_TEMP"
+          fprime-wsts init https://github.com/fprime-community/fprime-workshop-led-blinker.git --ref v4.4.0 \
+            --output sim --no-submodule
+          fprime-wsts build sim/wsts.yaml
+          fprime-wsts run sim/wsts/LedBlinkerDeployment --gds --duration 15 --json
+
   e2e:
     name: End-to-end tests, ${{ matrix.name }}
     runs-on: ubuntu-24.04

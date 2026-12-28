@@ -12,7 +12,11 @@ import yaml
 
 from .fpp import WstsError
 
-TOOLKIT_ROOT = Path(__file__).resolve().parents[2]
+#: The directory of an installed package that carries the rest of the toolkit (python/setup.py)
+CARRIED = Path(__file__).resolve().parent / "_toolkit"
+#: What holds `Wsts/`, `catalog/` and `schemas/`: the checkout this package is in, or what an
+#: installed package carries
+TOOLKIT_ROOT = CARRIED if CARRIED.is_dir() else Path(__file__).resolve().parents[2]
 DEFAULT_CATALOG = TOOLKIT_ROOT / "catalog" / "wsts-catalog.yaml"
 #: In a simulation project, not checked in: the checkouts this machine uses in place of the flight
 #: projects its manifests name (`fprime-wsts flight --sandbox`, flight.py)
@@ -171,8 +175,8 @@ def read_yaml(path: Path, what: str = "manifest") -> dict:
 def load_catalog(path: Path) -> List[Surrogate]:
     if not path.is_file():
         raise WstsError(
-            f"surrogate catalog not found: {path}. fprime-wsts must run from a source checkout; "
-            "install it with 'pip install -e ./python'"
+            f"surrogate catalog not found: {path}. This installation of fprime-wsts is not "
+            "complete: install it again (docs/getting-started/installation.md)"
         )
     data = read_yaml(path, "surrogate catalog")
     surrogates = []

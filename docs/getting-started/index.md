@@ -10,8 +10,8 @@ builds on.
 
     ---
 
-    What the host needs, cloning with submodules, and installing the `fprime-wsts`
-    command into a virtual environment.
+    What the host needs, and installing the `fprime-wsts` command with pip, or from a clone
+    with the example.
 
 -   :material-numeric-2-circle:{ .lg .middle } **[Your First Simulation](first-simulation.md)**
 

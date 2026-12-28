@@ -869,7 +869,10 @@ def render(report: dict) -> str:
         if project["libraries"]:
             out.append(f"- libraries: {', '.join(f'`{l}`' for l in project['libraries'])}")
         out.append(f"- default toolchain: `{project['toolchain']}`")
-        if project["framework_pins"] != project["toolkit_pins"]:
+        if not project["toolkit_pins"]:  # an installed package, or a submodule without its own submodules
+            if project["framework_warning"]:
+                out.append(f"- **framework version**: {project['framework_warning']}")
+        elif project["framework_pins"] != project["toolkit_pins"]:
             out.append(f"- **framework version differs from the toolkit's**: project pins {project['framework_pins'] or 'unknown'}, "
                        f"fprime-wsts pins {project['toolkit_pins']} (lib/fprime). "
                        + (project["framework_warning"] or ("This release is supported, with the tools the project pins"
@@ -1123,6 +1126,9 @@ def print_pinned(toolkit: dict) -> None:
         print(f"fprime-wsts added as a git submodule of {toolkit['repository']} at {toolkit['submodule']} "
               f"(commit {toolkit['commit'][:12]}, {toolkit['url']}): the simulation project is generated, built "
               "and run with it")
+        if toolkit.get("skills"):
+            print(f"Agent skills set up in the project, from that submodule: {', '.join(toolkit['skills'])}. Start "
+                  "Claude Code in the project to use them")
     elif toolkit.get("skipped"):
         print(f"fprime-wsts not added as a submodule ({toolkit['skipped']}): the simulation project is generated "
               "with whichever fprime-wsts runs")

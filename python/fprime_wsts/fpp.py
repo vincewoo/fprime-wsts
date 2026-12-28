@@ -244,8 +244,9 @@ def is_toolkit_checkout(path: Path) -> bool:
     """A checkout of fprime-wsts, such as the submodule a simulation project pins it with
     (`lib/fprime-wsts`). Whatever directory holds one, it is not part of that directory's
     build: the toolkit is a library of the simulated build of its own, and its examples and
-    tests are nobody's flight project."""
-    return (path / "Wsts" / "Core").is_dir() and (path / "python" / "fprime_wsts").is_dir()
+    tests are nobody's flight project. So is what an installed package carries of it, which a
+    walk meets when a virtual environment is inside the project."""
+    return (path / "Wsts" / "Core").is_dir() and ((path / "python" / "fprime_wsts").is_dir() or path.name == "_toolkit")
 
 
 def _is_excluded_dir(path: Path) -> bool:

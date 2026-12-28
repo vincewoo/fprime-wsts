@@ -4,6 +4,8 @@ build-artifacts/
 # Python
 __pycache__/
 *.egg-info/
+/python/build/
+/python/dist/
 .pytest_cache/
 # WSTS run output
 wsts-logs/

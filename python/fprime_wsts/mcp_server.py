@@ -1295,8 +1295,8 @@ def check_mcp_version(installed: Optional[str]) -> None:
     APIs (docs/user-guide/agents.md, "The MCP server")"""
     if installed and installed.split(".")[0].isdigit() and int(installed.split(".")[0]) >= 2:
         raise WstsError(f"the MCP server needs mcp 1.x, and mcp {installed} is installed: 2.0 renamed FastMCP, which "
-                        "the server is built on, and changed other APIs. pip install 'mcp>=1.2,<2', or "
-                        "pip install -e './python[mcp]', which pins it")
+                        "the server is built on, and changed other APIs. Install the version it needs: "
+                        "pip install 'mcp>=1.2,<2'")
 
 
 def serve(cwd: Optional[Path] = None) -> int:
@@ -1304,8 +1304,7 @@ def serve(cwd: Optional[Path] = None) -> int:
     try:
         import mcp  # noqa: F401
     except ImportError:
-        raise WstsError("the MCP server needs the mcp package: pip install 'mcp>=1.2,<2' (Python 3.10 or later), "
-                        "or pip install -e './python[mcp]'") from None
+        raise WstsError("the MCP server needs the mcp package: pip install 'mcp>=1.2,<2' (Python 3.10 or later)") from None
     check_mcp_version(_mcp_version())
     import logging
 

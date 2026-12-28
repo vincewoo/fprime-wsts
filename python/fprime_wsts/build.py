@@ -343,7 +343,7 @@ def build(directory: Path, jobs: Optional[int] = None, fresh: bool = False, only
     executable = shutil.which("fprime-util")
     if executable is None:
         raise WstsError("fprime-util was not found on PATH: activate the virtual environment the F Prime tools are "
-                        "installed in (pip install -r lib/fprime/requirements.txt)")
+                        "installed in (pip install -r <the F Prime checkout of your flight project>/requirements.txt)")
     for define in defines or []:
         if "=" not in define or not define.split("=", 1)[0]:
             raise WstsError(f"-D {define}: expected NAME=VALUE")

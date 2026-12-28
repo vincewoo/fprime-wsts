@@ -239,6 +239,17 @@ version, unset `JAVA_HOME` so the bundled JRE is used.
   is not the one running. A command that works on a simulation project goes in `cli.TARGETS`.
   A toolkit checkout inside a walked directory is never read as part of it
   (`fpp.is_toolkit_checkout`): a new directory walk must skip it too.
+- `init` links the submodule's `.claude/skills/*` into the simulation project (`toolkit.link_skills`),
+  so the skills run there as well as in a clone. Their text calls the checkout they are part of
+  "the toolkit" and never assumes the current directory is it, or that its `lib/` is checked out;
+  their scripts find it from `Path(__file__).resolve()`.
+- `pip install` without `-e` makes a package that carries `Wsts/`, `catalog/`, `schemas/` and
+  `library.cmake` in `fprime_wsts/_toolkit` (`python/setup.py`; `TOOLKIT_ROOT` is that directory
+  then), with the commit it was built from in `source.json`: git's, or the one GitHub writes into
+  `python/.git_archival.txt` of an archive. `init` pins that commit. Anything the toolkit reads at
+  run time from outside `python/` goes in `CARRIED` of `setup.py`; `lib/` is not there, and
+  `TOOLKIT_ROOT` may be in no git repository, or in somebody else's (`toolkit.built_from`).
+  `python/tests/test_package.py` holds it.
 - A simulation project may hold other projects (its flight project, those of a system's other
   elements, as submodules; `docs/user-guide/systems.md`). `fpp.other_projects` says which directories
   of it are not part of the build of the element being generated: a new walk of a simulation root

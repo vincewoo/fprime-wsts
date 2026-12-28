@@ -38,7 +38,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from .dynamics import DynamicsError
 
@@ -64,10 +64,20 @@ def parse_address(address: str) -> Tuple[str, object]:
     raise ValueError(f"'{address}' is not an address: tcp:<host>:<port>, tcp:<port> or unix:<path>")
 
 
+_GIVEN: Set[int] = set()  # the ports `free_port` has handed out in this process
+
+
 def free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+    """A TCP port nothing listens on at the moment, from the range the system hands out. Never the
+    same twice: a port is free until what it was chosen for listens, and the system may pick it
+    again for the next element of the run"""
+    while True:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        if port not in _GIVEN:
+            _GIVEN.add(port)
+            return port
 
 
 class SocketPlant:

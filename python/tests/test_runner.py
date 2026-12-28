@@ -104,6 +104,30 @@ def test_wait_until_listening_does_not_take_the_clients_place():
 # ----------------------------------------------------------------------
 
 
+def test_a_free_port_is_not_given_twice(monkeypatch):
+    """The system may offer the same port again, as nothing listens on it yet"""
+    from fprime_wsts import plant_socket
+
+    offered = iter([40001, 40001, 40001, 40002])
+
+    class Probe:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def bind(self, address):
+            self.port = next(offered)
+
+        def getsockname(self):
+            return ("127.0.0.1", self.port)
+
+    monkeypatch.setattr(plant_socket, "_GIVEN", set())
+    monkeypatch.setattr(plant_socket.socket, "socket", Probe)
+    assert [plant_socket.free_port(), plant_socket.free_port()] == [40001, 40002]
+
+
 def test_free_ports_replace_the_fixed_ones(tmp_path):
     from fprime_wsts.runner import auto_bridge
 

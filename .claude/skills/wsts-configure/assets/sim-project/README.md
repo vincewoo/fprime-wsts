@@ -14,6 +14,8 @@ Builds against fprime-wsts pinned as a git submodule at `lib/fprime-wsts`: check
 runs commands on this project with the pinned one; for the pytest plugin, install that one
 (`pip install -r {{FRAMEWORK_REL}}/requirements.txt -e lib/fprime-wsts/python`).
 
+`.claude/skills` links to the agent skills of that toolkit: start Claude Code here to use them.
+
 {{COMMANDS}}
 
 `wsts/` is generated: change the manifests and regenerate, never edit it.

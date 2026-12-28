@@ -23,6 +23,7 @@ my-mission-sim/               # the simulation project: its own git repository
     MyDeployment/
       Top/
   lib/fprime-wsts/            # the toolkit: a git submodule
+  .claude/skills/             # links to the toolkit's agent skills
   wsts.yaml                   # project: flight/my-mission
   .gitignore
   wsts-catalog.yaml           # your surrogates (when you have some)
@@ -170,8 +171,9 @@ add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/Models")
 
 A simulation project pins the toolkit it is built with: a git submodule at
 `lib/fprime-wsts`. `init` adds it (pass `--no-submodule` not to) at the commit of the
-`fprime-wsts` checkout it runs from, cloned from that checkout, with that checkout's
-`origin` as its URL. The simulation project becomes a git repository first if it is not
+`fprime-wsts` it runs from. A checkout is cloned from itself, with its `origin` as the
+submodule's URL. A package installed with pip knows the commit it was built from, and
+clones that from GitHub. The simulation project becomes a git repository first if it is not
 in one.
 
 `init` warns when the pinned commit is not on a branch of the remote, or when the checkout
@@ -198,6 +200,8 @@ What the submodule changes:
     pip install -e my-mission-sim/lib/fprime-wsts/python
     ```
 
+- **Its [agent skills](agents.md) are the project's.** `init` links them in `.claude/skills`, so that
+  Claude Code started in the project finds them, at the version the project pins.
 - **Updating the toolkit is a commit.** Move the submodule (to `origin/main`, or to the tag
   of a release) and regenerate:
 

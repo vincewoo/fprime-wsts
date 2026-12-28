@@ -377,10 +377,12 @@ def flight_state(project: Path, since: Optional[dict], limit: int = 30) -> dict:
 def toolkit_state(sim_root: Path) -> dict:
     """The toolkit the project pins, and where the running one is against it"""
     from .manifest import TOOLKIT_ROOT
-    from .toolkit import pinned
+    from .toolkit import built_from, pinned
 
-    found: Dict[str, Any] = {"running": str(TOOLKIT_ROOT), "running_head": _git(TOOLKIT_ROOT, "log", "-1",
-                                                                                "--format=%h %cs %s")}
+    installed = built_from()  # its commit; whatever repository site-packages may be in is another
+    found: Dict[str, Any] = {"running": str(TOOLKIT_ROOT),
+                             "running_head": installed["commit"][:12] if installed is not None else
+                             _git(TOOLKIT_ROOT, "log", "-1", "--format=%h %cs %s")}
     toolkit = pinned(sim_root)
     if toolkit is None:
         found["pinned"] = None
@@ -395,9 +397,17 @@ def toolkit_state(sim_root: Path) -> dict:
     if toolkit.resolve() == TOOLKIT_ROOT:
         found["note"] = "the pinned toolkit is the one running"
         return found
-    if head and _git(TOOLKIT_ROOT, "cat-file", "-e", f"{head}^{{commit}}") is not None:
-        ahead = _git(TOOLKIT_ROOT, "log", "--format=%h %cs %s", f"{head}..HEAD") or ""
-        behind = _git(TOOLKIT_ROOT, "rev-list", "--count", f"HEAD..{head}") or "0"
+    # The history to compare in: the running checkout's, or for an installed package the submodule's
+    history = TOOLKIT_ROOT if installed is None else toolkit
+    running = "HEAD" if installed is None else installed["commit"] or "unknown"
+    if head and running == head:
+        found["note"] = "the running toolkit is an installed one of the pinned commit"
+    elif installed is not None and _git(history, "cat-file", "-e", f"{running}^{{commit}}") is None:
+        found["note"] = (f"the commit the running toolkit was built from, {running}, is not in the submodule's history "
+                         f"(git -C {toolkit} fetch, to compare)")
+    elif head and _git(history, "cat-file", "-e", f"{head}^{{commit}}") is not None:
+        ahead = _git(history, "log", "--format=%h %cs %s", f"{head}..{running}") or ""
+        behind = _git(history, "rev-list", "--count", f"{running}..{head}") or "0"
         commits = [line for line in ahead.splitlines() if line]
         found["running_is_ahead_by"] = len(commits)
         found["running_is_behind_by"] = int(behind)

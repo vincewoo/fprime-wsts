@@ -16,7 +16,7 @@ Each fix belongs in one of three places:
 
 | Symptom | Fix |
 |---|---|
-| `fprime-wsts: command not found`, `cannot import fprime_wsts` | Activate the virtual environment, or `pip install -r lib/fprime/requirements.txt -e ./python` in the toolkit checkout |
+| `fprime-wsts: command not found`, `cannot import fprime_wsts` | Activate the virtual environment, or [install the toolkit](../getting-started/installation.md) into it |
 | `fpp-*` tools complain about the Java version | `unset JAVA_HOME`, so the bundled runtime is used |
 | FPP tool version differs from the framework's pin | Install the `requirements.txt` of the F´ checkout your flight project uses |
 | Framework or library location missing | The flight project's submodules are not checked out: `git submodule update --init --recursive` in it |
