@@ -170,8 +170,9 @@ add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/Models")
 
 A simulation project pins the toolkit it is built with: a git submodule at
 `lib/fprime-wsts`. `init` adds it (pass `--no-submodule` not to) at the commit of the
-`fprime-wsts` checkout it runs from, cloned from that checkout, with that checkout's
-`origin` as its URL. The simulation project becomes a git repository first if it is not
+`fprime-wsts` it runs from. A checkout is cloned from itself, with its `origin` as the
+submodule's URL. A package installed with pip knows the commit it was built from, and
+clones that from GitHub. The simulation project becomes a git repository first if it is not
 in one.
 
 `init` warns when the pinned commit is not on a branch of the remote, or when the checkout

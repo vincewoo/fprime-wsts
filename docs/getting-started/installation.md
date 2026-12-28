@@ -7,7 +7,7 @@
 | Operating system | Linux (the simulated deployment uses the F´ Linux/POSIX OS layer) |
 | Build tools | git and a C++ compiler (GCC or Clang); CMake and Ninja are installed with the F´ tools below |
 | Python | 3.10 or later, with `venv` and the development headers |
-| F´ | v4.4.2, pinned as a submodule of this repository; nothing to install separately. Flight projects may be on v4.4 or v4.3 |
+| F´ | The checkout your flight project has, on v4.4 or v4.3 |
 
 On Ubuntu or Debian:
 
@@ -17,9 +17,57 @@ sudo apt install build-essential git python3-dev python3-venv
 
 No target toolchain is needed: not for a Linux flight deployment, and not for a VxWorks one.
 
-## Get the toolkit
+## Install with pip
 
-Clone the repository with its submodules (`lib/fprime` and `lib/fprime-vxworks`):
+In a virtual environment, one command installs `fprime-wsts` and the F´ tools (`fprime-util`,
+`fprime-gds`, the FPP tools) of F´ v4.4:
+
+```bash
+python3 -m venv venv && . venv/bin/activate
+```
+
+```bash
+pip install "fprime-wsts[fprime] @ https://github.com/vincewoo/fprime-wsts/archive/refs/heads/main.tar.gz#subdirectory=python"
+```
+
+If you have an environment that you build your flight software in, activate that one and leave
+`[fprime]` out. It has the F´ tools already, at the versions your F´ release needs:
+
+```bash
+pip install "fprime-wsts @ https://github.com/vincewoo/fprime-wsts/archive/refs/heads/main.tar.gz#subdirectory=python"
+```
+
+Check that it worked:
+
+```bash
+fprime-wsts --help
+```
+
+You can go straight to [your own flight project](../user-guide/simulation-project.md). The package has
+everything a simulation is built from. `fprime-wsts init` adds the toolkit to your simulation project as
+a git submodule, at the commit the package was built from.
+
+To update, run the same command with `--force-reinstall --no-deps`. That changes the command on your
+path. Each simulation project stays on
+[the toolkit it pins](../user-guide/simulation-project.md#the-toolkit-submodule) until you move that.
+
+For a version other than the newest, put its tag or commit in the address, as in
+`.../archive/<tag or commit>.tar.gz#subdirectory=python`. v0.1.0 and earlier cannot be installed this way: clone
+them, as below.
+
+!!! warning "FPP tools and Java"
+
+    The FPP tools need a Java runtime. If an `fpp-*` tool complains about the Java version,
+    unset `JAVA_HOME` so that the runtime bundled with the tools is used:
+
+    ```bash
+    unset JAVA_HOME
+    ```
+
+## Or clone the repository
+
+Clone it to run the [example](first-simulation.md), to use the [agent skills](../user-guide/agents.md) from
+its checkout, or to work on the toolkit. Take its submodules (`lib/fprime` and `lib/fprime-vxworks`) too:
 
 ```bash
 git clone --recurse-submodules https://github.com/vincewoo/fprime-wsts.git
@@ -35,7 +83,8 @@ If you cloned without `--recurse-submodules`, fetch them now:
 git submodule update --init
 ```
 
-## Install into a virtual environment
+Then install it into a virtual environment, in editable mode, with the F´ tools at the versions
+that `lib/fprime` pins:
 
 ```bash
 python3 -m venv venv && . venv/bin/activate
@@ -44,24 +93,6 @@ python3 -m venv venv && . venv/bin/activate
 ```bash
 pip install -r lib/fprime/requirements.txt -e ./python
 ```
-
-This installs the F´ tools (`fprime-util`, `fprime-gds`, the FPP tools) at the versions the
-framework pins, and `fprime-wsts` itself, in editable mode.
-
-Check that it worked:
-
-```bash
-fprime-wsts --help
-```
-
-!!! warning "FPP tools and Java"
-
-    The FPP tools need a Java runtime. If an `fpp-*` tool complains about the Java version,
-    unset `JAVA_HOME` so that the runtime bundled with the tools is used:
-
-    ```bash
-    unset JAVA_HOME
-    ```
 
 ## Or open it in a dev container
 
@@ -86,7 +117,7 @@ of this guide (and the [agent skills](../user-guide/agents.md)) assumes this lay
 
 ```
 work/
-  fprime-wsts/          # this repository: its virtual environment has the fprime-wsts command
+  venv/                 # the virtual environment with the fprime-wsts command
   my-mission-sim/       # your simulation project (created in the walkthrough)
     flight/my-mission/  # your flight project, a submodule at a release: never written to
     lib/fprime-wsts/    # the toolkit, a submodule too
@@ -96,13 +127,13 @@ To simulate flight code you are changing, point the project at
 [a checkout of your own](../user-guide/simulation-project.md#develop-flight-software-against-the-simulation).
 
 The guide's commands on your own project are run from `work/`, with the virtual environment
-active (`. fprime-wsts/venv/bin/activate`).
+active (`. venv/bin/activate`, or `. fprime-wsts/venv/bin/activate` with a clone).
 
 The simulation project builds against its own submodule of the toolkit, which
-`fprime-wsts init` adds at the commit of the checkout it runs from. Generated files point
-into that submodule, not at `../fprime-wsts`, so they are the same on every machine, and
-the project keeps building against the toolkit version it pins when this checkout moves
-on. Any `fprime-wsts` on your path hands a command on such a project to the pinned toolkit
+`fprime-wsts init` adds at the commit of the package or checkout it runs from. Generated files
+point into that submodule, so they are the same on every machine, and the project keeps
+building against the toolkit version it pins when you update the installed one. Any
+`fprime-wsts` on your path hands a command on such a project to the pinned toolkit
 ([Simulation project](../user-guide/simulation-project.md#the-toolkit-submodule)).
 
 The simulated build uses the F´ framework that your flight project's `settings.ini`
@@ -121,7 +152,7 @@ python3 -m venv venv-v4.3 && . venv-v4.3/bin/activate
 ```
 
 ```bash
-pip install -r ../my-mission/lib/fprime/requirements.txt -e ./python
+pip install -r my-mission/lib/fprime/requirements.txt "fprime-wsts @ https://github.com/vincewoo/fprime-wsts/archive/refs/heads/main.tar.gz#subdirectory=python"
 ```
 
 The path is that of the F´ checkout of your flight project. `fprime-wsts generate` also needs a Java
@@ -133,4 +164,5 @@ on Linux.
 
 ## Next
 
-[Run the example](first-simulation.md) to see a complete simulation before you build your own.
+[Run the example](first-simulation.md), from a clone, to see a complete simulation before you build your own.
+Or start on [your own flight project](../user-guide/simulation-project.md).

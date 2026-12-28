@@ -157,11 +157,25 @@ device models. [docs/design.md](docs/design.md) has more detailed diagrams of ea
 - **A fidelity report** for every generated deployment, stating what was replaced and what
   the simulation does not reproduce.
 
-## Quick start
+## Install
 
 Requirements: Linux, git, a C++ compiler, Python 3.10 or later with `venv` (CMake and the F´
 tools come with the `pip install` below). On Ubuntu or Debian:
 `sudo apt install build-essential git python3-dev python3-venv`.
+
+In a virtual environment:
+
+```bash
+pip install "fprime-wsts[fprime] @ https://github.com/vincewoo/fprime-wsts/archive/refs/heads/main.tar.gz#subdirectory=python"
+```
+
+Leave `[fprime]` out in an environment that has your project's F´ tools already.
+[Installation](docs/getting-started/installation.md) has the details, and
+[Your own flight project](#your-own-flight-project) is the next step.
+
+## Try the example
+
+The example is in the repository, so this takes a clone:
 
 ```bash
 git clone --recurse-submodules https://github.com/vincewoo/fprime-wsts.git && cd fprime-wsts
@@ -324,7 +338,7 @@ of a checkout:
   purpose, with the next step for each, in `FIDELITY.md`.
 
 Once a simulation builds, `fprime-wsts mcp` (an MCP server, registered in `.mcp.json`;
-`pip install -e './python[mcp]'`) lets an agent build, start and stop it, act on it through
+`pip install 'mcp>=1.2,<2'`) lets an agent build, start and stop it, act on it through
 the bridge, and send commands and read events and telemetry through its GDS, as tools
 ([Configuring with an Agent](docs/user-guide/agents.md#the-mcp-server)).
 

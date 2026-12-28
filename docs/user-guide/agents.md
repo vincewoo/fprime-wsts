@@ -105,10 +105,12 @@ elements, and their GDS, which it joins as a client the way fprime-gds's test AP
 Install it once, in the environment that has the toolkit (Python 3.10 or later):
 
 ```bash
-pip install -e './python[mcp]'
+pip install 'mcp>=1.2,<2'
 ```
 
-This installs `mcp` 1.x (`mcp>=1.2,<2`). The server does not run on `mcp` 2.x yet, for two
+In a clone of the repository, `pip install -e './python[mcp]'` does the same.
+
+The server does not run on `mcp` 2.x yet, for two
 reasons:
 
 - It is written against the 1.x API. `mcp` 2.0 renamed `FastMCP`, which the server is built

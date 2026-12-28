@@ -39,7 +39,8 @@ The example is split the way your own project will be:
 
 ## Step 1: Generate
 
-From the root of the `fprime-wsts` checkout, with the virtual environment active:
+The example is in the repository, not in the installed package: this tutorial needs
+[a clone](installation.md#or-clone-the-repository). From its root, with the virtual environment active:
 
 ```bash
 fprime-wsts generate examples/mission-sim/wsts-system.yaml
