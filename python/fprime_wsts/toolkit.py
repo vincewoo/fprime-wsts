@@ -9,10 +9,14 @@ wherever fprime-wsts itself is checked out.
 The Python half of the toolkit has to match the C++ half it generates for. When the
 fprime-wsts that runs is not the one a project pins, the command is run again by the pinned
 one (`delegate`), from the same Python environment.
+
+An installed package (`pip install`, not editable) carries the C++ half with it and is no git
+checkout. It knows the commit it was built from (`built_from`), and that is the one `pin` adds.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -22,7 +26,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
 from .fpp import WstsError, is_toolkit_checkout
-from .manifest import TOOLKIT_ROOT
+from .manifest import CARRIED, TOOLKIT_ROOT
 
 #: Where a simulation project keeps its submodule of the toolkit, relative to its root
 SUBMODULE = Path("lib") / "fprime-wsts"
@@ -42,8 +46,23 @@ def pinned(path: Path) -> Optional[Path]:
     return None
 
 
+def built_from() -> Optional[dict]:
+    """What an installed package says of its source: `commit` (empty when its build could not tell),
+    `url`, and whether the checkout had been `modified`. None when a checkout runs."""
+    if TOOLKIT_ROOT != CARRIED:
+        return None
+    try:
+        return json.loads((CARRIED / "source.json").read_text())
+    except (OSError, ValueError):
+        return {"commit": "", "url": "", "modified": False}
+
+
 def head(checkout: Path) -> str:
-    """The commit a checkout of the toolkit is at, or an empty string when it is not one of git"""
+    """The commit a checkout of the toolkit is at, or an installed package was built from. An empty
+    string when neither says"""
+    source = built_from() if checkout == TOOLKIT_ROOT else None
+    if source is not None:
+        return source["commit"]
     return _git(["rev-parse", "HEAD"], checkout, check=False) if (checkout / ".git").exists() else ""
 
 
@@ -163,8 +182,9 @@ def pin(project: Path) -> dict:
     """Add the toolkit that runs to the simulation project at `project` as a git submodule at
     `lib/fprime-wsts`, at the commit checked out here. The project becomes a git repository
     when it is not inside one. The clone is taken from this checkout (nothing is downloaded);
-    the submodule's URL is this checkout's `origin`. The toolkit's own submodules are not
-    checked out: a simulated build uses the flight project's framework.
+    the submodule's URL is this checkout's `origin`. An installed package has no repository to
+    clone: the commit it was built from is cloned from where that was. The toolkit's own
+    submodules are not checked out: a simulated build uses the flight project's framework.
 
     Returns what was done: `submodule`, `commit`, `url`, `added`, and `warnings` about a
     commit that others cannot fetch; or `skipped` with the reason."""
@@ -175,6 +195,9 @@ def pin(project: Path) -> dict:
         return {"submodule": str(path), "added": False}
     if shutil.which("git") is None:
         return {"skipped": "git is not installed"}
+    source = built_from()
+    if source is not None:
+        return _pin_installed(project, path, source)
     if not (TOOLKIT_ROOT / ".git").exists():
         return {"skipped": f"the toolkit at {TOOLKIT_ROOT} is not a git checkout"}
     url = public_url(_git(["config", "--get", "remote.origin.url"], TOOLKIT_ROOT, check=False))
@@ -202,4 +225,36 @@ def pin(project: Path) -> dict:
     _git(["remote", "set-url", "origin", url], path)
     top = add_submodule(project, path, url)
     return {"submodule": str(path), "path": relative, "commit": commit, "url": url, "added": True,
+            "repository": str(top), "warnings": warnings}
+
+
+def _pin_installed(project: Path, path: Path, source: dict) -> dict:
+    """`pin` for an installed package: the commit it was built from, from the repository it is of"""
+    commit, url = source["commit"], source["url"]
+    if not commit or not url:
+        return {"skipped": "the installed fprime-wsts does not say which commit it was built from"}
+    made = not path.parent.exists()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        _git(["clone", "--quiet", "--no-checkout", url, str(path)], project)
+        if not _git(["rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}"], path, check=False):
+            _git(["fetch", "--quiet", "origin", commit], path)
+        _git(["checkout", "--quiet", "--detach", commit], path)
+    except WstsError as error:
+        # The project is of use without it, and `init` has written the manifests by now
+        shutil.rmtree(path, ignore_errors=True)
+        if made:
+            path.parent.rmdir()
+        return {"skipped": f"commit {commit[:12]}, which the installed fprime-wsts was built from, could not be "
+                           f"cloned from {url}: {error}"}
+    warnings = []
+    if source["modified"]:
+        warnings.append(f"the installed fprime-wsts was built from a checkout with changes that were not committed: "
+                        f"the submodule has commit {commit[:12]} without them")
+    if not _git(["branch", "-r", "--contains", commit], path, check=False) \
+            and not _git(["tag", "--contains", commit], path, check=False):
+        warnings.append(f"commit {commit[:12]} of the toolkit is on no branch of {url}: a clone of the simulation "
+                        "project may not be able to check out its submodule")
+    top = add_submodule(project, path, url)
+    return {"submodule": str(path), "path": SUBMODULE.as_posix(), "commit": commit, "url": url, "added": True,
             "repository": str(top), "warnings": warnings}

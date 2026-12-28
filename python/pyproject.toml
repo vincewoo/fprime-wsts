@@ -8,9 +8,25 @@ dynamic = ["version"]
 description = "Workstation Test Set (WSTS) toolkit for F Prime deployments"
 requires-python = ">=3.10"  # what the F Prime tools of lib/fprime/requirements.txt need
 license = "Apache-2.0"
+readme = "README.md"
 dependencies = ["pyyaml"]
 
+[project.urls]
+Documentation = "https://vincewoo.github.io/fprime-wsts/"
+Repository = "https://github.com/vincewoo/fprime-wsts"
+
 [project.optional-dependencies]
+# The F Prime tools a simulation is generated, built and run with, for an environment that has none
+# yet: those of the release the toolkit is developed on, at the versions lib/fprime/requirements.txt
+# pins (python/tests/test_package.py compares them). A flight project on another release needs its own.
+fprime = [
+    "fprime-tools==4.4.0",
+    "fprime-gds==4.4.0",
+    "fprime-fpp==3.4.0",
+    "fprime-jre==25.0.4.1.1; sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')",
+    "cmake==3.26.0",
+    "ninja==1.11.1.4",
+]
 # `fprime-wsts mcp`, the server agents drive simulations with.
 # Not mcp 2.x yet: the server is built on FastMCP, which 2.0 renamed MCPServer (with other
 # API changes), and 2.x needs idna>=3.18 (through httpx2) where F Prime pins idna==3.15.

@@ -1,0 +1,2 @@
+# GitHub's archives of a branch or tag have no git history: this writes the commit into them (setup.py)
+.git_archival.txt export-subst
