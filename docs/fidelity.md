@@ -45,6 +45,19 @@ the gaps that matter, and the step that closes each.
 | Links between computers ([systems](systems.md)) | Each send delivered whole and immediately to the other element | Framing errors, partial reads, line rate and latency are not reproduced unless injected as faults. Connection set-up and loss of a socket link are not modelled |
 | Time across computers | In real time each element has its own tick, paced by the host clock | Elements are not synchronised to each other; pause and rate changes reach them one after another |
 
+### An overloaded processor
+
+Stepped time does not show one. With the Mission example's tasks made slow on purpose (a busy
+loop per message), a 10 Hz rate group of `Payload` that needs 110 ms per cycle recorded the same
+bytes in stepped time as one that needs almost nothing. In real time, with each computer held to
+one core, `Payload` stopped on an assert within three seconds: a queue of a task of lower
+priority was full. The only sign in stepped time is `tick_times`, and that is measured in the
+host's time: a target ten times slower than the host overruns long before it does.
+
+To look for what breaks first, run in real time as root (then tasks get their flight priorities,
+`SCHED_RR`) and pin each deployment to one core with `taskset`. A figure for the target's margin
+has to be measured on the target.
+
 ## Choosing a seam
 
 - Replace the **driver** (the default) when the device manager's logic is what you want to

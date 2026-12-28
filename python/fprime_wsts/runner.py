@@ -230,7 +230,7 @@ def _wait_for_port(port: int, timeout: float, process: Optional[subprocess.Popen
         except OSError:
             if process is not None and process.poll() is not None:
                 return False
-            time.sleep(0.2)
+            time.sleep(0.02)  # the elements of a system start one after another: each waits here
     return False
 
 
