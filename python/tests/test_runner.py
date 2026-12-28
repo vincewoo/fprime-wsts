@@ -597,8 +597,14 @@ def test_merge_options_of_the_system_reach_the_merge_and_soften_the_version_chec
                                 {"name": "payload", "directory": "payload", "bridge": "none"}]}
     merged = []
     monkeypatch.setattr(runner.shutil, "which", lambda name: "/bin/fprime-merge-dictionary")
-    monkeypatch.setattr(runner.subprocess, "run", lambda command, **kwargs: merged.append(command)
-                        or subprocess.CompletedProcess(command, 0))
+
+    def merge(command, **kwargs):
+        merged.append(command)
+        Path(command[command.index("--output") + 1]).write_text(
+            json.dumps({"metadata": {"deploymentName": "cdh_payload_merged", "projectVersion": "abc"}}))
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(runner.subprocess, "run", merge)
 
     (system / "wsts-system.json").write_text(json.dumps(description))
     with pytest.raises(WstsError, match="different states of the checkout"):
@@ -607,7 +613,10 @@ def test_merge_options_of_the_system_reach_the_merge_and_soften_the_version_chec
 
     options = ["--permissive", "--prefer-primary", "--namespace-all"]
     (system / "wsts-system.json").write_text(json.dumps({**description, "merge": options}))
-    runner.SystemSimulation(system).merge_dictionaries()
+    result = runner.SystemSimulation(system).merge_dictionaries()
     (command,) = merged
+    # The runner names the result itself: the tool's --name fails in fprime-gds 4.3
+    assert "--name" not in command
+    assert json.loads(result.read_text())["metadata"] == {"deploymentName": "S", "projectVersion": "abc"}
     assert command[command.index("--output") + 2:command.index("--output") + 5] == options
     assert [Path(path).name for path in command[-2:]] == ["cdhDictionary.json", "payloadDictionary.json"]
