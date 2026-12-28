@@ -97,7 +97,7 @@ Decide with the user ([decisions §1–2](references/decisions.md#1-scope)):
 - **Which version of the flight software.** For a system, ask for the release of **each computer**:
   they need not be the same, nor in one repository. Recommend the release (tag) they fly or test, pinned
   as a submodule. If they are changing the flight code, pin a tag all the same and read their
-  checkout as a sandbox (`fprime-wsts flight --sandbox`). F´ v4.3 and older do not build.
+  checkout as a sandbox (`fprime-wsts flight --sandbox`). F´ v4.4 and v4.3 are supported.
 - **Where the simulation project goes.** Recommend `../<flight project>-sim/`, in its own
   repository.
 

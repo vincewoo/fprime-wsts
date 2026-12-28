@@ -11,7 +11,7 @@
 #include <Wsts/Core/Json.hpp>
 #include <WstsAdapted/EndpointControl/EndpointControlComponentAc.hpp>
 
-// FPP 3.2 passes the enumerations of a command to its handler by value, 3.4 by const reference
+// FPP 3.2 passes the enumerations of a command to its handler by value, 3.3 by const reference
 // (the module's CMake file says which)
 #ifndef WSTS_ADAPTED_ENUM_ARG
 #ifdef WSTS_FPP_ENUM_BY_VALUE

@@ -11,8 +11,14 @@ namespace Os {
 RawTimeInterface* RawTimeInterface::getDelegate(RawTimeHandleStorage& aligned_new_memory,
                                                 const RawTimeInterface* to_copy,
                                                 RawTimeSource source) {
+#if WSTS_HAS_RAWTIME_CLOCK
     return Os::Delegate::makeDelegate<RawTimeInterface, Wsts::SimRawTime, RawTimeHandleStorage>(aligned_new_memory,
                                                                                                to_copy, source);
+#else
+    (void)source;  // F Prime 4.3: the POSIX raw time has one clock
+    return Os::Delegate::makeDelegate<RawTimeInterface, Wsts::SimRawTime, RawTimeHandleStorage>(aligned_new_memory,
+                                                                                               to_copy);
+#endif
 }
 #else
 RawTimeInterface* RawTimeInterface::getDelegate(RawTimeHandleStorage& aligned_new_memory,

@@ -126,3 +126,87 @@ jobs:
           path: |
             ${{ matrix.directory }}/wsts-logs
             !${{ matrix.directory }}/wsts-logs/*Dictionary*.json
+
+  # The older F Prime release that flight projects may be on: the toolkit and the examples in a
+  # copy of the checkout with that release and its tools
+  release:
+    name: F Prime v4.3, ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      COPY: ${{ github.workspace }}/../wsts-v4.3
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: C++ unit tests
+            id: core
+          - name: Mission system
+            id: mission
+            manifest: examples/mission-sim/wsts-system.yaml
+            tests: tests/e2e
+            directory: examples/mission-sim/wsts/Mission
+            options: --wsts-system examples/mission-sim/wsts/Mission
+            dictionary: wsts-logs/MissionDictionary.json
+          - name: ground relay
+            id: radio
+            manifest: examples/mission-sim/cdh-radio.yaml
+            tests: tests/e2e-radio
+            directory: examples/mission-sim/wsts/CdhRadio
+            options: --wsts-deployment examples/mission-sim/wsts/CdhRadio --wsts-auto-ports
+            dictionary: build-artifacts/Linux/Cdh/dict/CdhTopologyDictionary.json
+          - name: bus link
+            id: multidrop
+            manifest: examples/multidrop-sim/wsts-system.yaml
+            tests: tests/e2e-multidrop
+            directory: examples/multidrop-sim/wsts/MultiDrop
+            options: --wsts-system examples/multidrop-sim/wsts/MultiDrop --wsts-auto-ports
+            dictionary: wsts-logs/MultiDropDictionary.json
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # The generator runs fpp-to-json, for which the tools of v4.3 bring no Java runtime
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Copy the checkout onto the release
+        run: tests/release/prepare.sh v4.3.0 "$COPY"
+
+      - name: Install that release's tools and fprime-wsts
+        run: cd "$COPY" && pip install -r lib/fprime/requirements.txt -e './python[mcp]' pytest
+
+      - name: C++ unit tests
+        if: matrix.id == 'core'
+        run: |
+          cd "$COPY"
+          fprime-util generate --ut
+          (cd Wsts/Core && fprime-util check -j"$(nproc)")
+          (cd Wsts/Os && fprime-util check -j"$(nproc)")
+          (cd Wsts/VxWorks && fprime-util check -j"$(nproc)")
+
+      - name: Generate and build
+        if: matrix.id != 'core'
+        run: |
+          cd "$COPY"
+          fprime-wsts generate ${{ matrix.manifest }}
+          fprime-wsts build ${{ matrix.directory }}
+
+      - name: End-to-end tests
+        if: matrix.id != 'core'
+        run: |
+          cd "$COPY"
+          pytest ${{ matrix.tests }} -p fprime_wsts.pytest_plugin \
+            ${{ matrix.options }} --wsts-gds \
+            --dictionary "${{ matrix.directory }}/${{ matrix.dictionary }}"
+
+      - name: Show the simulation logs when something fails
+        if: failure() && matrix.id != 'core'
+        run: tail -n 100 "$COPY"/${{ matrix.directory }}/wsts-logs/*.log "$COPY"/${{ matrix.directory }}/wsts-logs/*/*.log || true

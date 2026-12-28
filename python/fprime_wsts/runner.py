@@ -1004,11 +1004,16 @@ class SystemSimulation:
         for index, (name, dictionary) in enumerate(dictionaries.items()):
             last = index == len(dictionaries) - 1
             target = self.log_dir / (f"{self.name}Dictionary.json" if last else f"{self.name}Dictionary.{index}.json")
-            command = [executable, "--name", self.name, "--output", str(target), *options, str(merged), str(dictionary)]
+            command = [executable, "--output", str(target), *options, str(merged), str(dictionary)]
             done = subprocess.run(command, capture_output=True, text=True)
             if done.returncode != 0:
                 raise WstsError(f"could not merge the dictionary of element '{name}' into the system's:\n"
                                 + (done.stderr or done.stdout).strip())
+            # The tool's own --name fails in fprime-gds 4.3, whatever the name
+            if "--name" not in options:
+                content = json.loads(target.read_text())
+                content["metadata"]["deploymentName"] = self.name
+                target.write_text(json.dumps(content, indent=2))
             merged = target
         return merged
 

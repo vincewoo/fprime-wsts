@@ -871,7 +871,10 @@ def render(report: dict) -> str:
         out.append(f"- default toolchain: `{project['toolchain']}`")
         if project["framework_pins"] != project["toolkit_pins"]:
             out.append(f"- **framework version differs from the toolkit's**: project pins {project['framework_pins'] or 'unknown'}, "
-                       f"fprime-wsts is built against {project['toolkit_pins']} (lib/fprime)")
+                       f"fprime-wsts pins {project['toolkit_pins']} (lib/fprime). "
+                       + (project["framework_warning"] or ("This release is supported, with the tools the project pins"
+                                                         if "fprime-tools" in project["framework_pins"]
+                                                         else "Which release this is cannot be told")))
         for missing in project["missing_libraries"]:
             out.append(f"- **library location missing**: `{missing}` (submodule not checked out?)")
         if not project["deployments"]:
@@ -983,6 +986,7 @@ def survey(dirs: List[Path], deployments: Optional[List[str]] = None, trial: boo
             "missing_libraries": [str(p) for p in settings.library_locations if not p.is_dir()],
             "toolchain": settings.default_toolchain,
             "framework_pins": framework_pins(settings.framework_path),
+            "framework_warning": fpp.check_framework_release(settings.framework_path),
             "toolkit_pins": framework_pins(WSTS_ROOT / "lib" / "fprime"),
             "deployments": [],
         })

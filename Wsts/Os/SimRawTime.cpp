@@ -12,11 +12,11 @@ namespace {
 
 //! Whether a raw time reads the wall clock, which flight software may set (Control::flightTimeNs)
 bool readsWallClock(const Os::Posix::RawTime::PosixRawTimeHandle& handle) {
-#if WSTS_HAS_RAWTIME_SOURCE
+#if WSTS_HAS_RAWTIME_CLOCK
     return handle.m_clock_id == CLOCK_REALTIME;
 #else
     (void)handle;
-    return true;  // F Prime 4.2: CLOCK_REALTIME always
+    return true;  // F Prime 4.3 and before: CLOCK_REALTIME always
 #endif
 }
 

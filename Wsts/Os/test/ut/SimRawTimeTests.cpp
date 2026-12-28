@@ -53,7 +53,7 @@ TEST(SimRawTime, TheWallClockIsMovedByWhatFlightSoftwareSetItTo) {
     Fw::TimeInterval interval;
     ASSERT_EQ(after.getTimeInterval(before, interval), Os::RawTime::Status::OP_OK);
     EXPECT_NEAR(static_cast<double>(interval.getSeconds()), 7200.0, 1.0) << "CLOCK_REALTIME, the default, jumped";
-#if WSTS_HAS_RAWTIME_SOURCE
+#if WSTS_HAS_RAWTIME_CLOCK
     Os::RawTime monotonic(Os::RawTimeSource::RAWTIME_MONOTONIC);
     Os::RawTime later(Os::RawTimeSource::RAWTIME_MONOTONIC);
     ASSERT_EQ(monotonic.now(), Os::RawTime::Status::OP_OK);
