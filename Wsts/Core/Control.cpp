@@ -151,6 +151,7 @@ void Control::reset() {
         m_listeners.clear();
         m_telemetrySources.clear();
         m_recordTap = nullptr;
+        m_recordWanted = nullptr;
         m_eventTap = nullptr;
     }
     m_tick.store(0);
@@ -1161,9 +1162,10 @@ void Control::publishTelemetrySources() {
     }
 }
 
-void Control::setRecordTap(RecordTap tap) {
+void Control::setRecordTap(RecordTap tap, std::function<bool()> wanted) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_recordTap = std::move(tap);
+    m_recordWanted = std::move(wanted);
 }
 
 void Control::setEventTap(EventTap tap) {
@@ -1227,9 +1229,14 @@ void Control::onRecord(const Record& record) {
         }
     }
     RecordTap tap;
+    std::function<bool()> wanted;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         tap = m_recordTap;
+        wanted = m_recordWanted;
+    }
+    if (tap && wanted && !wanted()) {
+        tap = nullptr;
     }
     if (!tap && !m_recording.load()) {
         return;

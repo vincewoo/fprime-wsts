@@ -108,6 +108,11 @@ void CycleClock::grant(std::uint64_t periodNs, double rate, Time now) {
 
 void CycleClock::schedule(std::uint64_t periodNs, std::vector<std::uint64_t>& offsets) {
     std::lock_guard<std::mutex> lock(m_mutex);
+    // What the last tick in real time granted and the clock's thread has not come to: it is late
+    // already, and comes first. Left to the thread it would fall into whichever tick of stepped
+    // time the wall clock says
+    offsets.insert(offsets.end(), m_due.size(), 0);
+    m_due.clear();
     m_schedule.advance(periodNs, offsets);
 }
 

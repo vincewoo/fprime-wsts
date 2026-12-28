@@ -418,11 +418,11 @@ fprime-wsts run examples/mission-sim/wsts/Mission --stepped --duration 600 --rec
 | System scenarios | Actions at simulated times (`time`, seconds), each for an `element`, or a `link` for faults ([reference](reference.md#system-scenarios)). Applied between two instants, once the system's time has reached theirs. A plain `--scenario` of a system run in lockstep |
 
 Measured on the example: a simulated minute of the system (600 ticks of Cdh, 1200 of
-Payload, 1200 instants) in about 3 s of wall time, about 20 times real time. Most of it is
-Cdh's own ticks, each about 3.5 ms: its 125 Hz clock issues twelve or thirteen cycles a
-tick, each finished before the next. A grant from the conductor costs about 0.15 ms, and
-the elements of one instant run at once, so the system goes about as fast as its slowest
-element by itself.
+Payload, 1200 instants) in about 1.5 s of wall time, about 40 times real time
+([How fast](#how-fast)). Most of it is Cdh's own ticks: its 125 Hz clock issues twelve or
+thirteen cycles a tick, each finished before the next. A grant from the conductor costs about
+0.15 ms, and the elements of one instant run at once, so the system goes about as fast as its
+slowest element by itself.
 
 What it is **not**:
 
@@ -495,6 +495,39 @@ What is left:
 - The watch needs Linux's `/proc`. Elsewhere only the limit on the turn applies.
 
 `Wsts/Os/test/ut/SimTaskTests.cpp` (`Stepped.*`) holds each case.
+
+## How fast
+
+`fprime-wsts bench <dir>` measures it. On one four-core cloud machine, times real time, before
+and after the changes below:
+
+| | Before | After |
+|---|---|---|
+| The Mission system (`Cdh` and `Payload`, with its plant) | 8.5 | 40 |
+| `Cdh` by itself | 22 | 105 |
+| `Payload` by itself | 75 | 240 |
+| The MultiDrop system (four computers) | 40 | 90 |
+
+What a stepped run spent its time on, and what was done about it:
+
+- **Waking every task for each message.** All waiting threads shared one condition variable, so
+  each hand-over of the turn woke every task of the deployment for one of them to go on. Now
+  each contender has its own, and only the one that gets the turn is woken
+  (`Activity::wakeNextLocked`). Anything that may change who that is must call it.
+- **A millisecond per message on a link.** `Control::settleDelivery` waits inside the tick, whose
+  own scope is outstanding all along, for a count that could not reach zero: each wait ran into
+  its time limit of 1 ms. `Activity::waitQuiescent` now leaves out the waiting thread's own scopes.
+- **Writing out records no one reads.** Every bus transaction became a JSON object for the
+  bridge's subscribers, also when there were none. The bridge is now asked first
+  (`Control::setRecordTap`). A run that is recorded, journaled or watched still pays for it.
+
+`Wsts/Core` is also compiled with `-O2` where the build has no type of its own. None of this
+changes what a run does: the example's recordings are the same, byte for byte, as before.
+
+One fault of the switch from real to stepped time showed only once ticks were this short. The
+cycles a clock had been granted by the last tick in real time were still issued by its thread, by
+the wall clock, in whichever stepped tick that fell. They now come first in the first stepped tick
+(`CycleClock::schedule`).
 
 ## Risks
 

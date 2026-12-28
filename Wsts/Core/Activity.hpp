@@ -46,7 +46,8 @@ class Activity {
     bool counting() const { return m_counting.load(); }
     void setCounting() { m_counting.store(true); }
 
-    //! Block until no work is outstanding, or the time is up. True when quiescent.
+    //! Block until no work is outstanding but this thread's own scopes, or the time is up.
+    //! True when quiescent.
     bool waitQuiescent(std::chrono::milliseconds timeout);
 
     //! Who can say where the outstanding work is: the counting queue, by queue name
@@ -214,6 +215,8 @@ class Activity {
     std::atomic<bool> m_counting{false};
     std::mutex m_mutex;
     std::condition_variable m_quiet;
+    std::uint32_t m_quietWaiters = 0;         //!< threads in waitQuiescent() (m_mutex)
+    std::atomic<std::int64_t> m_quietAt{-1};  //!< the most work left that one of them waits for; -1: no one waits
     Reporter m_reporter;
 
     struct ThreadInfo;
@@ -228,13 +231,21 @@ class Activity {
     struct Contender {
         std::uint64_t rank;
         const Ready* ready;  //!< null: ready as soon as the turn is free
+        std::condition_variable wake;  //!< its own, so that it can be woken alone
+        bool woken = false;            //!< woken and not come back yet
+        Contender(std::uint64_t itsRank, const Ready* itsReady) : rank(itsRank), ready(itsReady) {}
     };
+    //! Wake the contender the turn goes to now, if it is free (all, when no one runs in turn
+    //! any more). Called wherever that may have changed
+    void wakeNextLocked();
+    //! Wait for the turn and take it. False when flight code is not run one at a time any more
+    bool contendLocked(std::unique_lock<std::mutex>& lock, std::uint64_t rank, const Ready* ready);
     void releaseLocked();
     bool grantedLocked(const Contender* self);
     std::atomic<bool> m_exclusive{false};
     std::atomic<bool> m_holdTasks{false};
     std::mutex m_turnMutex;  //!< the turn: all below
-    std::condition_variable m_turn;
+    std::condition_variable m_steppedAgain;  //!< the watch rests while flight code is not run one at a time
     std::thread::id m_owner;
     std::uint32_t m_depth = 0;
     ThreadInfo* m_ownerInfo = nullptr;
@@ -246,7 +257,7 @@ class Activity {
     Watcher m_watcher;
     std::atomic<ParkQueues> m_parkQueues{nullptr};
     std::atomic<UnparkQueues> m_unparkQueues{nullptr};
-    std::vector<const Contender*> m_contenders;
+    std::vector<Contender*> m_contenders;
     std::vector<std::uint64_t> m_expected;  //!< ranks of tasks started whose thread has not taken the turn yet
 };
 

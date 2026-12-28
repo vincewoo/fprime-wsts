@@ -70,7 +70,8 @@ class CycleClock {
     //! time advances by `periodNs`, which takes `periodNs / rate` of wall time from `now`.
     void grant(std::uint64_t periodNs, double rate, Time now);
     //! Stepped time: the cycles that lie in the next `periodNs` of simulated time, as
-    //! offsets from its start. The stepper issues them itself, with issue(), in order.
+    //! offsets from its start. The stepper issues them itself, with issue(), in order. Cycles
+    //! left over from real time come first, at offset 0.
     void schedule(std::uint64_t periodNs, std::vector<std::uint64_t>& offsets);
     //! Stepped time: one cycle, on the calling thread
     void issue();

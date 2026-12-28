@@ -44,8 +44,8 @@ same bytes (`tests/e2e/test_stepped.py` holds it), so a run is determined by:
 To **restore** is to start a new run of the same build on a copy of those files and apply
 those inputs at their ticks, in stepped time, as fast as the host computes, up to the
 snapshot's tick, and then hand the run over paused (or running) to whoever asked. In the
-example, Payload runs about sixty times real time in stepped time, so ten minutes of flight
-time comes back in about ten seconds. A restored run can be snapshotted again, and so on.
+example, Payload runs more than a hundred times real time in stepped time, so ten minutes of flight
+time comes back in seconds. A restored run can be snapshotted again, and so on.
 
 Restoring also **checks** itself. The snapshot keeps the recording of the saved run (every
 bus transaction, which the recorder writes already). The restore records too and compares

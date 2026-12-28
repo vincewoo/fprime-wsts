@@ -43,8 +43,8 @@ fprime-wsts build my-mission-sim/wsts/MyDeployment
 ```
 
 It runs CMake's configure step (`fprime-util generate`) when there is no build directory
-yet, then `fprime-util build`. Given a system directory it builds every element, one after
-another; given a manifest it runs `fprime-wsts generate` first. The executable is under
+yet, then `fprime-util build`. Given a system directory it configures the elements side by
+side and builds them one after another; given a manifest it runs `fprime-wsts generate` first. The executable is under
 `build-artifacts/`, as for any F´ deployment, but you will normally start it with
 [`fprime-wsts run`](run.md).
 
@@ -149,6 +149,11 @@ or pass the option when configuring:
 ```bash
 fprime-wsts build my-mission-sim/wsts/MyDeployment -D CMAKE_BUILD_TYPE=Debug
 ```
+
+Without a build type F´ compiles without optimization, and so does flight code here. Only the
+toolkit's core (`Wsts/Core`, which every bus transaction goes through) is compiled with `-O2`
+then, because it decides how fast a [stepped run](control.md#stepped-time-experimental) goes. A
+build type you give applies to it as to everything else.
 
 ### A 32-bit executable
 

@@ -285,7 +285,11 @@ void Activity::end() {
     // Never below zero: work begun before a reset may end after it
     while (now > 0 && !m_pending.compare_exchange_weak(now, now - 1)) {
     }
-    if (now <= 1) {
+    // Only when someone waits for this few (waitQuiescent): most ends have no one to tell. A
+    // waiter says what it waits for before it looks at the count, and here the count changes
+    // before that is read: one of the two sees the other
+    const std::uint64_t left = now > 0 ? now - 1 : 0;
+    if (static_cast<std::int64_t>(left) <= m_quietAt.load()) {
         // Taken so that a waiter cannot miss the notification between its check and its wait
         std::lock_guard<std::mutex> lock(m_mutex);
         m_quiet.notify_all();
@@ -299,8 +303,16 @@ std::uint64_t Activity::pendingElsewhere() const {
 }
 
 bool Activity::waitQuiescent(std::chrono::milliseconds timeout) {
+    // This thread's own scopes end only after it has come back: they are not waited for
+    const std::uint64_t own = info().scopes.load();
     std::unique_lock<std::mutex> lock(m_mutex);
-    return m_quiet.wait_for(lock, timeout, [this]() { return m_pending.load() == 0; });
+    m_quietWaiters++;
+    m_quietAt.store(std::max(m_quietAt.load(), static_cast<std::int64_t>(own)));
+    const bool quiet = m_quiet.wait_for(lock, timeout, [this, own]() { return m_pending.load() <= own; });
+    if (--m_quietWaiters == 0) {
+        m_quietAt.store(-1);
+    }
+    return quiet;
 }
 
 void Activity::setReporter(Reporter reporter) {
@@ -329,16 +341,17 @@ void Activity::setExclusive(bool exclusive) {
             m_watching = true;  // for the rest of the process: it rests while this is off
             std::thread([this]() { this->watch(); }).detach();
         }
+        this->wakeNextLocked();
     }
-    m_turn.notify_all();
+    m_steppedAgain.notify_all();
 }
 
 void Activity::holdTasks(bool hold) {
     {
         std::lock_guard<std::mutex> lock(m_turnMutex);
         m_holdTasks.store(hold);
+        this->wakeNextLocked();
     }
-    m_turn.notify_all();
 }
 
 void Activity::expectTask(std::uint64_t rank) {
@@ -347,14 +360,12 @@ void Activity::expectTask(std::uint64_t rank) {
 }
 
 void Activity::unexpectTask(std::uint64_t rank) {
-    {
-        std::lock_guard<std::mutex> lock(m_turnMutex);
-        const auto found = std::find(m_expected.begin(), m_expected.end(), rank);
-        if (found != m_expected.end()) {
-            m_expected.erase(found);
-        }
+    std::lock_guard<std::mutex> lock(m_turnMutex);
+    const auto found = std::find(m_expected.begin(), m_expected.end(), rank);
+    if (found != m_expected.end()) {
+        m_expected.erase(found);
     }
-    m_turn.notify_all();
+    this->wakeNextLocked();
 }
 
 bool Activity::tasksSettled() {
@@ -383,9 +394,9 @@ bool Activity::hasTurn() const {
 
 void Activity::poke() {
     if (m_exclusive.load()) {
-        // Taken so that a contender cannot miss it between its check and its wait
-        { std::lock_guard<std::mutex> lock(m_turnMutex); }
-        m_turn.notify_all();
+        // The lock is taken so that a contender cannot miss it between its check and its wait
+        std::lock_guard<std::mutex> lock(m_turnMutex);
+        this->wakeNextLocked();
     }
 }
 
@@ -420,6 +431,54 @@ bool Activity::grantedLocked(const Contender* self) {
     return true;
 }
 
+void Activity::wakeNextLocked() {
+    // Only the contender that will be given the turn is woken. Waking them all, for each to
+    // find out whether it is the one, costs a deployment with N tasks N wake-ups per message
+    if (!m_exclusive.load()) {
+        for (Contender* contender : m_contenders) {
+            contender->wake.notify_one();  // no one runs in turn any more: all go on
+        }
+        return;
+    }
+    if (m_depth != 0) {
+        return;  // whoever has the turn gives it up, and looks then
+    }
+    Contender* next = nullptr;
+    for (Contender* contender : m_contenders) {
+        if ((next == nullptr || contender->rank < next->rank) &&
+            (contender->ready == nullptr || (*contender->ready)())) {
+            next = contender;
+        }
+    }
+    if (next != nullptr && !next->woken && this->grantedLocked(next)) {
+        next->woken = true;
+        next->wake.notify_one();
+    }
+}
+
+bool Activity::contendLocked(std::unique_lock<std::mutex>& lock, std::uint64_t rank, const Ready* ready) {
+    Contender self(rank, ready);
+    m_contenders.push_back(&self);
+    while (m_exclusive.load() && !this->grantedLocked(&self)) {
+        // Another may be the next: this one came with the turn free, or was woken and is not
+        // the first any more
+        this->wakeNextLocked();
+        // Unless that is this one after all: what it waits for may come between the two looks
+        // (a sender does not hold this lock), and it cannot be woken before it sleeps
+        while (!self.woken && m_exclusive.load()) {
+            self.wake.wait(lock);
+        }
+        self.woken = false;
+    }
+    m_contenders.erase(std::find(m_contenders.begin(), m_contenders.end(), &self));
+    if (!m_exclusive.load()) {
+        return false;
+    }
+    this->takeLocked();
+    t_rank = rank;
+    return true;
+}
+
 bool Activity::enter(std::uint64_t rank) {
     const bool starting = rank >= TASK_START_RANK && rank < TASK_RANK;
     if (starting) {
@@ -437,8 +496,6 @@ bool Activity::enter(std::uint64_t rank) {
             m_expected.erase(found);
         }
         if (!m_exclusive.load()) {
-            lock.unlock();
-            m_turn.notify_all();
             return false;
         }
     }
@@ -446,38 +503,23 @@ bool Activity::enter(std::uint64_t rank) {
         m_depth++;
         return true;
     }
-    const Contender self{rank, nullptr};
-    m_contenders.push_back(&self);
-    m_turn.wait(lock, [this, &self]() { return !m_exclusive.load() || this->grantedLocked(&self); });
-    m_contenders.erase(std::find(m_contenders.begin(), m_contenders.end(), &self));
-    if (!m_exclusive.load()) {
-        lock.unlock();
-        m_turn.notify_all();
-        return false;
-    }
-    this->takeLocked();
-    t_rank = rank;
-    return true;
+    return this->contendLocked(lock, rank, nullptr);
 }
 
 void Activity::leave() {
-    {
-        std::lock_guard<std::mutex> lock(m_turnMutex);
-        this->releaseLocked();
-    }
-    m_turn.notify_all();
+    std::lock_guard<std::mutex> lock(m_turnMutex);
+    this->releaseLocked();
+    this->wakeNextLocked();
 }
 
 void Activity::abandon() {
-    {
-        std::lock_guard<std::mutex> lock(m_turnMutex);
-        if (m_depth > 0 && m_owner == std::this_thread::get_id()) {
-            m_depth = 0;
-            m_owner = std::thread::id();
-            m_ownerInfo = nullptr;
-        }
+    std::lock_guard<std::mutex> lock(m_turnMutex);
+    if (m_depth > 0 && m_owner == std::this_thread::get_id()) {
+        m_depth = 0;
+        m_owner = std::thread::id();
+        m_ownerInfo = nullptr;
     }
-    m_turn.notify_all();
+    this->wakeNextLocked();
 }
 
 bool Activity::awaitTurn(std::uint64_t rank, const Ready& ready) {
@@ -490,23 +532,9 @@ bool Activity::awaitTurn(std::uint64_t rank, const Ready& ready) {
         m_ownerInfo = nullptr;
     }
     if (!m_exclusive.load()) {
-        lock.unlock();
-        m_turn.notify_all();
         return false;
     }
-    const Contender self{rank, &ready};
-    m_contenders.push_back(&self);
-    m_turn.notify_all();  // the turn is free: others look again
-    m_turn.wait(lock, [this, &self]() { return !m_exclusive.load() || this->grantedLocked(&self); });
-    m_contenders.erase(std::find(m_contenders.begin(), m_contenders.end(), &self));
-    if (!m_exclusive.load()) {
-        lock.unlock();
-        m_turn.notify_all();
-        return false;
-    }
-    this->takeLocked();
-    t_rank = rank;
-    return true;
+    return this->contendLocked(lock, rank, &ready);
 }
 
 // ----------------------------------------------------------------------
@@ -621,7 +649,7 @@ void Activity::watch() {
         if (!m_exclusive.load()) {
             turn = 0;
             blocked = stalled = 0;
-            m_turn.wait(lock, [this]() { return m_exclusive.load(); });
+            m_steppedAgain.wait(lock, [this]() { return m_exclusive.load(); });
         }
         lock.unlock();
         std::this_thread::sleep_for(WATCH_PERIOD);
@@ -670,8 +698,8 @@ void Activity::watch() {
                     const std::uint64_t held = owner.working() ? 0 : owner.held.exchange(0);
                     blocked = 0;
                     turn = 0;
+                    this->wakeNextLocked();
                     lock.unlock();
-                    m_turn.notify_all();
                     for (std::uint64_t i = 0; i < held; i++) {
                         this->end();
                     }
@@ -710,8 +738,8 @@ void Activity::reset() {
         m_outside.clear();
         m_passedOn.clear();
         m_turnLimitMs.store(5000);
+        this->wakeNextLocked();
     }
-    m_turn.notify_all();
     m_pending.store(0);
     m_total.store(0);
     m_counting.store(false);

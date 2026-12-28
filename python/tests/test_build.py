@@ -135,7 +135,10 @@ def system(directory: Path) -> Path:
 def test_a_system_builds_every_element_and_stops_at_the_first_failure(tmp_path, calls, monkeypatch, capsys):
     out = system(tmp_path / "S")
     assert builder.build(out, quiet=True)["ok"]
-    assert calls() == ["cdh generate", "cdh build", "payload generate", "payload build"]
+    made = calls()
+    assert sorted(made[:2]) == ["cdh generate", "payload generate"], "configured side by side"
+    assert made[2:] == ["cdh build", "payload build"], "each build uses every processor: one after another"
+    assert "fprime-util generate" in (out / "wsts-logs" / "cdh" / "build.log").read_text()
     assert (out / "wsts-logs" / "payload" / "build.log").is_file()
     assert list(builder.build(out, only=["payload"], quiet=True)["elements"]) == ["payload"]
     calls()

@@ -378,7 +378,10 @@ class Control : public BusObserver {
     //! Call every telemetry source (Wsts.SimControl, after writing its own channels)
     void publishTelemetrySources();
     //! Bus records and executed actions, as JSON (bridge subscribers)
-    void setRecordTap(RecordTap tap);
+    //! `wanted`, if given, is asked before a bus record is written out for the tap: most runs have
+    //! no one who reads them, and writing them out costs more than the transactions themselves.
+    //! It is not asked for actions
+    void setRecordTap(RecordTap tap, std::function<bool()> wanted = nullptr);
     void setEventTap(EventTap tap);
 
     // ---- BusObserver ----
@@ -501,6 +504,7 @@ class Control : public BusObserver {
     std::vector<TickListener> m_listeners;
     std::vector<std::function<void()>> m_telemetrySources;
     RecordTap m_recordTap;
+    std::function<bool()> m_recordWanted;
     EventTap m_eventTap;
 
     std::mutex m_recordMutex;
