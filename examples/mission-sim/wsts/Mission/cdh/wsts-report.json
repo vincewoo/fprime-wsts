@@ -630,6 +630,7 @@
   "project_modules": [
     "Cdh/Heartbeat",
     "Components/CommandGate",
+    "Components/HubGuard",
     "config/project"
   ],
   "reused_sources": {
@@ -757,6 +758,12 @@
         "instances": [
           "Cdh.cmdGate (Components.CommandGate)",
           "Cdh.payloadGate (Components.CommandGate)"
+        ]
+      },
+      {
+        "module": "Components/HubGuard",
+        "instances": [
+          "Cdh.hubGuard (Components.HubGuard)"
         ]
       },
       {

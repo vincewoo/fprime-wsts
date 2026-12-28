@@ -5,9 +5,9 @@ module Payload {
     constant STACK_SIZE = 64 * 1024
   }
 
-  @ Messages waiting for hubQueue's task. Each holds one of bufferManager's 500 buffers, so
-  @ with room for all of them and the link's status this queue cannot fill up.
-  constant HUB_QUEUE_SIZE = 510
+  @ Messages waiting for hubQueue's task. hubGuard lets 170 messages wait, so with room for
+  @ all of them and the link's status this queue cannot fill up.
+  constant HUB_QUEUE_SIZE = 180
 
   # Every ID on this computer is at or above 0x20000000: the Cdh computer's command
   # splitter sends opcodes in that range through the hub.
@@ -78,6 +78,9 @@ module Payload {
   # Hub messages go over a byte stream, which does not keep them apart: TCP joins and splits
   # them as it likes. They travel in F Prime frames (start word, length, CRC), by the
   # framework's own communications components.
+
+  @ Limits the messages that wait, and keeps the link going when sends time out
+  instance hubGuard: Components.HubGuard base id 0x20028000
 
   @ Waits for the link to be up and sends one message at a time
   instance hubQueue: Svc.ComQueue base id 0x20005000 \

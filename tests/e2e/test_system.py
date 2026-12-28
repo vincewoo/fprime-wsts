@@ -155,6 +155,17 @@ def test_failed_sends_do_not_end_the_hub_link(gds, wsts_system):
     gds.assert_telemetry("Payload.instrument.Uptime", timeout=T)
 
 
+def test_sends_that_time_out_lose_messages_not_the_hub_link(gds, wsts_system):
+    """The peer hangs with its connection open: a send of the socket driver times out (1, SEND_RETRY)"""
+    wsts_system["payload"].fault_set("hubDriver", "error", arg=1, direction="to_device")
+    time.sleep(QUIET)
+    wsts_system.fault_clear("payload.hubDriver")
+    gds.assert_event("Payload.hubGuard.MessagesLost", timeout=T)
+    gds.clear_histories()
+    gds.send_command("Payload.instrument.TAKE_SAMPLE", [4])
+    gds.assert_event("Payload.instrument.SampleTaken", timeout=T)
+
+
 @pytest.mark.parametrize("command", ["CdhCore.cmdDisp.CMD_NO_OP", "Payload.cmdDisp.CMD_NO_OP"])
 def test_a_burst_of_commands_does_not_stop_a_computer(gds, wsts_system, command):
     """Svc.CommandDispatcher asserts when a response finds its queue full: before Components.CommandGate, a

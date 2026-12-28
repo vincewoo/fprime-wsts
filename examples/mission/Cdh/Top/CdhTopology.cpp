@@ -33,6 +33,7 @@ enum TopologyConstants {
     COMM_PRIORITY = 34,
     HUB_PRIORITY = 33,
     HUB_QUEUE_DEPTH = 20,   // messages kept while the hub link is down or busy
+    HUB_MESSAGES = 25,      // of the hub that wait anywhere: half of ComCcsds's buffers
     HUB_STORE_SIZE = 4096,  // received bytes in which hub frames are looked for
     TIMER_TICKS = 6,  // 60 Hz system clock / 6 = 10 Hz
     HEARTBEAT_PRIORITY = 50,
@@ -65,6 +66,7 @@ void setupTopology(const TopologyState& state) {
         hubQueues.entries[i].depth = 1;
     }
     hubQueues.entries[Svc::ComQueue::COM_PORT_COUNT].depth = HUB_QUEUE_DEPTH;
+    hubGuard.configure(HUB_MESSAGES);
     hubQueue.configure(hubQueues, 0, mallocator);
     hubAccumulator.configure(hubFrames, 0, mallocator, HUB_STORE_SIZE);
 

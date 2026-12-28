@@ -783,6 +783,7 @@
     "Components/CommandGate",
     "Components/FpgaMonitor",
     "Components/HeaterControl",
+    "Components/HubGuard",
     "Components/Imager",
     "Components/ImuManager",
     "Components/Instrument",
@@ -988,6 +989,12 @@
         "module": "Components/HeaterControl",
         "instances": [
           "Payload.heater (Components.HeaterControl)"
+        ]
+      },
+      {
+        "module": "Components/HubGuard",
+        "instances": [
+          "Payload.hubGuard (Components.HubGuard)"
         ]
       },
       {

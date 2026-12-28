@@ -37,11 +37,12 @@ enum TopologyConstants {
     COMMAND_TIMEOUT_SECONDS = 10,  // without a response for so long, none is waited for
     HUB_PRIORITY = 33,
     HUB_QUEUE_DEPTH = 150,  // messages kept while the hub link is down or busy
+    HUB_MESSAGES = 170,     // of the hub that wait anywhere: bufferManager has 30 buffers more
     HUB_STORE_SIZE = 4096,  // received bytes in which hub frames are looked for
     UART_PRIORITY = 30,
     BUFFER_MANAGER_ID = 200,
     BUFFER_SIZE = 1024,
-    BUFFER_COUNT = 500,
+    BUFFER_COUNT = 200,
     HEATER_PIN = 17,
     SWITCH_PIN = 27,
     CAMERA_EXPOSURE_MS = 20,
@@ -106,6 +107,7 @@ void setupTopology(const TopologyState& state) {
         hubQueues.entries[i].depth = 1;
     }
     hubQueues.entries[Svc::ComQueue::COM_PORT_COUNT].depth = HUB_QUEUE_DEPTH;
+    hubGuard.configure(HUB_MESSAGES);
     hubQueue.configure(hubQueues, 0, mallocator);
     hubAccumulator.configure(hubFrames, 0, mallocator, HUB_STORE_SIZE);
 
