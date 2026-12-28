@@ -6,14 +6,16 @@ description: Guide a developer through configuring fprime-wsts for their own F´
 # Configuring fprime-wsts for a flight project
 
 The user has fprime-wsts and an F´ flight project: the URL of its repository, or a checkout,
-often beside this one. The result is a simulation project that pins both:
+or a simulation project that `fprime-wsts init` has started. The result is a simulation project
+that pins both:
 
 ```
 workspace/
-  fprime-wsts/          # this checkout (the toolkit, and this skill)
+  fprime-wsts/          # a clone of the toolkit, if the user has one
   my-mission-sim/       # the simulation project this skill creates
     flight/my-mission/  # the flight project, a git submodule at a tag: read, never written
-    lib/fprime-wsts/    # this toolkit, a git submodule too
+    lib/fprime-wsts/    # the toolkit, a git submodule too
+    .claude/skills/     # links to the toolkit's skills, this one included
   my-mission/           # a checkout of the flight project, if the user has one
 ```
 
@@ -24,7 +26,18 @@ legwork: survey, draft, build and diagnose. The user's job is the decisions that
 knowledge of their hardware and mission. Ask them only those, and give a recommendation
 with each.
 
-Read `README.md` and `AGENTS.md` of the checkout if you have not this session. Read the
+**The toolkit** (`<toolkit>` below) is the fprime-wsts checkout this skill is part of: `lib/fprime-wsts` when
+you work in a simulation project, whose `.claude/skills` links to it, or the clone when you work in
+a clone of fprime-wsts. Paths such as `docs/…`, `examples/…`, `tests/…` and `Wsts/…` are relative to it, not to
+the directory you are in. In a simulation project, the user's files go in the project, never in
+`lib/fprime-wsts`.
+
+**Where you start.** In a simulation project that is there (the directory has `lib/fprime-wsts`, and usually
+starter manifests), do not run `init` again: survey it, confirm the choices of step 2 with the user, settle
+the manifests from step 3's `TODO`s on, and take `../my-mission-sim` in the commands below as `.`.
+Otherwise create one as described, beside the toolkit's clone or where the user wants it.
+
+Read `README.md` and `AGENTS.md` of the toolkit if you have not this session. Read the
 manifest reference (`docs/reference.md`, "Manifest") before writing a manifest, and
 `docs/systems.md` before writing a system.
 
@@ -46,11 +59,11 @@ manifest reference (`docs/reference.md`, "Manifest") before writing a manifest, 
 ## Scripts
 
 Run them with the Python environment where fprime-wsts is installed. `<skill>` is this
-skill's directory (`fprime-wsts/.claude/skills/wsts-configure`).
+skill's directory (`<toolkit>/.claude/skills/wsts-configure`).
 
 | Script | What it does |
 |---|---|
-| `scripts/survey.py [DIR…] [--deployment NAME] [--starter-dir DIR] [--json] [--no-trial]` | (The survey is part of the toolkit, `fprime-wsts survey` and `fprime-wsts init`; this script adds the default of searching the checkout's siblings.) Finds F´ projects (default: the checkout's siblings), their deployments and existing WSTS manifests. For each deployment: hardware instances and what fprime-wsts will do with each, byte stream drivers by role (ground, hub, device), register interfaces, project components whose sources open devices, tick and time sources, `main()` or entry points, ID range, command splitters, endpoint collisions, and a trial generation with a minimal manifest. `--starter-dir` writes starter manifests with what it could answer filled in and the other decisions marked `TODO`, without overwriting anything; with `--starter-models`, also a device model skeleton for each bus endpoint (`Models/`, as `fprime-wsts new-model` writes one), named in the manifests. About 10 s per deployment |
+| `scripts/survey.py [DIR…] [--deployment NAME] [--starter-dir DIR] [--json] [--no-trial]` | (The survey is part of the toolkit, `fprime-wsts survey` and `fprime-wsts init`; this script adds a default of where to search.) Finds F´ projects (default: the simulation project that pins the toolkit, or a clone's siblings), their deployments and existing WSTS manifests. For each deployment: hardware instances and what fprime-wsts will do with each, byte stream drivers by role (ground, hub, device), register interfaces, project components whose sources open devices, tick and time sources, `main()` or entry points, ID range, command splitters, endpoint collisions, and a trial generation with a minimal manifest. `--starter-dir` writes starter manifests with what it could answer filled in and the other decisions marked `TODO`, without overwriting anything; with `--starter-models`, also a device model skeleton for each bus endpoint (`Models/`, as `fprime-wsts new-model` writes one), named in the manifests. About 10 s per deployment |
 | `scripts/build_loop.py MANIFEST [--stages generate,host,build,run] [--run-seconds 20] [--fresh] [--gds] [--keep-going] [--json]` | One pass through generate, `check-host`, `fprime-wsts build` (every element; it configures when it has to) and a short `fprime-wsts run`. Stops at the first failing stage and prints the lines that matter: the generator error, compiler, linker or CMake errors, an assert, an element that exited, links down, bus errors, `WARNING_HI` events. Full logs in `<generated dir>/build-wsts-loop/`. A first build takes several minutes per element. Later ones are incremental |
 
 ## Workflow
@@ -59,19 +72,21 @@ skill's directory (`fprime-wsts/.claude/skills/wsts-configure`).
 
 Check, and fix what you can before involving the user:
 
-1. `fprime-wsts --version` works in the active environment. If not, install it:
-   `pip install -r lib/fprime/requirements.txt -e ./python`, in a virtual environment.
-2. The checkout's submodules are present: `lib/fprime`, `lib/fprime-vxworks`, and
-   `lib/fprime`'s `googletest`
-   (`git -C lib/fprime submodule update --init --depth 1 googletest`). Without
-   googletest, host checks differ from CI.
+1. `fprime-wsts --version` works in the active environment. If not, install it in a virtual
+   environment: `pip install -e '<toolkit>/python[fprime]'`, without `[fprime]` in one that has the
+   flight project's F´ tools (`docs/getting-started/installation.md`). A flight project on F´ v4.3
+   needs its own tools.
+2. The submodules are present: in a simulation project, `flight/<name>` with its own and
+   `lib/fprime-wsts` (`git submodule status --recursive`; the toolkit's own `lib/fprime` and
+   `lib/fprime-vxworks` stay out, nothing uses them). In a clone of fprime-wsts, `lib/fprime` and
+   `lib/fprime-vxworks`, which its examples are built with.
 3. CMake, a C++ compiler and Java (for the FPP tools) are installed. If the FPP tools
    complain about Java, `unset JAVA_HOME`.
 
 ### 1. Survey
 
 ```bash
-python3 <skill>/scripts/survey.py          # the checkouts beside this one, or name them
+python3 <skill>/scripts/survey.py          # the simulation project, or the checkouts beside a clone; or name them
 ```
 
 With only a repository URL, settle the location first (step 2): `fprime-wsts init` clones it and
@@ -141,9 +156,10 @@ confirm ("Computers on different flight software versions" in `docs/user-guide/s
 
 This writes `wsts.yaml` for one deployment, or `<element>.yaml` per deployment plus
 `wsts-system.yaml`. Paths are relative to the simulation project. A new simulation project
-also gets this checkout as a git submodule at `lib/fprime-wsts`, at its current commit
-([decisions §2](references/decisions.md#2-where-the-simulation-project-lives)); relay the
-script's warnings about that commit to the user.
+also gets the toolkit as a git submodule at `lib/fprime-wsts`, at the commit of the `fprime-wsts`
+that runs, and these skills in its `.claude/skills`
+([decisions §2](references/decisions.md#2-where-the-simulation-project-lives)); relay
+its warnings about that commit to the user.
 
 `init` fills in what flight code and its trial generations answer, with the reason in a comment:
 `main`, `keep`, `substitute` for register interfaces and SpaceWire drivers, `shims`,
@@ -230,7 +246,7 @@ When the run stage passes, check its findings and the logs (`wsts-logs/[<element
 - the `WARNING_HI` events are understood (often a device manager that found no device).
 
 Then offer a run with the GDS (`--gds`, or `fprime-wsts run <dir> --gds-gui` for the
-browser UI), and point to `tests/e2e/` for writing the project's first closed-loop test
+browser UI), and point to the toolkit's `tests/e2e/` for writing the project's first closed-loop test
 with the `wsts`/`wsts_system` fixtures.
 
 ### 7. Hand off
@@ -243,7 +259,8 @@ and models), and what is not. Then tell the user, briefly:
 - every decision you made with a default instead of their answer, so they can revisit it;
 - what flight software sees on each endpoint without a model, and the warnings that remain;
 - any flight-project change you proposed and did not make;
-- next steps: commit the simulation project with its `lib/fprime-wsts` submodule; device
+- next steps: commit the simulation project with its submodules and `.claude/skills`; later
+  sessions can start in it, with the same skills; device
   models (`wsts-device-model`), scenarios, tests, a fidelity review for what they want to
   use it for (`wsts-fidelity`), CI (`wsts-sync` has a workflow that checks out the flight
   project beside it), and `wsts-sync` again whenever the flight project moves on;
@@ -258,4 +275,4 @@ Commit only if the user asks, and only in the simulation project's repository.
 - `references/troubleshooting.md`: symptom, cause and fix, by stage
 - `assets/sim-project/`: `library.cmake`, `host.cmake`, `gitignore`, `README.md` templates
 - The worked example: `examples/mission` (flight) and `examples/mission-sim` (simulation) in
-  the checkout. Its manifests show most keys with comments that explain them
+  the toolkit. Its manifests show most keys with comments that explain them

@@ -2,7 +2,7 @@
 
 Each section is one decision: what the survey tells you, what to ask the user when it
 does not settle the question, and which manifest key carries the answer. The full key
-reference is `docs/reference.md` in the fprime-wsts checkout. Ask only what the survey
+reference is `docs/reference.md` in the toolkit. Ask only what the survey
 and the flight code cannot answer, and offer a recommendation with each question.
 
 Record the reason for every non-obvious entry as a comment in the manifest. The
@@ -28,7 +28,7 @@ why a line is there.
 
 ## 1. Scope
 
-**Survey:** every deployment of the flight project (or of every project beside the checkout), with hubs and command
+**Survey:** every deployment of the flight project (or of every project that the survey searched), with hubs and command
 splitters.
 
 **Ask:** which deployments to simulate, and whether they are one system (computers that
@@ -65,11 +65,11 @@ inside the flight project also works (no `project:` key, manifest next to the
 deployment), but it mixes simulation sources into flight, so suggest it only if they ask.
 
 **The toolkit is a submodule of it**, `lib/fprime-wsts`, which `fprime-wsts init`
-(and `survey.py --starter-dir`) adds to a new simulation project at this checkout's commit,
+(and `survey.py --starter-dir`) adds to a new simulation project at the commit of the `fprime-wsts` that runs,
 making the directory a git repository if it is in none. Generated files then point into
-the project, not at this checkout, and `fprime-wsts` commands on the project are run by
+the project, not at a clone elsewhere, and `fprime-wsts` commands on the project are run by
 the pinned toolkit (a line on stderr says so). Tell the user to commit it with the project.
-If the script warns that the commit is not on a remote branch, or that this checkout has
+If the script warns that the commit is not on a remote branch, or that the toolkit has
 uncommitted changes, say so: a clone of the simulation project could not check the
 submodule out, or would build a different toolkit than the one tested here. Leave it out
 (`--no-submodule`) only if the user asks, for instance when a monorepo already pins the

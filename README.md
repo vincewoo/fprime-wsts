@@ -318,9 +318,10 @@ with `mkdocs.yml`); the reference documents below are published there too.
 
 ## Configuring your own project with an agent
 
-The repository has [agent skills](.claude/skills) for Claude Code. Ask an agent working in this
-checkout to "set up a WSTS simulation of", then your flight project's repository and tag, or the path
-of a checkout:
+The repository has [agent skills](.claude/skills) for Claude Code. `fprime-wsts init` sets them up in the
+simulation project it creates: start Claude Code there and ask it to "finish setting up this WSTS
+simulation". In a clone of this repository, ask it to "set up a WSTS simulation of", then your flight
+project's repository and tag, or the path of a checkout:
 
 - **`wsts-configure`** surveys the project's deployments and hardware drivers, asks what only
   you know (entry points, which components reach hardware, which computers are linked),

@@ -7,7 +7,28 @@ and mission, each time with a recommendation.
 
 ## Set up
 
-Start the agent in the `fprime-wsts` checkout, where it finds the skills, and ask, in your own words:
+`fprime-wsts init` sets the skills up in the simulation project it creates: links in `.claude/skills` to those of
+the [toolkit submodule](simulation-project.md#the-toolkit-submodule). They are the version that the project pins, and
+move with it. Commit them with the project, and everyone who clones it has them.
+
+```bash
+fprime-wsts init https://github.com/my-org/my-mission.git --ref v1.2.0
+```
+
+Start Claude Code in `my-mission-sim`, in the environment where `fprime-wsts` is installed, and ask, in your own
+words:
+
+> Finish setting up this WSTS simulation and get it running
+
+For a simulation project made before `init` did this, move its toolkit submodule to a version that has it, then
+make the links from the project's directory:
+
+```bash
+mkdir -p .claude/skills && (cd .claude/skills && ln -s ../../lib/fprime-wsts/.claude/skills/wsts-* .)
+```
+
+With [a clone of the toolkit](../getting-started/installation.md#or-clone-the-repository), you can also start
+the agent there, before there is a simulation project, and let it create one:
 
 > Set up a WSTS simulation of https://github.com/my-org/my-mission.git at v1.2.0
 

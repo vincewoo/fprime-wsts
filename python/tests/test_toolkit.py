@@ -108,6 +108,16 @@ def test_init_pins_the_toolkit_as_a_submodule(tmp_path, capsys):
     assert not (submodule / "lib" / "fprime" / "cmake").exists(), "the toolkit's own submodules are not checked out"
     # What `init` says to run commits the manifest too, not only the submodule it staged
     git("add", ".")
+    # The toolkit's agent skills are the project's: links that git keeps, into the submodule
+    skills = sorted(path.parent.name for path in (submodule / ".claude" / "skills").glob("*/SKILL.md"))
+    assert pinned["skills"] == skills and "wsts-configure" in skills
+    for name in skills:
+        assert os.readlink(sim / ".claude" / "skills" / name) == f"../../lib/fprime-wsts/.claude/skills/{name}"
+        assert (sim / ".claude" / "skills" / name / "SKILL.md").is_file()
+        assert git("ls-files", "--stage", f".claude/skills/{name}").startswith("120000 ")
+    survey = subprocess.run([sys.executable, str(sim / ".claude/skills/wsts-configure/scripts/survey.py"), "--no-trial",
+                             "--json"], cwd=sim, capture_output=True, text=True)
+    assert json.loads(survey.stdout)["searched"] == [str(sim.resolve())], "the project, not what is beside the submodule"
     assert {"wsts.yaml", ".gitignore", ".gitmodules", "lib/fprime-wsts"} <= set(git("ls-files").split())
     # The submodule is not a flight project of its own, and its example is not one either
     assert main(["survey", str(sim), "--no-trial", "--json"]) == 1
@@ -122,6 +132,19 @@ def test_init_pins_the_toolkit_as_a_submodule(tmp_path, capsys):
     assert main(["init", str(MISSION), "--output", str(tmp_path / "plain"), "--deployment", "Payload",
                  "--no-trial", "--no-submodule", "--json"]) == 0
     assert "toolkit" not in json.loads(capsys.readouterr().out) and not (tmp_path / "plain" / "lib").exists()
+
+
+def test_linking_the_skills_leaves_what_a_project_has(tmp_path):
+    for name in ("wsts-a", "wsts-b"):
+        (tmp_path / "lib" / "fprime-wsts" / ".claude" / "skills" / name).mkdir(parents=True)
+        (tmp_path / "lib" / "fprime-wsts" / ".claude" / "skills" / name / "SKILL.md").write_text(name)
+    own = tmp_path / ".claude" / "skills" / "wsts-a"
+    own.mkdir(parents=True)
+    assert toolkit.link_skills(tmp_path, []) == ["wsts-b"]
+    assert not own.is_symlink() and (tmp_path / ".claude" / "skills" / "wsts-b" / "SKILL.md").read_text() == "wsts-b"
+    assert toolkit.link_skills(tmp_path, []) == []
+    # A toolkit without skills makes no directory
+    assert toolkit.link_skills(tmp_path / "other", []) == [] and not (tmp_path / "other").exists()
 
 
 def test_a_shallow_clone_of_a_release_is_not_warned_about(tmp_path, monkeypatch):

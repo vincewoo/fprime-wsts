@@ -239,6 +239,10 @@ version, unset `JAVA_HOME` so the bundled JRE is used.
   is not the one running. A command that works on a simulation project goes in `cli.TARGETS`.
   A toolkit checkout inside a walked directory is never read as part of it
   (`fpp.is_toolkit_checkout`): a new directory walk must skip it too.
+- `init` links the submodule's `.claude/skills/*` into the simulation project (`toolkit.link_skills`),
+  so the skills run there as well as in a clone. Their text calls the checkout they are part of
+  "the toolkit" and never assumes the current directory is it, or that its `lib/` is checked out;
+  their scripts find it from `Path(__file__).resolve()`.
 - `pip install` without `-e` makes a package that carries `Wsts/`, `catalog/`, `schemas/` and
   `library.cmake` in `fprime_wsts/_toolkit` (`python/setup.py`; `TOOLKIT_ROOT` is that directory
   then), with the commit it was built from in `source.json`: git's, or the one GitHub writes into

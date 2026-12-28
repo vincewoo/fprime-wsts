@@ -16,7 +16,13 @@ simulation is good for, what it is not, and what to do about the gaps that matte
 their purpose. The user's job is to say what the purpose is, and to accept or reject your
 ranking.
 
-Read `docs/fidelity.md` of the checkout if you have not this session: it is the general
+**The toolkit** (`<toolkit>` below) is the fprime-wsts checkout this skill is part of: `lib/fprime-wsts` when
+you work in a simulation project, whose `.claude/skills` links to it, or the clone when you work in
+a clone of fprime-wsts. Paths such as `docs/…`, `examples/…`, `tests/…` and `Wsts/…` are relative to it, not to
+the directory you are in. In a simulation project, the user's files go in the project, never in
+`lib/fprime-wsts`.
+
+Read `docs/fidelity.md` of the toolkit if you have not this session: it is the general
 account that this review makes specific.
 
 ## Ground rules
@@ -37,7 +43,7 @@ account that this review makes specific.
 ## Scripts
 
 Run with the Python environment where fprime-wsts is installed. `<skill>` is this skill's
-directory (`fprime-wsts/.claude/skills/wsts-fidelity`).
+directory (`<toolkit>/.claude/skills/wsts-fidelity`).
 
 | Script | What it does |
 |---|---|
@@ -127,4 +133,4 @@ most with their next steps, and where the review is. Offer to start on the first
 
 - `references/purposes.md`: what each purpose needs, which gaps matter, and the questions that settle them
 - `assets/fidelity-review-template.md`: the review's layout
-- `docs/fidelity.md` of the checkout: the general differences from flight
+- `docs/fidelity.md` of the toolkit: the general differences from flight

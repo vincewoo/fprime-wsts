@@ -1126,6 +1126,9 @@ def print_pinned(toolkit: dict) -> None:
         print(f"fprime-wsts added as a git submodule of {toolkit['repository']} at {toolkit['submodule']} "
               f"(commit {toolkit['commit'][:12]}, {toolkit['url']}): the simulation project is generated, built "
               "and run with it")
+        if toolkit.get("skills"):
+            print(f"Agent skills set up in the project, from that submodule: {', '.join(toolkit['skills'])}. Start "
+                  "Claude Code in the project to use them")
     elif toolkit.get("skipped"):
         print(f"fprime-wsts not added as a submodule ({toolkit['skipped']}): the simulation project is generated "
               "with whichever fprime-wsts runs")

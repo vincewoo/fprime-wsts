@@ -12,8 +12,14 @@ code** says which parts of it matter and how they are used, and the **device its
 what it actually does. The model is right when it reproduces the device's captured
 behaviour on everything flight software uses.
 
+**The toolkit** (`<toolkit>` below) is the fprime-wsts checkout this skill is part of: `lib/fprime-wsts` when
+you work in a simulation project, whose `.claude/skills` links to it, or the clone when you work in
+a clone of fprime-wsts. Paths such as `docs/…`, `examples/…`, `tests/…` and `Wsts/…` are relative to it, not to
+the directory you are in. In a simulation project, the user's files go in the project, never in
+`lib/fprime-wsts`.
+
 Read `docs/surrogate-guide.md` ("Device models", "Device simulators as F´ components", "A
-register block") in the fprime-wsts checkout if you have not this session. The bus interfaces
+register block") if you have not this session. The bus interfaces
 are in `Wsts/Core/Bus.hpp`, and the stock models are in `Wsts/Core/Models.hpp`.
 
 ## What you deliver

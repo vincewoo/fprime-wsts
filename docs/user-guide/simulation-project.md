@@ -23,6 +23,7 @@ my-mission-sim/               # the simulation project: its own git repository
     MyDeployment/
       Top/
   lib/fprime-wsts/            # the toolkit: a git submodule
+  .claude/skills/             # links to the toolkit's agent skills
   wsts.yaml                   # project: flight/my-mission
   .gitignore
   wsts-catalog.yaml           # your surrogates (when you have some)
@@ -199,6 +200,8 @@ What the submodule changes:
     pip install -e my-mission-sim/lib/fprime-wsts/python
     ```
 
+- **Its [agent skills](agents.md) are the project's.** `init` links them in `.claude/skills`, so that
+  Claude Code started in the project finds them, at the version the project pins.
 - **Updating the toolkit is a commit.** Move the submodule (to `origin/main`, or to the tag
   of a release) and regenerate:
 

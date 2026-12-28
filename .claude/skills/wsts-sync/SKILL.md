@@ -12,6 +12,7 @@ workspace/
   my-mission-sim/        # the simulation project: manifests, models, generated wsts/
     flight/my-mission/   # flight project, a submodule at a release: moved on purpose (read, never written)
     lib/fprime-wsts/     # the toolkit, pinned as a submodule: bumped on purpose
+    .claude/skills/      # links to the toolkit's skills, this one included
 ```
 
 `fprime-wsts flight <sim project>` says which flight version is in use, and
@@ -29,7 +30,15 @@ interface. Give a recommendation with each.
 
 If the user has no simulation project yet, this is the wrong skill: use `wsts-configure`.
 
-Read `AGENTS.md` of the checkout if you have not this session, and the `wsts-configure`
+**The toolkit** (`<toolkit>` below) is the fprime-wsts checkout this skill is part of: `lib/fprime-wsts` when
+you work in a simulation project, whose `.claude/skills` links to it, or the clone when you work in
+a clone of fprime-wsts. Paths such as `docs/…`, `examples/…`, `tests/…` and `Wsts/…` are relative to it, not to
+the directory you are in. In a simulation project, the user's files go in the project, never in
+`lib/fprime-wsts`.
+
+When you are in the simulation project, `<sim project>` below is `.`.
+
+Read `AGENTS.md` of the toolkit if you have not this session, and the `wsts-configure`
 skill's `references/decisions.md` for the decisions this work reopens.
 
 ## Ground rules
@@ -52,11 +61,11 @@ skill's `references/decisions.md` for the decisions this work reopens.
 ## Scripts
 
 Run them with the Python environment where fprime-wsts is installed. `<skill>` is this
-skill's directory (`fprime-wsts/.claude/skills/wsts-sync`).
+skill's directory (`<toolkit>/.claude/skills/wsts-sync`).
 
 | Script | What it does |
 |---|---|
-| `scripts/drift.py [MANIFEST or SIM PROJECT] [--json]` | Writes nothing. Runs `fprime-wsts generate --check --json` (with the toolkit the project pins) and says whether generating again would change the tree, and if generation fails now, why, with the likely new name of an instance the manifest names and flight no longer has. Compares the new reports with those on disk by area: substitutions (and renames), hardware drivers kept, endpoints with nothing answering, models, links, register blocks, simulator components, dictionary items missing, time and what waits on the host, capacity, warnings, modules and their BUILD_TESTING variants, host requirements. Each change that needs a decision says which. Also lists the flight commits since the tree was generated, and where the pinned toolkit stands against this checkout. Exit status 0 when up to date, 1 when not, 2 on bad usage. About 15 s per element |
+| `scripts/drift.py [MANIFEST or SIM PROJECT] [--json]` | Writes nothing. Runs `fprime-wsts generate --check --json` (with the toolkit the project pins) and says whether generating again would change the tree, and if generation fails now, why, with the likely new name of an instance the manifest names and flight no longer has. Compares the new reports with those on disk by area: substitutions (and renames), hardware drivers kept, endpoints with nothing answering, models, links, register blocks, simulator components, dictionary items missing, time and what waits on the host, capacity, warnings, modules and their BUILD_TESTING variants, host requirements. Each change that needs a decision says which. Also lists the flight commits since the tree was generated, and where the pinned toolkit stands against the `fprime-wsts` that is installed. Exit status 0 when up to date, 1 when not, 2 on bad usage. About 15 s per element |
 | `../wsts-configure/scripts/build_loop.py MANIFEST [--stages …]` | The `wsts-configure` skill's loop: generate, check the host, build, run, stopping at the first failure with the lines that matter |
 
 ## Workflow
@@ -64,7 +73,8 @@ skill's directory (`fprime-wsts/.claude/skills/wsts-sync`).
 ### 0. Preflight
 
 1. `fprime-wsts --version` works in the active environment (else
-   `pip install -r lib/fprime/requirements.txt -e ./python` in a virtual environment).
+   `pip install -e '<toolkit>/python[fprime]'` in a virtual environment, without `[fprime]` in one that has
+   the flight project's F´ tools).
 2. Find the simulation project and its manifest: `wsts-system.yaml`, `wsts.yaml`, or the
    one the user names. Its `project:` keys name the flight project.
 3. `git -C <sim project> status`: if it has uncommitted work, tell the user, and do not
@@ -142,7 +152,9 @@ offer to refresh it: the endpoints and gaps it lists may have moved.
 
 ### 5. The toolkit pin (when asked, or when the drift report shows it far behind)
 
-The drift report says how far this checkout is ahead of the pin. A bump is the user's
+The drift report says how far the installed `fprime-wsts` is ahead of the pin. It may be the older
+one: what the toolkit's repository has beyond the pin is
+`git -C <sim project>/lib/fprime-wsts log --oneline HEAD..origin/main` after a `fetch`. A bump is the user's
 decision: show the commits it brings and recommend for or against. Then, in its own step:
 
 ```bash
@@ -153,12 +165,9 @@ git -C <sim project>/lib/fprime-wsts fetch
 git -C <sim project>/lib/fprime-wsts checkout <commit or tag>
 ```
 
-```bash
-git -C <sim project>/lib/fprime-wsts submodule update --init --depth 1 lib/fprime lib/fprime-vxworks
-```
-
-If the toolkit's Python requirements changed, install them
-(`pip install -r <sim project>/lib/fprime-wsts/lib/fprime/requirements.txt`). Then run
+The toolkit's own submodules are not needed. The skills are links into the submodule, so they are now
+the new version's: read this file again, and link any skill the project does not have yet
+(`ls <sim project>/lib/fprime-wsts/.claude/skills`; "Set up" in `docs/user-guide/agents.md`). Then run
 `drift.py` again: what changes now comes from the toolkit. Read the toolkit's commits for
 anything that renames manifest keys or changes defaults, settle the manifests, and go
 through steps 3 and 4. A build directory made by the old toolkit may need `--fresh`.

@@ -66,8 +66,9 @@ them, as below.
 
 ## Or clone the repository
 
-Clone it to run the [example](first-simulation.md), to use the [agent skills](../user-guide/agents.md) from
-its checkout, or to work on the toolkit. Take its submodules (`lib/fprime` and `lib/fprime-vxworks`) too:
+Clone it to run the [example](first-simulation.md), or to work on the toolkit. The
+[agent skills](../user-guide/agents.md) do not need a clone: `fprime-wsts init` sets them up in your simulation
+project. Take its submodules (`lib/fprime` and `lib/fprime-vxworks`) too:
 
 ```bash
 git clone --recurse-submodules https://github.com/vincewoo/fprime-wsts.git

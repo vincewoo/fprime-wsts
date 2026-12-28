@@ -178,6 +178,26 @@ def add_submodule(project: Path, path: Path, url: str) -> Path:
     return top
 
 
+def link_skills(project: Path, warnings: List[str]) -> List[str]:
+    """Make the agent skills of the project's toolkit submodule those of the project: a relative link
+    in its `.claude/skills` to each, which git keeps. Claude Code started in the project then finds
+    them, at the version the project pins. Returns the names linked; what is there already stays."""
+    linked = []
+    skills = project / ".claude" / "skills"
+    try:
+        for skill in sorted((project / SUBMODULE / ".claude" / "skills").glob("*/SKILL.md")):
+            link = skills / skill.parent.name
+            if link.exists() or link.is_symlink():
+                continue
+            skills.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(os.path.relpath(skill.parent, skills), target_is_directory=True)
+            linked.append(link.name)
+    except OSError as error:  # a file system without links: the project is of use without them
+        warnings.append(f"the agent skills are not set up in the project ({error}): start the agent in "
+                        f"{project / SUBMODULE} to use them")
+    return linked
+
+
 def pin(project: Path) -> dict:
     """Add the toolkit that runs to the simulation project at `project` as a git submodule at
     `lib/fprime-wsts`, at the commit checked out here. The project becomes a git repository
@@ -186,8 +206,8 @@ def pin(project: Path) -> dict:
     clone: the commit it was built from is cloned from where that was. The toolkit's own
     submodules are not checked out: a simulated build uses the flight project's framework.
 
-    Returns what was done: `submodule`, `commit`, `url`, `added`, and `warnings` about a
-    commit that others cannot fetch; or `skipped` with the reason."""
+    Returns what was done: `submodule`, `commit`, `url`, `added`, the agent `skills` linked (`link_skills`), and
+    `warnings` about a commit that others cannot fetch; or `skipped` with the reason."""
     project = Path(project).resolve()
     path = project / SUBMODULE
     relative = SUBMODULE.as_posix()
@@ -225,7 +245,7 @@ def pin(project: Path) -> dict:
     _git(["remote", "set-url", "origin", url], path)
     top = add_submodule(project, path, url)
     return {"submodule": str(path), "path": relative, "commit": commit, "url": url, "added": True,
-            "repository": str(top), "warnings": warnings}
+            "repository": str(top), "skills": link_skills(project, warnings), "warnings": warnings}
 
 
 def _pin_installed(project: Path, path: Path, source: dict) -> dict:
@@ -257,4 +277,4 @@ def _pin_installed(project: Path, path: Path, source: dict) -> dict:
                         "project may not be able to check out its submodule")
     top = add_submodule(project, path, url)
     return {"submodule": str(path), "path": SUBMODULE.as_posix(), "commit": commit, "url": url, "added": True,
-            "repository": str(top), "warnings": warnings}
+            "repository": str(top), "skills": link_skills(project, warnings), "warnings": warnings}
