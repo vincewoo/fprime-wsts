@@ -339,12 +339,12 @@ links:
 
 What has arrived by the time it is delivered is then one run of bytes, handed on in reads of at most
 the surrogate's `chunk` (1024 bytes by default). No byte is lost or reordered, so flight software with
-framing between the hub and the driver does not notice.
+framing between the hub and the driver does not notice ([below](#framing-a-hub)).
 
 - **In lockstep** everything that arrives between two of the receiver's ticks is merged, the same in every
   run. That is more than TCP usually merges, and nothing it may not do.
-- **In real time** what is there when the link looks is merged, so how much depends on the host. In the
-  example nearly every message shared a read, where the flight TCP drivers on one machine merged about three
+- **In real time** what is there when the link looks is merged, so how much depends on the host. With
+  the example's messages nearly every one shared a read, where the flight TCP drivers on one machine merged about three
   in four. So a run shows whether flight software copes, not what share of its data it would lose.
 - **Faults and recordings** at the receiving end see the merged reads: a `drop` with `count=1` there loses a whole
   read. The counts of messages sent and received stay those of the sends.
@@ -363,7 +363,40 @@ elements' bridges.
 
 The surrogate accepts the set-up calls topology code makes on the socket drivers
 (`configure`, `configureSend`, `configureRecv`, `start`, `stop`, `join`), so that code
-compiles unchanged. It reports ready when `start` (or a UART's `open`) is called.
+compiles unchanged. It reports ready when `start` (or a UART's `open`) is called. In place of a socket
+driver it does so again two ticks after a send that failed (an `error` fault), as the driver does once it
+has connected again.
+
+#### Framing a hub
+
+The example's hubs (`examples/mission`, `connections Hub` of both topologies) stand on F´'s own
+communications components, and are a pattern to copy for a hub over TCP or a UART:
+
+```text
+hub -> ComQueue -> FprimeFramer -> ComStub -> driver
+hub <- PassThroughRouter <- FprimeDeframer <- FrameAccumulator <- ComStub <- driver
+```
+
+Each message travels in a frame with a start word, its length and a CRC, 12 bytes in all. The accumulator
+finds the frames whatever reads they came in, and a damaged one is dropped alone. No component of the
+project's own is needed: `ComQueue` and `PassThroughRouter` also turn the hub's buffer ports into the ports
+of the framing components. What to get right:
+
+- **`ComQueue`'s depth holds the largest burst.** It sends one message at a time and drops what does not
+  fit, with a `QueueOverflow` event. Payload reports about a hundred messages in its 1 Hz tick, the
+  simulation's own telemetry included, so its queue is 150 deep.
+- **There are many more buffers than that.** A waiting message holds one, and `GenericHub` asserts when it
+  gets none. When the peer goes away, a send in `Drv.TcpClient` blocks for a second while it tries to
+  connect, and messages pile up behind it: with 250 buffers Payload stopped two seconds after Cdh did,
+  with 500 it runs on and reports again once Cdh is back.
+- **The queue of `ComQueue`'s task has room for every buffer.** The status of each send comes back through
+  it, and `ComQueue` asserts when it is full.
+- **`ComQueue` waits while the link is down.** It sends again when the driver reports `ready`, which socket
+  drivers do each time they connect. A UART driver does so once, when it is opened: after a failed send
+  the hub stays silent.
+
+Framing keeps messages whole. It does not send lost ones again, and a burst of commands longer than the
+other computer's command dispatcher can queue still stops that computer with an assert.
 
 ### ID windows
 

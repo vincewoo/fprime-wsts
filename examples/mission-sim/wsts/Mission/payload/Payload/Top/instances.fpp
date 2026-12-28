@@ -5,6 +5,10 @@ module Payload {
     constant STACK_SIZE = 64 * 1024
   }
 
+  @ Messages waiting for hubQueue's task. Each holds one of bufferManager's 500 buffers, so
+  @ with room for all of them and the link's status this queue cannot fill up.
+  constant HUB_QUEUE_SIZE = 510
+
   # Every ID on this computer is at or above 0x20000000: the Cdh computer's command
   # splitter sends opcodes in that range through the hub.
 
@@ -67,7 +71,30 @@ module Payload {
 
   instance hub: Svc.GenericHub base id 0x20020000
 
-  instance hubAdapter: Drv.ByteStreamBufferAdapter base id 0x20021000
+  # Hub messages go over a byte stream, which does not keep them apart: TCP joins and splits
+  # them as it likes. They travel in F Prime frames (start word, length, CRC), by the
+  # framework's own communications components.
+
+  @ Waits for the link to be up and sends one message at a time
+  instance hubQueue: Svc.ComQueue base id 0x20005000 \
+    queue size HUB_QUEUE_SIZE \
+    stack size Default.STACK_SIZE \
+    priority 44
+
+  @ Puts each message in a frame
+  instance hubFramer: Svc.FprimeFramer base id 0x20023000
+
+  @ The driver's side: sends frames, reports how each went, passes received bytes on
+  instance hubCom: Svc.ComStub base id 0x20021000
+
+  @ Finds the frames in what was received, whatever reads they came in
+  instance hubAccumulator: Svc.FrameAccumulator base id 0x20024000
+
+  @ Checks a frame and takes the message out
+  instance hubDeframer: Svc.FprimeDeframer base id 0x20025000
+
+  @ Hands the message to the hub
+  instance hubRouter: Svc.PassThroughRouter base id 0x20026000
 
   instance bufferManager: Svc.BufferManager base id 0x20022000
 

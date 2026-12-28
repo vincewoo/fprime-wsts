@@ -36,7 +36,12 @@ module Cdh {
     instance chronoTime
     instance cmdSplitter
     instance hub
-    instance hubAdapter
+    instance hubQueue
+    instance hubFramer
+    instance hubCom
+    instance hubAccumulator
+    instance hubDeframer
+    instance hubRouter
     instance comDriver
     instance hubDriver
     instance vxTimer
@@ -116,16 +121,35 @@ module Cdh {
       hub.allocate   -> ComCcsds.Subtopology.commsBufferGetCallee
       hub.deallocate -> ComCcsds.Subtopology.commsBufferSendIn
 
-      # Hub <-> buffer adapter <-> Ethernet driver
-      hub.toBufferDriver         -> hubAdapter.bufferIn
-      hubAdapter.bufferInReturn  -> hub.toBufferDriverReturn
-      hubAdapter.bufferOut       -> hub.fromBufferDriver
-      hub.fromBufferDriverReturn -> hubAdapter.bufferOutReturn
+      # Hub -> queue -> framer -> Ethernet driver. Each buffer goes back the way it came, and
+      # the status of each send lets the queue send the next message.
+      hub.toBufferDriver          -> hubQueue.bufferQueueIn[0]
+      hubQueue.bufferReturnOut[0] -> hub.toBufferDriverReturn
+      hubQueue.dataOut            -> hubFramer.dataIn
+      hubFramer.dataReturnOut     -> hubQueue.dataReturnIn
+      hubFramer.comStatusOut      -> hubQueue.comStatusIn
+      hubFramer.dataOut           -> hubCom.dataIn
+      hubCom.dataReturnOut        -> hubFramer.dataReturnIn
+      hubCom.comStatusOut         -> hubFramer.comStatusIn
+      hubCom.drvSendOut           -> hubDriver.$send
+      hubDriver.ready             -> hubCom.drvConnected
+      hubFramer.bufferAllocate    -> ComCcsds.Subtopology.commsBufferGetCallee
+      hubFramer.bufferDeallocate  -> ComCcsds.Subtopology.commsBufferSendIn
 
-      hubAdapter.toByteStreamDriver         -> hubDriver.$send
-      hubDriver.$recv                       -> hubAdapter.fromByteStreamDriver
-      hubAdapter.fromByteStreamDriverReturn -> hubDriver.recvReturnIn
-      hubDriver.ready                       -> hubAdapter.byteStreamDriverReady
+      # Ethernet driver -> frame accumulator -> deframer -> hub
+      hubDriver.$recv              -> hubCom.drvReceiveIn
+      hubCom.drvReceiveReturnOut   -> hubDriver.recvReturnIn
+      hubCom.dataOut               -> hubAccumulator.dataIn
+      hubAccumulator.dataReturnOut -> hubCom.dataReturnIn
+      hubAccumulator.dataOut       -> hubDeframer.dataIn
+      hubDeframer.dataReturnOut    -> hubAccumulator.dataReturnIn
+      hubDeframer.dataOut          -> hubRouter.dataIn
+      hubRouter.dataReturnOut      -> hubDeframer.dataReturnIn
+      hubRouter.allPacketsOut      -> hub.fromBufferDriver
+      hub.fromBufferDriverReturn   -> hubRouter.allPacketsReturnIn
+      hubAccumulator.bufferAllocate   -> ComCcsds.Subtopology.commsBufferGetCallee
+      hubAccumulator.bufferDeallocate -> ComCcsds.Subtopology.commsBufferSendIn
+
       hubDriver.allocate                    -> ComCcsds.Subtopology.commsBufferGetCallee
       hubDriver.deallocate                  -> ComCcsds.Subtopology.commsBufferSendIn
     }

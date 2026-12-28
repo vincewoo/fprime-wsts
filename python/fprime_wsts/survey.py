@@ -238,7 +238,9 @@ def hardware_markers(component: fpp.Component) -> List[str]:
 
 
 DATA_PORTS = {"send", "$send", "recv", "$recv"}
-ADAPTERS = {"Drv.ByteStreamBufferAdapter"}
+# What may stand between a hub and its driver: an adapter, or framing by the communications components
+HUB_LINK_PARTS = GROUND_NEIGHBOURS | {"Drv.ByteStreamBufferAdapter", "Svc.PassThroughRouter"}
+HUB_DRIVER_PORTS = {"toBufferDriver", "toBufferDriverReturn", "fromBufferDriver", "fromBufferDriverReturn"}
 
 
 def data_peers(topology: fpp.Topology, name: str, ports: Optional[Set[str]] = None) -> Set[str]:
@@ -253,17 +255,24 @@ def data_peers(topology: fpp.Topology, name: str, ports: Optional[Set[str]] = No
 
 
 def bytestream_role(model: fpp.Model, topology: fpp.Topology, name: str) -> str:
-    """ground, hub or device, from where the driver's data goes: what its send and recv
-    ports are connected to, looking through a byte stream buffer adapter"""
+    """ground, hub or device, from where the driver's data goes: what its send and recv ports are
+    connected to. A hub is looked for through what may stand between it and its driver, and counts
+    only by its driver ports: a hub may also hand files to the ground link's queue."""
     def component(i: str) -> str:
         return model.instances[i].component if i in model.instances else ""
 
     peers = data_peers(topology, name, DATA_PORTS)
-    for adapter in [p for p in peers if component(p) in ADAPTERS]:
-        peers |= {p for p in data_peers(topology, adapter) if p != name and component(p) != "Svc.BufferManager"}
-    components = {component(p) for p in peers}
-    if "Svc.GenericHub" in components:
+    if any(component(p) == "Svc.GenericHub" for p in peers):
         return "hub"
+    parts, waiting = set(), {p for p in peers if component(p) in HUB_LINK_PARTS}
+    while waiting:
+        part = waiting.pop()
+        parts.add(part)
+        waiting |= {p for p in data_peers(topology, part) if component(p) in HUB_LINK_PARTS} - parts
+    if any(component(hub) == "Svc.GenericHub" and data_peers(topology, hub, HUB_DRIVER_PORTS) & parts
+           for hub in topology.instances):
+        return "hub"
+    components = {component(p) for p in peers}
     if components & GROUND_NEIGHBOURS or any(p.split(".")[0].startswith("Com") for p in peers):
         return "ground"
     return "device"

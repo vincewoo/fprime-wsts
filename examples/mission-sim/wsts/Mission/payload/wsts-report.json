@@ -1121,12 +1121,12 @@
   "simulation_project": "../../..",
   "capacity": {
     "command_ports": {
-      "used": 12,
+      "used": 13,
       "size": 30,
       "constant": "CmdDispatcherComponentCommandPorts"
     },
     "command_table": {
-      "used": 45,
+      "used": 48,
       "size": 80,
       "source": "../../../config/CommandDispatcherImplCfg.hpp"
     },

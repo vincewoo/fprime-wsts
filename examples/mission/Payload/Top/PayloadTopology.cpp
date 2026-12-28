@@ -13,6 +13,7 @@
 
 #include <Fw/Logger/Logger.hpp>
 #include <Fw/Types/MallocAllocator.hpp>
+#include <Svc/FrameAccumulator/FrameDetector/FprimeFrameDetector.hpp>
 
 // From sensor-lib: the SensorLib_Units target exports the directory this is in
 #include <units/convert.h>
@@ -28,12 +29,17 @@ Svc::ActiveRateGroup::ContextArray rateGroup1HzContext(0);
 
 Fw::MallocAllocator mallocator;
 
+// Finds F Prime frames in the hub link's bytes
+Svc::FrameDetectors::FprimeFrameDetector hubFrames;
+
 enum TopologyConstants {
     HUB_PRIORITY = 33,
+    HUB_QUEUE_DEPTH = 150,  // messages kept while the hub link is down or busy
+    HUB_STORE_SIZE = 4096,  // received bytes in which hub frames are looked for
     UART_PRIORITY = 30,
     BUFFER_MANAGER_ID = 200,
     BUFFER_SIZE = 1024,
-    BUFFER_COUNT = 40,
+    BUFFER_COUNT = 500,
     HEATER_PIN = 17,
     SWITCH_PIN = 27,
     CAMERA_EXPOSURE_MS = 20,
@@ -90,6 +96,16 @@ void setupTopology(const TopologyState& state) {
     bins.bins[0].numBuffers = BUFFER_COUNT;
     bufferManager.setup(BUFFER_MANAGER_ID, 0, mallocator, bins);
 
+    // The hub's messages are its queue's one buffer port. Its other ports are not connected,
+    // but every entry needs a depth.
+    Svc::ComQueue::QueueConfigurationTable hubQueues;
+    for (FwIndexType i = 0; i < Svc::ComQueue::TOTAL_PORT_COUNT; i++) {
+        hubQueues.entries[i].depth = 1;
+    }
+    hubQueues.entries[Svc::ComQueue::COM_PORT_COUNT].depth = HUB_QUEUE_DEPTH;
+    hubQueue.configure(hubQueues, 0, mallocator);
+    hubAccumulator.configure(hubFrames, 0, mallocator, HUB_STORE_SIZE);
+
     // The hub link is started before anything reports: every event on this computer
     // travels through it.
     if (hubDriver.configure(state.hubHostname, state.hubPort) != Drv::SOCK_SUCCESS) {
@@ -127,6 +143,8 @@ void teardownTopology(const TopologyState& state) {
     (void)hubDriver.join();
 
     tearDownComponents(state);
+    hubAccumulator.cleanup();
+    hubQueue.cleanup();
     bufferManager.cleanup();
 }
 

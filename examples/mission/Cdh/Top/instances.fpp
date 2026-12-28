@@ -5,6 +5,10 @@ module Cdh {
     constant STACK_SIZE = 64 * 1024
   }
 
+  @ Messages waiting for hubQueue's task. Each holds one of ComCcsds's 50 buffers, so with
+  @ room for all of them and the link's status this queue cannot fill up.
+  constant HUB_QUEUE_SIZE = 60
+
   # Every ID on this computer is below 0x20000000: the command splitter sends opcodes from
   # there up to the payload computer. CdhCore and the SensorLink subtopology of sensor-lib
   # are placed by the project's configuration (config/project).
@@ -40,7 +44,30 @@ module Cdh {
 
   instance hub: Svc.GenericHub base id 0x10013000
 
-  instance hubAdapter: Drv.ByteStreamBufferAdapter base id 0x10014000
+  # Hub messages go over a byte stream, which does not keep them apart: TCP joins and splits
+  # them as it likes. They travel in F Prime frames (start word, length, CRC), by the
+  # framework's own communications components.
+
+  @ Waits for the link to be up and sends one message at a time
+  instance hubQueue: Svc.ComQueue base id 0x10003000 \
+    queue size HUB_QUEUE_SIZE \
+    stack size Default.STACK_SIZE \
+    priority 44
+
+  @ Puts each message in a frame
+  instance hubFramer: Svc.FprimeFramer base id 0x10016000
+
+  @ The driver's side: sends frames, reports how each went, passes received bytes on
+  instance hubCom: Svc.ComStub base id 0x10014000
+
+  @ Finds the frames in what was received, whatever reads they came in
+  instance hubAccumulator: Svc.FrameAccumulator base id 0x10017000
+
+  @ Checks a frame and takes the message out
+  instance hubDeframer: Svc.FprimeDeframer base id 0x10018000
+
+  @ Hands the message to the hub
+  instance hubRouter: Svc.PassThroughRouter base id 0x10019000
 
   @ The computer's heartbeat: a watchdog, a semaphore and a task of the VxWorks kernel
   instance heartbeat: Cdh.Heartbeat base id 0x10015000

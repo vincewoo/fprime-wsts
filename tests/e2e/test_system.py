@@ -136,6 +136,23 @@ def test_fault_on_one_element_endpoint(gds, wsts_system):
     assert wsts_system["payload"].status()["active_faults"] == 0
 
 
+def test_failed_sends_do_not_end_the_hub_link(gds, wsts_system):
+    """A socket driver connects again after a failed send (3, OTHER_ERROR) and says it is ready, which the hub's
+    framing (ComStub) waits for. Payload keeps its messages meanwhile. Before the hub had a
+    queue, about forty failures in a row exhausted Payload's buffers: each made an event for it."""
+    for element in ("cdh", "payload"):
+        wsts_system[element].fault_set("hubDriver", "error", arg=3, direction="to_device")
+    time.sleep(QUIET)
+    assert wsts_system["payload"].status()["fault_hits"] > 0
+    wsts_system.fault_clear("cdh.hubDriver")
+    wsts_system.fault_clear("payload.hubDriver")
+    time.sleep(1.0)
+    gds.clear_histories()
+    gds.send_command("Payload.instrument.TAKE_SAMPLE", [4])
+    gds.assert_event("Payload.instrument.SampleTaken", timeout=T)
+    gds.assert_telemetry("Payload.instrument.Uptime", timeout=T)
+
+
 def test_wsts_commands_reach_the_remote_element(gds, wsts_system):
     # Each element has its own wstsControl, in its own ID window, so the flight routing
     # delivers WSTS commands like any others and the merged dictionary keeps them apart

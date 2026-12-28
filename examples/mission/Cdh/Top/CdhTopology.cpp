@@ -10,6 +10,8 @@
 #include <Cdh/Top/CdhTopologyAc.hpp>
 
 #include <Fw/Logger/Logger.hpp>
+#include <Fw/Types/MallocAllocator.hpp>
+#include <Svc/FrameAccumulator/FrameDetector/FprimeFrameDetector.hpp>
 
 using namespace Cdh;
 
@@ -20,9 +22,16 @@ Svc::RateGroupDriver::DividerSet rateGroupDivisors{{{1, 0}, {10, 0}}};
 Svc::ActiveRateGroup::ContextArray rateGroup10HzContext(0);
 Svc::ActiveRateGroup::ContextArray rateGroup1HzContext(0);
 
+Fw::MallocAllocator mallocator;
+
+// Finds F Prime frames in the hub link's bytes
+Svc::FrameDetectors::FprimeFrameDetector hubFrames;
+
 enum TopologyConstants {
     COMM_PRIORITY = 34,
     HUB_PRIORITY = 33,
+    HUB_QUEUE_DEPTH = 20,   // messages kept while the hub link is down or busy
+    HUB_STORE_SIZE = 4096,  // received bytes in which hub frames are looked for
     TIMER_TICKS = 6,  // 60 Hz system clock / 6 = 10 Hz
     HEARTBEAT_PRIORITY = 50,
     HEARTBEAT_TICKS = 6,  // ten beats a second
@@ -44,6 +53,17 @@ void setupTopology(const TopologyState& state) {
     rateGroup10Hz.configure(rateGroup10HzContext);
     rateGroup1Hz.configure(rateGroup1HzContext);
     cmdSplitter.configure(PAYLOAD_BASE_OPCODE);
+
+    // The hub's messages are its queue's one buffer port. Its other ports are not connected,
+    // but every entry needs a depth.
+    Svc::ComQueue::QueueConfigurationTable hubQueues;
+    for (FwIndexType i = 0; i < Svc::ComQueue::TOTAL_PORT_COUNT; i++) {
+        hubQueues.entries[i].depth = 1;
+    }
+    hubQueues.entries[Svc::ComQueue::COM_PORT_COUNT].depth = HUB_QUEUE_DEPTH;
+    hubQueue.configure(hubQueues, 0, mallocator);
+    hubAccumulator.configure(hubFrames, 0, mallocator, HUB_STORE_SIZE);
+
     if (state.hostname != nullptr && state.port != 0) {
         comDriver.configure(state.hostname, state.port);
     }
@@ -84,6 +104,8 @@ void teardownTopology(const TopologyState& state) {
     (void)hubDriver.join();
 
     tearDownComponents(state);
+    hubAccumulator.cleanup();
+    hubQueue.cleanup();
 }
 
 }  // namespace Cdh

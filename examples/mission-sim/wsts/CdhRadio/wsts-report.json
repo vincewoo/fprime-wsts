@@ -893,12 +893,12 @@
   ],
   "capacity": {
     "command_ports": {
-      "used": 13,
+      "used": 14,
       "size": 30,
       "constant": "CmdDispatcherComponentCommandPorts"
     },
     "command_table": {
-      "used": 52,
+      "used": 55,
       "size": 80,
       "source": "../../config/CommandDispatcherImplCfg.hpp"
     },

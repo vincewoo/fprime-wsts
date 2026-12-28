@@ -27,10 +27,9 @@ links:
   - name: hub
     a: cdh.hubDriver
     b: payload.hubDriver
-    # Each send arrives as one read, which is what the hubs need: they have no framing. A TCP
-    # connection gives no such guarantee: `true`, or set_link_merging("hub") during a run,
-    # merges messages as it does, and shows what flight software then loses (docs/systems.md,
-    # "Merging messages").
+    # Each send arrives as one read. A TCP connection gives no such guarantee: `true`, or
+    # set_link_merging("hub") during a run, merges messages as it does. The hubs' messages
+    # travel in frames, so nothing is lost then (docs/systems.md, "Merging messages").
     merge_messages: false
 
 # A plant stepped with the system in lockstep (docs/dynamics.md): the thermal model of

@@ -59,8 +59,8 @@ F´ components that the simulation adds to the topology. They are not in the fli
 
 **Capacity used by the simulated topology:**
 
-- Command registration ports: 12 of 30 (`CmdDispatcherComponentCommandPorts`)
-- Opcodes: 51 of 80 (`CMD_DISPATCHER_DISPATCH_TABLE_SIZE` in `../../../config/CommandDispatcherImplCfg.hpp`)
+- Command registration ports: 13 of 30 (`CmdDispatcherComponentCommandPorts`)
+- Opcodes: 54 of 80 (`CMD_DISPATCHER_DISPATCH_TABLE_SIZE` in `../../../config/CommandDispatcherImplCfg.hpp`)
 - Parameters: 1 of 25 (`PRMDB_NUM_DB_ENTRIES` in `../../../../../lib/fprime/default/config/PrmDbImplCfg.hpp`)
 
 ## Simulation telemetry

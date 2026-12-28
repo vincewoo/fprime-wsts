@@ -63,31 +63,31 @@ def test_a_command_crosses_the_hub_and_its_events_come_back_in_lockstep(gds, loc
     assert event.get_display_text().endswith("taken at gain 5")
 
 
-def test_a_link_that_merges_messages_shows_that_the_hubs_have_no_framing(gds, lockstep):
-    """As on a TCP connection (docs/systems.md, "Merging messages"): the hub takes one message a
-    read, so what Payload sends in one burst is lost when it arrives as one"""
-    def take_sample(gain):
-        gds.clear_histories()
-        taken = int(lockstep["payload"].status()["link_traffic"]["hub"]["received"])
-        gds.send_command("Payload.instrument.TAKE_SAMPLE", [gain])
-        for _ in range(50):
-            lockstep.step(seconds=0.2)
-            if lockstep["payload"].status()["link_traffic"]["hub"]["received"] > taken:
-                break
-        else:
-            pytest.fail("the command did not cross the hub")
-        lockstep.step(seconds=1.0)
+def test_the_hubs_framing_finds_its_messages_in_a_link_that_merges_them(gds, lockstep):
+    """As on a TCP connection (docs/systems.md, "Merging messages"): what Payload sends between two
+    of Cdh's ticks arrives as one read. The hub takes one message a call, and gets each by itself
+    from the frames they travel in."""
+    def moved(element):
+        return lockstep[element].status()["link_traffic"]["hub"]
 
+    lockstep.step(seconds=1.0)
     lockstep.set_link_merging("hub")
     try:
-        take_sample(6)  # alone on the link, so it arrives; its events are a burst
-        time.sleep(QUIET)
-        assert not events_seen(gds, "SampleTaken")
+        gds.clear_histories()
+        gds.send_command("Payload.instrument.TAKE_SAMPLE", [6])  # its events are a burst with telemetry
+        for _ in range(50):
+            lockstep.step(seconds=0.2)
+            if events_seen(gds, "SampleTaken"):
+                break
+        event = gds.assert_event("Payload.instrument.SampleTaken", timeout=T)
+        assert event.get_display_text().endswith("taken at gain 6")
+        for _ in range(6):
+            lockstep["payload"].gpio_force("switchPin", False)  # an Injected event each
+        lockstep.step(seconds=2.0)
+        gds.assert_event_count(6, [gds.get_event_pred("Payload.wstsControl.Injected")], timeout=T)
+        assert moved("payload")["sent"] == moved("cdh")["received"], "all of it arrived"
     finally:
         lockstep.set_link_merging("hub", False)
-    take_sample(7)
-    event = gds.assert_event("Payload.instrument.SampleTaken", timeout=T)
-    assert event.get_display_text().endswith("taken at gain 7")
 
 
 def test_flight_software_sets_its_clock_in_simulated_time(gds, lockstep):
