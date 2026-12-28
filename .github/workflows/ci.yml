@@ -70,8 +70,6 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: true
 
       - uses: actions/setup-python@v5
         with:
@@ -85,13 +83,15 @@ jobs:
           pip install "$RUNNER_TEMP/archive/python[fprime]"
           rm -r "$RUNNER_TEMP/archive"
 
-      # The commit of a pull request's merge is on no branch, so it is not pinned here
+      # A small project of F Prime's own. The toolkit is not pinned in it: the commit of a pull
+      # request's merge is on no branch, and this way the C++ library that is built is the installed one
       - name: Start a simulation project, build it and run it
         run: |
           cd "$RUNNER_TEMP"
-          fprime-wsts init "$GITHUB_WORKSPACE/examples/mission" --deployment Payload --output sim --no-submodule
+          fprime-wsts init https://github.com/fprime-community/fprime-workshop-led-blinker.git --ref v4.4.0 \
+            --output sim --no-submodule
           fprime-wsts build sim/wsts.yaml
-          fprime-wsts run sim/wsts/Payload --gds --duration 15 --json
+          fprime-wsts run sim/wsts/LedBlinkerDeployment --gds --duration 15 --json
 
   e2e:
     name: End-to-end tests, ${{ matrix.name }}
