@@ -64,13 +64,14 @@ void CommandGate::statusIn_handler(FwIndexType portNum,
     (void)portNum;
     m_mutex.lock();
     // A response that comes after its command was given up is passed on, not counted
+    bool eased = false;
     if (m_waiting > 0) {
         m_waiting--;
+        eased = (m_waiting == m_limit / 2);  // not 0: a command whose response was lost still counts
     }
-    const bool idle = (m_waiting == 0);
     (void)m_latest.now();
     m_mutex.unLock();
-    if (idle) {
+    if (eased) {
         this->log_WARNING_HI_CommandRefused_ThrottleClear();
     }
     this->statusOut_out(0, opCode, cmdSeq, response);

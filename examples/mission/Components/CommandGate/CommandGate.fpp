@@ -23,7 +23,7 @@ module Components {
     telemetry port tlmOut
     time get port timeCaller
 
-    @ A command was refused. The throttle is cleared when no command is waiting any more.
+    @ A command was refused. The throttle is cleared once no more than half the limit are waiting.
     event CommandRefused(opCode: FwOpcodeType, waiting: U32) \
       severity warning high format "Command 0x{x} refused: {} commands are waiting for their responses" \
       throttle 5
