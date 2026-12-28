@@ -508,6 +508,18 @@ and after the changes below:
 | `Payload` by itself | 75 | 240 |
 | The MultiDrop system (four computers) | 40 | 90 |
 
+How it grows with the number of computers, on such a machine (times real time, elements in
+lockstep, no plant). Pairs are copies of `Cdh` and `Payload`, each pair with a link of its own;
+boards are MultiDrop's, on one line with their host:
+
+| Computers | 2 | 4 | 8 | 16 | 32 | 64 | 128 |
+|---|---|---|---|---|---|---|---|
+| Pairs of `Cdh` and `Payload` | 33 | 32 | 22 | 12 | 6.2 | 3.4 | 1.6 |
+
+A host with 3, 8, 16 and 31 boards ran at 94, 50, 28 and 17. In real time 128 computers kept up
+with no late tick. Adding up what each needs, a system runs no faster than real time from about
+200 computers like the example's.
+
 What a stepped run spent its time on, and what was done about it:
 
 - **Waking every task for each message.** All waiting threads shared one condition variable, so
