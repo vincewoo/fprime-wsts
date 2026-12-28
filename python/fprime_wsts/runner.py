@@ -900,6 +900,19 @@ def dictionary_mismatch(dictionaries: Dict[str, Path], directory: Optional[Path]
     return None
 
 
+def merge_command() -> List[str]:
+    """The command that merges two dictionaries: fprime-gds's own, or fprime-gds 4.4's from this
+    package where the installed one is older. That of 4.3 fails with --name, and on a name both
+    dictionaries have, which 4.4 qualifies with the deployment's"""
+    executable = shutil.which("fprime-merge-dictionary")
+    if executable is None:
+        raise WstsError("fprime-merge-dictionary was not found on PATH (it comes with fprime-gds)")
+    usage = subprocess.run([executable, "--help"], capture_output=True, text=True)
+    if "--namespace-all" in (usage.stdout or ""):
+        return [executable]
+    return [sys.executable, "-I", str(Path(__file__).with_name("gds_dictionary_merge.py"))]
+
+
 class SystemSimulation:
     """A running system: one simulated deployment per element, joined by their links, with
     an optional GDS on the ground element using the merged dictionary (headless, or with its
@@ -976,9 +989,6 @@ class SystemSimulation:
     def merge_dictionaries(self) -> Path:
         """One dictionary for the whole system, as the ground system uses for deployments
         joined by a hub: the ground element's merged with each other element's"""
-        executable = shutil.which("fprime-merge-dictionary")
-        if executable is None:
-            raise WstsError("fprime-merge-dictionary was not found on PATH (it comes with fprime-gds)")
         dictionaries = {}
         for element in self.description["elements"]:
             if not in_gds_dictionary(element):
@@ -1001,19 +1011,15 @@ class SystemSimulation:
             target = self.log_dir / f"{self.name}Dictionary.json"
             shutil.copyfile(merged, target)
             return target
+        merge = merge_command()
         for index, (name, dictionary) in enumerate(dictionaries.items()):
             last = index == len(dictionaries) - 1
             target = self.log_dir / (f"{self.name}Dictionary.json" if last else f"{self.name}Dictionary.{index}.json")
-            command = [executable, "--output", str(target), *options, str(merged), str(dictionary)]
+            command = [*merge, "--name", self.name, "--output", str(target), *options, str(merged), str(dictionary)]
             done = subprocess.run(command, capture_output=True, text=True)
             if done.returncode != 0:
                 raise WstsError(f"could not merge the dictionary of element '{name}' into the system's:\n"
                                 + (done.stderr or done.stdout).strip())
-            # The tool's own --name fails in fprime-gds 4.3, whatever the name
-            if "--name" not in options:
-                content = json.loads(target.read_text())
-                content["metadata"]["deploymentName"] = self.name
-                target.write_text(json.dumps(content, indent=2))
             merged = target
         return merged
 

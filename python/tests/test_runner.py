@@ -2,10 +2,12 @@
 says the browser GUI can be reached. The GDS itself is never started here."""
 
 import json
+import os
 from pathlib import Path
 
 import socket
 import subprocess
+import sys
 
 import pytest
 
@@ -579,6 +581,52 @@ def test_it_does_nothing_outside_the_main_thread():
     assert result == ["ran"]
 
 
+OLD_MERGE = """#!/bin/sh
+echo "usage: fprime-merge-dictionary [-h] [--name NAME] [--output OUTPUT] [--permissive] dictionary1 dictionary2"
+[ "$1" = --help ] || exit 1
+"""
+
+
+@pytest.mark.parametrize("installed", ["old", "current"])
+def test_elements_with_a_name_in_common_merge_whatever_the_installed_tool(tmp_path, monkeypatch, installed):
+    """The merge tool of fprime-gds 4.3 cannot, and is not run"""
+    from fprime_wsts import gds_dictionary_merge, runner
+
+    tool = tmp_path / "bin" / "fprime-merge-dictionary"
+    tool.parent.mkdir()
+    tool.write_text(OLD_MERGE if installed == "old"
+                    else f'#!/bin/sh\nexec "{sys.executable}" -I "{gds_dictionary_merge.__file__}" "$@"\n')
+    tool.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tool.parent}:{os.environ['PATH']}")
+
+    system = tmp_path / "S"
+    for name, base in (("cdh", 0x1000), ("payload", 0x20001000)):
+        binary = system / name / "build-artifacts" / "Linux" / name / "bin" / name
+        binary.parent.mkdir(parents=True)
+        binary.write_text("")
+        binary.chmod(0o755)
+        (system / name / "wsts-report.json").write_text(json.dumps({"time": {"mode": "realtime"}}))
+        channels = [{"name": "CdhCore.cmdDisp.Dispatched", "id": base}, {"name": f"{name}.only", "id": base + 1}]
+        dictionary = {"metadata": {"deploymentName": f"{name}.{name.capitalize()}", "projectVersion": "abc",
+                                   "frameworkVersion": "v4.3.0", "dictionarySpecVersion": "1.0.0"},
+                      **{section: [] for section in gds_dictionary_merge.ARRAY_SECTIONS},
+                      "commands": [{"name": "CdhCore.cmdDisp.CMD_NO_OP", "opcode": base}],
+                      "telemetryChannels": channels}
+        path = binary.parent.parent / "dict" / f"{name}Dictionary.json"
+        path.parent.mkdir()
+        path.write_text(json.dumps(dictionary))
+    (system / "wsts-system.json").write_text(json.dumps(
+        {"system": "S", "ground": "cdh", "links": [],
+         "elements": [{"name": name, "directory": name, "bridge": "none"} for name in ("cdh", "payload")]}))
+
+    merged = json.loads(runner.SystemSimulation(system).merge_dictionaries().read_text())
+    assert merged["metadata"]["deploymentName"] == "S"
+    assert {c["name"]: c["opcode"] for c in merged["commands"]} == {
+        "Cdh.CdhCore.cmdDisp.CMD_NO_OP": 0x1000, "Payload.CdhCore.cmdDisp.CMD_NO_OP": 0x20001000}
+    assert {c["name"] for c in merged["telemetryChannels"]} == {
+        "Cdh.CdhCore.cmdDisp.Dispatched", "Payload.CdhCore.cmdDisp.Dispatched", "cdh.only", "payload.only"}
+
+
 def test_merge_options_of_the_system_reach_the_merge_and_soften_the_version_check(tmp_path, monkeypatch):
     from fprime_wsts import runner
 
@@ -598,13 +646,13 @@ def test_merge_options_of_the_system_reach_the_merge_and_soften_the_version_chec
     merged = []
     monkeypatch.setattr(runner.shutil, "which", lambda name: "/bin/fprime-merge-dictionary")
 
-    def merge(command, **kwargs):
+    def run(command, **kwargs):
+        if command[1:] == ["--help"]:
+            return subprocess.CompletedProcess(command, 0, stdout="--permissive --namespace-all")
         merged.append(command)
-        Path(command[command.index("--output") + 1]).write_text(
-            json.dumps({"metadata": {"deploymentName": "cdh_payload_merged", "projectVersion": "abc"}}))
         return subprocess.CompletedProcess(command, 0)
 
-    monkeypatch.setattr(runner.subprocess, "run", merge)
+    monkeypatch.setattr(runner.subprocess, "run", run)
 
     (system / "wsts-system.json").write_text(json.dumps(description))
     with pytest.raises(WstsError, match="different states of the checkout"):
@@ -613,10 +661,8 @@ def test_merge_options_of_the_system_reach_the_merge_and_soften_the_version_chec
 
     options = ["--permissive", "--prefer-primary", "--namespace-all"]
     (system / "wsts-system.json").write_text(json.dumps({**description, "merge": options}))
-    result = runner.SystemSimulation(system).merge_dictionaries()
+    runner.SystemSimulation(system).merge_dictionaries()
     (command,) = merged
-    # The runner names the result itself: the tool's --name fails in fprime-gds 4.3
-    assert "--name" not in command
-    assert json.loads(result.read_text())["metadata"] == {"deploymentName": "S", "projectVersion": "abc"}
+    assert command[:3] == ["/bin/fprime-merge-dictionary", "--name", "S"]
     assert command[command.index("--output") + 2:command.index("--output") + 5] == options
     assert [Path(path).name for path in command[-2:]] == ["cdhDictionary.json", "payloadDictionary.json"]

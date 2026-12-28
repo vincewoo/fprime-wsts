@@ -69,9 +69,10 @@ version, unset `JAVA_HOME` so the bundled JRE is used.
 - F´ v4.4 and v4.3 are supported (`fpp.FRAMEWORK_RELEASES`), and the C++ and the overlays must
   compile on both. What differs is told by the framework, not by a version number of ours: a
   header it has (`WSTS_HAS_RAWTIME_CLOCK` in `Wsts/Os/SimRawTime.hpp`) or the FPP version it
-  pins (`WSTS_FPP_ENUM_BY_VALUE`, before 3.3). The GDS comes in both versions too: in 4.3
-  `fprime-merge-dictionary` fails with `--name`, and only joins dictionaries without a name in
-  common. To try a change on v4.3, `tests/release/prepare.sh`.
+  pins (`WSTS_FPP_ENUM_BY_VALUE`, before 3.3). The GDS comes in both versions too: where the
+  installed `fprime-merge-dictionary` is that of 4.3 (it fails with `--name`, and on a name two
+  elements share), `runner.merge_command` runs `gds_dictionary_merge.py`, 4.4's, copied unchanged:
+  update it from fprime-gds, never edit it. To try a change on v4.3, `tests/release/prepare.sh`.
 - FPP keywords (`state`, `reg`, `text`, …) must be escaped with `$` when used as names.
 - Instances of imported subtopologies are named by their own module (`SensorLink.uart`),
   not the deployment's. A substituted instance outside `Top` is patched in a copy of its

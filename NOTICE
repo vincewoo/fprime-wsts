@@ -5,7 +5,9 @@ Licensed under the Apache License, Version 2.0 (see LICENSE).
 
 This product includes files derived from F Prime (https://github.com/nasa/fprime), which is
 licensed under the Apache License, Version 2.0: Wsts/Os/FilePathUtilsCompat.hpp, and the
-configuration files under examples/ that override the framework's. F Prime's notice:
+configuration files under examples/ that override the framework's. It also includes a file of
+F Prime GDS (https://github.com/nasa/fprime-gds), under the same license and with the same
+copyright: python/fprime_wsts/gds_dictionary_merge.py. F Prime's notice:
 
     Copyright (c) 2026 California Institute of Technology ("Caltech"). U.S. Government
     sponsorship acknowledged.
