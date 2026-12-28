@@ -11,7 +11,7 @@
 #include <Wsts/Core/Control.hpp>
 #include <Wsts/Svc/SimControl/SimControlComponentAc.hpp>
 
-// FPP 3.2 passes the enumerations of a command to its handler by value, 3.4 by const reference.
+// FPP 3.2 passes the enumerations of a command to its handler by value, 3.3 by const reference.
 // The module's CMake file says which (WSTS_FPP_ENUM_BY_VALUE, public)
 #ifdef WSTS_FPP_ENUM_BY_VALUE
 #define WSTS_ENUM_ARG(T) T

@@ -7,7 +7,7 @@
 | Operating system | Linux (the simulated deployment uses the F´ Linux/POSIX OS layer) |
 | Build tools | git and a C++ compiler (GCC or Clang); CMake and Ninja are installed with the F´ tools below |
 | Python | 3.10 or later, with `venv` and the development headers |
-| F´ | v4.4.2, pinned as a submodule of this repository; nothing to install separately |
+| F´ | v4.4.2, pinned as a submodule of this repository; nothing to install separately. Flight projects may be on v4.4 or v4.3 |
 
 On Ubuntu or Debian:
 
@@ -106,8 +106,35 @@ on. Any `fprime-wsts` on your path hands a command on such a project to the pinn
 ([Simulation project](../user-guide/simulation-project.md#the-toolkit-submodule)).
 
 The simulated build uses the F´ framework that your flight project's `settings.ini`
-names. The toolkit is built and tested against F´ v4.4.2. Flight software on F´ v4.3 or older does not build
-with it, and `fprime-wsts` warns when a project is on another release than v4.4.
+names, not the toolkit's own, and works with **F´ v4.4 and v4.3**: the toolkit is developed on v4.4.2, and
+its examples are also built and tested on v4.3.0. `fprime-wsts` warns when a project is on another release.
+Older releases may not compile, and newer ones are not tested.
+
+### Flight software on F´ v4.3
+
+Each F´ release has its own FPP tools, and its build refuses those of another. For a project on
+v4.3, install the tools that the project pins, in a virtual environment of their own, in place of
+those of `lib/fprime`:
+
+```bash
+python3 -m venv venv-v4.3 && . venv-v4.3/bin/activate
+```
+
+```bash
+pip install -r ../my-mission/lib/fprime/requirements.txt -e ./python
+```
+
+The path is that of the F´ checkout of your flight project. `fprime-wsts generate` also needs a Java
+runtime on the `PATH`, which the FPP tools of v4.3 do not bring with them
+(`sudo apt install default-jre-headless`).
+
+Two things differ from v4.4:
+
+- `Os::RawTime` always reads the wall clock: v4.3 has no other source for it on Linux.
+- The GDS of v4.3 cannot merge dictionaries in which two elements of a system use the same name, as two
+  that instantiate the same subtopology do, and of the [`merge` options](../systems.md#running-a-system)
+  it only knows `--permissive`. Leave one of the elements out with
+  [`gds: false`](../systems.md#elements-the-gds-does-not-decode).
 
 ## Next
 

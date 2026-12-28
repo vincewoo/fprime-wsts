@@ -20,6 +20,7 @@ Start with [README.md](README.md); the design is in [docs/design.md](docs/design
 | `examples/multidrop/`, `examples/multidrop-sim/` | The second example: a host and three boards on one shared serial line, joined by a `kind: bus` link; one board deployment serves three elements (`env` per element in the system manifest). Its `wsts/MultiDrop/` is **generated** and checked in |
 | `tests/e2e-multidrop/` | End-to-end tests of a bus link against `wsts/MultiDrop`, which CI runs in real time and with `--wsts-stepped` (the `gds` fixture then steps the system in the background: `conducted` in `conftest.py`) |
 | `tests/e2e-radio/` | End-to-end tests of the ground relay against `wsts/CdhRadio` (one deployment, `--wsts-deployment`) |
+| `tests/release/prepare.sh` | Makes a copy of the checkout on another supported F´ release (v4.3.0), its examples written for it, to generate, build and test there. CI does |
 | `tests/e2e/` | End-to-end tests against the running Mission system and a GDS (`test_system.py`, `test_cdh.py`, `test_payload.py`, `test_spacewire.py`, `test_stepped.py`, `test_lockstep.py`, `test_snapshots.py`, `test_dynamics.py`, `test_mcp.py`) |
 | `lib/` | Pinned submodules: `fprime` (v4.4.2), `fprime-vxworks` |
 | `.claude/skills/` | Agent skills: `wsts-configure` (configure, build and run a simulation of a flight project, from its repository at a tag or a checkout, one deployment or a system), `wsts-device-model` (a device model from a datasheet and the real device), `wsts-sync` (bring a simulation project back in step with its flight project and toolkit pin; CI for it), `wsts-fidelity` (a review of what a simulation can be trusted for, `FIDELITY.md`). Each has scripts, references and evals; `wsts-configure/evals/_fixture/` places the example's flight and simulation projects beside the checkout for evals |
@@ -65,6 +66,12 @@ version, unset `JAVA_HOME` so the bundled JRE is used.
   whose project versions differ (`-dirty` on one of them). `fprime-wsts build` warns and
   `run --gds` stops with the versions when they do; `fprime-wsts build <system> --fresh`
   rebuilds them from one state.
+- F´ v4.4 and v4.3 are supported (`fpp.FRAMEWORK_RELEASES`), and the C++ and the overlays must
+  compile on both. What differs is told by the framework, not by a version number of ours: a
+  header it has (`WSTS_HAS_RAWTIME_CLOCK` in `Wsts/Os/SimRawTime.hpp`) or the FPP version it
+  pins (`WSTS_FPP_ENUM_BY_VALUE`, before 3.3). The GDS comes in both versions too: in 4.3
+  `fprime-merge-dictionary` fails with `--name`, and only joins dictionaries without a name in
+  common. To try a change on v4.3, `tests/release/prepare.sh`.
 - FPP keywords (`state`, `reg`, `text`, …) must be escaped with `$` when used as names.
 - Instances of imported subtopologies are named by their own module (`SensorLink.uart`),
   not the deployment's. A substituted instance outside `Top` is patched in a copy of its

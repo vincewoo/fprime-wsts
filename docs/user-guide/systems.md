@@ -180,8 +180,10 @@ To develop one computer's flight software against released versions of the other
 
 **What has to agree:**
 
-- **F´ may differ, within what the toolkit builds with** (v4.4). The GDS cannot merge the dictionaries of
-  different F´ versions: give the element that differs [`gds: false`](../systems.md#elements-the-gds-does-not-decode).
+- **F´ may differ, within what the toolkit builds with** (v4.4 and v4.3). The GDS cannot merge the
+  dictionaries of different F´ versions: give the element that differs
+  [`gds: false`](../systems.md#elements-the-gds-does-not-decode). A system that mixes v4.3 and v4.4 is
+  not tested: each element has to be built with the tools of its own release.
   Different versions of the flight software itself do not prevent the merge.
 - **The computers must understand each other.** The link carries what each version sends, as in
   flight: two releases with different port types or hub connections fail here as they would there.

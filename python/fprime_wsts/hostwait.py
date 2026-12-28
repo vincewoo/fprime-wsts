@@ -118,8 +118,9 @@ SETS_CLOCK = re.compile(
     _FREE + r"(clock_settime|settimeofday|stime|adjtime|adjtimex|ntp_adjtime|clock_adjtime|tickSet|tick64Set)\s*\(")
 
 #: Framework components that do not go through the OSAL for all they do: component ->
-#: (kind, what it does). Read from F Prime v4.4.2. Svc.PosixTime, Svc.ChronoTime and
-#: Svc.OsTime read the wall clock, flight software's own in a simulated deployment.
+#: (kind, what it does). Read from F Prime v4.4.2; Drv.PosixUartDriver is Drv.LinuxUartDriver
+#: before v4.4. Svc.PosixTime, Svc.ChronoTime and Svc.OsTime read the wall clock,
+#: flight software's own in a simulated deployment.
 FRAMEWORK: Dict[str, Tuple[str, str]] = {
     "Drv.TcpClient": ("waits_on_io", "a socket driver: its receive task waits in recv() between messages and "
                       "sleeps on the wall clock (Os::Task::delay) while it reconnects"),
@@ -127,6 +128,7 @@ FRAMEWORK: Dict[str, Tuple[str, str]] = {
                       "sleeps on the wall clock (Os::Task::delay) while no client is connected"),
     "Drv.Udp": ("waits_on_io", "a socket driver: its receive task waits in recv() between messages"),
     "Drv.PosixUartDriver": ("waits_on_io", "a serial driver: its receive task waits in read() on the device"),
+    "Drv.LinuxUartDriver": ("waits_on_io", "a serial driver: its receive task waits in read() on the device"),
     "Drv.LinuxGpioDriver": ("waits_on_io", "a GPIO driver: its interrupt task waits in poll() on the line"),
     "Svc.LinuxTimer": ("host_clock", "ticks by the wall clock, and does not take its ticks from the stepper"),
     "Svc.SystemResources": ("host_state", "processor and memory use, read from the host"),

@@ -33,9 +33,9 @@ one when you propose it:
 |---|---|
 | `cannot import fprime_wsts`, `fprime-wsts: command not found` | Activate the virtual environment, or `pip install -r lib/fprime/requirements.txt -e ./python` in the fprime-wsts checkout |
 | `fpp-*` tools complain about the Java version | `unset JAVA_HOME`, so the bundled JRE is used |
-| FPP tool version differs from the framework's pin | Install the `lib/fprime/requirements.txt` of the checkout in use. The generator reports the difference before the analysis |
+| FPP tool version differs from the framework's pin | Install the `requirements.txt` of the F´ checkout the flight project uses, in a virtual environment of its own when it is not the toolkit's release. The generator reports the difference before the analysis |
 | Survey: framework or library location missing | The flight project's submodules are not checked out: `git -C <project> submodule update --init --recursive` (ask the user first: it changes their checkout) |
-| Survey: framework version differs from the toolkit's | fprime-wsts is built against the F´ in its `lib/fprime` (v4.4.2). A project on another F´ release may not generate or build. Tell the user before going further. F´ v4.3 and older do not build (errors in `Wsts/Os`): look for a tag of the flight project that is on v4.4. Newer releases are not tested |
+| Survey: framework version differs from the toolkit's | F´ v4.4 and v4.3 are supported. On v4.3, install the tools the flight project's F´ pins (`docs/getting-started/installation.md`), not those of the toolkit's `lib/fprime` (v4.4.2). A project on an older release may not build: tell the user before going further, and look for a tag of the flight project that is on v4.3 or later. Newer releases are not tested |
 | `gtest/gtest.h` reported missing, or `generate --check` differs only in the host section | `git -C lib/fprime submodule update --init --depth 1 googletest` in the fprime-wsts checkout, as CI does |
 
 ## generate: errors

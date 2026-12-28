@@ -52,8 +52,19 @@ def pytest_configure(config):
         directory = tempfile.mkdtemp(prefix="wsts-gds-")
         config._wsts_zmq = [f"ipc://{directory}/in", f"ipc://{directory}/out"]
         for namespace in (config.option, getattr(config, "known_args_namespace", None)):
-            if namespace is not None and not getattr(namespace, "zmq_transport", None):
+            if namespace is not None and getattr(namespace, "zmq_transport", None) in (None, _default_zmq()):
                 namespace.zmq_transport = list(config._wsts_zmq)
+
+
+def _default_zmq():
+    """The sockets fprime-gds's test API has when none are given. fprime-gds 4.3 gives pytest this
+    default for its option, so that it reads as if it was given; 4.4 leaves the option empty"""
+    from fprime_gds.executables.cli import StandardPipelineParser
+
+    for flags, specifiers in StandardPipelineParser().get_arguments().items():
+        if "--zmq-transport" in flags:
+            return specifiers.get("default")
+    return None
 
 
 def _check_toolkit(config):
