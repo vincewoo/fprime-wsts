@@ -478,8 +478,8 @@ def main(argv=None) -> int:
                       help="only deployments with this directory name (repeatable; default: all)")
     init.add_argument("--no-trial", action="store_true", help="skip the trial generation with a minimal manifest")
     init.add_argument("--no-submodule", action="store_true",
-                      help="do not add this fprime-wsts checkout to the simulation project as a git submodule at "
-                           "lib/fprime-wsts; the project is then generated with whichever fprime-wsts runs")
+                      help="do not add fprime-wsts to the simulation project as a git submodule at "
+                           "lib/fprime-wsts, nor its agent skills; the project is then generated with whichever fprime-wsts runs")
     init.add_argument("--models", action="store_true",
                       help="also start a device model for each bus endpoint the survey finds (Models/, as "
                            "`new-model` does), named in the manifests, so that every endpoint answers from the "
