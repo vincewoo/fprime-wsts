@@ -298,7 +298,7 @@ def test_a_connected_port_that_is_not_a_register_access(tmp_path):
     topology = flight / "Payload/Top/topology.fpp"
     topology.write_text(topology.read_text().replace(
         "      rateGroup10Hz.RateGroupMemberOut[2] -> sunSensor.run\n",
-        "      rateGroup10Hz.RateGroupMemberOut[2] -> sunSensor.run\n      rateGroup10Hz.RateGroupMemberOut[3] -> fpgaRegs.resetIn\n"))
+        "      rateGroup10Hz.RateGroupMemberOut[2] -> sunSensor.run\n      rateGroup10Hz.RateGroupMemberOut[4] -> fpgaRegs.resetIn\n"))
 
     with pytest.raises(WstsError) as error:
         generate(flight, payload(keep=["hubDriver"]), tmp_path / "refused")
@@ -314,7 +314,7 @@ def test_a_connected_port_that_is_not_a_register_access(tmp_path):
     assert "resetIn" not in (tmp_path / "out/WstsAdapted/SensorLib_RegisterInterface/SensorLib_RegisterInterface.fpp").read_text()
     patched = (tmp_path / "out/Payload/Top/topology.fpp").read_text()
     assert ("# removed by fprime-wsts (WstsAdapted.SensorLib_RegisterInterface has no counterpart of resetIn): "
-            "rateGroup10Hz.RateGroupMemberOut[3] -> fpgaRegs.resetIn") in patched
+            "rateGroup10Hz.RateGroupMemberOut[4] -> fpgaRegs.resetIn") in patched
 
 
 @needs_fpp

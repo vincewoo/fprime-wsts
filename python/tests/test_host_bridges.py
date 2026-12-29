@@ -686,9 +686,9 @@ def test_unit_test_sources_ask_nothing_of_the_host(tmp_path):
 @needs_fpp
 def test_requirements_of_the_example(default, no_stub):
     clean = default.report["host_requirements"]
-    # Payload/Main.cpp, and sensor-lib's register interface, which maps a device on the flight
+    # Payload/Main.cpp, Components/Watchdog, and sensor-lib's register interface, which maps a device on the flight
     # board; <board/revision.h> is in the simulation project
-    assert list(clean["system_headers"]) == ["fcntl.h", "getopt.h", "sys/mman.h", "unistd.h"]
+    assert list(clean["system_headers"]) == ["fcntl.h", "getopt.h", "sys/mman.h", "sys/reboot.h", "unistd.h"]
     assert clean["libraries"] == {} and clean["packages"] == {} and clean["sdk_paths"] == []
     assert clean["search"]["include_directories"] == [os.path.relpath(SIM / "host" / "include", default.output)]
     modules = {m["module"]: m for m in clean["modules"]}
