@@ -15,7 +15,7 @@ There are two kinds, and the difference is in the devices around the computer:
 
 | | Goes down | Its devices |
 |---|---|---|
-| **Power cycle** | You ask for it | Lost their power too: they start as at the start of a run |
+| **Power cycle** | You ask for it, or [another computer cuts its power](power.md#a-computer-on-a-supply) | Lost their power too: they start as at the start of a run |
 | **Reset** | You ask for it, a [watchdog](#a-watchdog) expires, [flight software calls `reboot()`](#flight-software-that-reboots-itself), or it [crashes](#a-crash) and the manifest says that a crash is a reboot | Stay powered: they keep their registers |
 
 Drivers often go wrong after a reset: a sensor that is already configured, an interrupt that is
@@ -137,8 +137,9 @@ Every key has a default, and the section can be left out.
 | Memory, queues, messages under way | Lost |
 | Registers and state of device models | Kept over a reset, lost with a power cycle |
 | Values set from outside (`gpio_force`, `model_set`, `reg_set`, `i2c_reg_set`) | Set again. After a reset a register has the value that was written last, by you or by flight software |
-| Pins the computer drives | Low until flight software drives them again |
+| Pins the computer drives | Low until flight software drives them again. Over a reset too, so a device whose [supply](power.md) such a pin switches on loses its power |
 | Armed faults | Still armed, with the count and time they had left |
+| A [supply](power.md) held on or off | Still held |
 | A scenario that was playing | Goes on. What it set while the computer was down is set when it boots; bytes, packets and interrupts it sent meanwhile are lost |
 | What a [plant](dynamics.md) gives | The plant keeps running, and reads a pin of the computer as low while it is down. Its outputs are written again when the computer boots |
 | Simulated time, the tick count | Go on: the next boot starts at the tick the run has got to |
@@ -213,8 +214,6 @@ other: the computer goes down between two ticks and joins again at a tick that f
 
 ## Limits
 
-- **Devices lose their power together with the computer.** Switching a single device off is not
-  simulated.
 - **A task that hangs stops stepped time**, which waits for it, so no watchdog expires: the run is
   reported as stuck. In real time a watchdog catches it.
 - **A run that has rebooted cannot be [snapshotted](snapshots.md).** Take the snapshot before the

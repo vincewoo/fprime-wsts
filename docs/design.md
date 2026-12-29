@@ -917,6 +917,9 @@ Built:
 - **Reboots** ([user-guide/reboots.md](user-guide/reboots.md)): a computer power-cycled or reset
   in the middle of a run (by a test, a watchdog, flight software's `reboot()` or a crash), as a new
   process that joins at the current simulated time.
+- **Switched power** ([user-guide/power.md](user-guide/power.md)): supplies that a GPIO pin of flight
+  software switches, whose devices stop answering and lose their registers, or which power another
+  computer of the system.
 - **Dynamics simulators** in the loop, in stepped time ([dynamics.md](dynamics.md)): plants in
   Python, FMUs, simulators in a process of their own, and NASA's 42.
 - **VxWorks API shim** ([vxworks-shim.md](vxworks-shim.md)): a POSIX-backed subset of the
@@ -934,8 +937,6 @@ Built:
 Not built:
 
 - **Big-endian builds.**
-- **Power rails that switch single devices.** In a [reboot](user-guide/reboots.md) the devices of a
-  computer all keep their power, or all lose it.
 - **Snapshots of a run that has rebooted.**
 - **DARTS coupling**, drafted in [darts.md](darts.md). The draft also covers what it needs that
   other simulations could use: batched samples, images, link latency and Monte Carlo

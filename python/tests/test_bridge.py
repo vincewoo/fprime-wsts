@@ -59,6 +59,16 @@ def bridge(sim):
         yield client
 
 
+def test_supplies(sim, bridge):
+    bridge.power_set("rail", False)
+    assert sim.requests[-1] == {"id": 1, "op": "power_set", "supply": "rail", "state": "off"}
+    bridge.power_set("rail", "auto")
+    assert sim.requests[-1]["state"] == "auto"
+    assert bridge.power() == {}
+    sim.answer_status = lambda message: {"id": message["id"], "ok": True, "power.rail": "settling"}
+    assert bridge.power() == {"rail": "settling"} and bridge.status()["power"] == {"rail": "settling"}
+
+
 def test_requests_and_errors(sim, bridge):
     assert bridge.status()["endpoints"] == ["a", "b"]
     bridge.fault_set("imuBus", "error", arg=3, count=2, direction="to_flight")

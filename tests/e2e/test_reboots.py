@@ -20,8 +20,9 @@ ELEMENTS = ("cdh", "payload")
 OVERLOAD = {"op": "fault_set", "endpoint": "task:Payload.fpga", "kind": "slow", "arg": 400_000}
 
 
-#: What the log of a boot says when the devices have kept what they held: every one of Payload's
-KEPT = "devices that kept what they held: PayloadSim.powerSim, fpga, imu, sunSensor, tempSensor, watchdog"
+#: What the log of a boot says when the devices have kept what they held: every one of Payload's but the IMU,
+#: whose supply a pin of the computer switches (test_power.py)
+KEPT = "devices that kept what they held: PayloadSim.powerSim, fpga, sunSensor, tempSensor, watchdog"
 
 
 @pytest.fixture

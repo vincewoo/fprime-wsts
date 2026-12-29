@@ -101,8 +101,8 @@ dynamics:
 Inputs are read from a GPIO pin flight software drives (`gpio`), a model's value
 (`model` and `key`) or a register of a register block (`register` and `offset`). Outputs go
 to a pin flight software reads (`gpio`, through a threshold), a model (`model_set`), a
-register (`reg_set`), an I2C register model (`i2c`) or a byte stream (`bytes`, formatted
-text). `scale`, `add`, `round`, `format`, `above` and `below` (with `hysteresis`) convert
+register (`reg_set`), an I2C register model (`i2c`), a byte stream (`bytes`, formatted
+text) or the [supply](power.md#a-plant-that-switches-a-supply) of devices (`supply`, through a threshold). `scale`, `add`, `round`, `format`, `above` and `below` (with `hysteresis`) convert
 between engineering units and what the device holds. The full table is in the
 [reference](../reference.md#dynamics).
 

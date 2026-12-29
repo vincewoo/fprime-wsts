@@ -5743,6 +5743,58 @@ TEST_F(CoreTest, ASupplyNeedsItsFeedAndAnActionGoesBeforeBoth) {
     EXPECT_NE(error.find("There are: bus"), std::string::npos) << error;
 }
 
+//! Simulator components behind a bus device: one that is told of its power, and one that is not
+struct ToldComponent {
+    void wstsPower(bool on) { told.push_back(on); }
+    std::vector<bool> told;
+};
+struct OtherComponent {};
+
+TEST_F(CoreTest, ASimulatorComponentIsToldOfItsPower) {
+    ToldComponent component;
+    OtherComponent other;
+    Wsts::Power& power = Wsts::Power::get();
+    power.addSupply("rail", "enable", true, 0);
+    Wsts::powerComponent("rail", &component);
+    Wsts::powerComponent("rail", &other);
+    power.start();
+    EXPECT_TRUE(component.told.empty()) << "it has not had power yet: there is nothing to lose";
+    (void)Bus::get().gpioWrite("enable", true);
+    EXPECT_TRUE(component.told.empty()) << "at the next tick";
+    Control::get().onTick();
+    (void)Bus::get().gpioWrite("enable", false);
+    EXPECT_EQ(component.told, (std::vector<bool>{true, false}));
+    (void)Bus::get().gpioWrite("enable", true);
+    (void)Bus::get().gpioWrite("enable", false);
+    Control::get().onTick();
+    EXPECT_EQ(component.told, (std::vector<bool>{true, false, false})) << "gone before it was up";
+}
+
+TEST_F(CoreTest, TheStatusSaysWhetherAnotherComputerHasItsPower) {
+    Wsts::Power& power = Wsts::Power::get();
+    power.addSupply("computer", "off", false, 0);
+    power.addSupply("late", "on", true, 0);
+    power.addSupply("device", "x", true, 0);
+    power.addDevice("device", "i2c", 0x68);
+    power.start();
+    const auto status = [&]() {
+        JsonObj found;
+        power.addTo(found);
+        return found;
+    };
+    EXPECT_EQ(status().str("power.computer"), "on");
+    EXPECT_TRUE(status().flag("power_down.computer", false)) << "on while the pins are low";
+    EXPECT_FALSE(status().flag("power_down.late", true));
+    EXPECT_FALSE(status().has("power_cuts.device")) << "nobody but this computer needs to know";
+    (void)Bus::get().gpioWrite("off", true);
+    (void)Bus::get().gpioWrite("off", false);
+    EXPECT_EQ(status().str("power.computer"), "on");
+    EXPECT_EQ(status().num("power_cuts.computer"), 1) << "off and on again before anybody looked";
+    EXPECT_EQ(status().num("power_cuts.late"), 0);
+    ASSERT_TRUE(run(R"({"op": "power_set", "supply": "computer", "state": "off"})"));
+    EXPECT_FALSE(status().flag("power_down.computer", true)) << "held off over a reboot";
+}
+
 TEST_F(CoreTest, AResetOfTheComputerTurnsOffWhatItsPinsHeldOn) {
     BootFiles files;
     Control& control = Control::get();

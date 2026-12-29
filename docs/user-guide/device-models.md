@@ -183,6 +183,10 @@ acceleration is set in g rather than in register bytes, so a test can write
 **After a reset of the computer** the device still holds what flight software wrote to it: implement
 `save()` and `restore()`, or the model starts afresh ([Reboots](reboots.md#models-that-keep-what-they-hold)).
 
+**When its power is switched off** ([Switched power](power.md#what-a-device-loses)) the bus keeps flight
+software from the model, and `restore()` is given what `save()` returned at set-up. Override
+`onPower(bool on)` for what is left to do, for example to drop a conversion under way.
+
 Notes for byte streams: a byte stream model replies through the `ByteSink` it is handed,
 or at any time with `Wsts::Bus::get().byteStreamInject(endpoint, bytes)`, and is told its
 endpoint through `set("endpoint", …)` at start-up.

@@ -260,6 +260,8 @@ def element_inventory(name: str, report: dict, traffic: Optional[Dict[str, dict]
         "time": {k: time.get(k) for k in ("mode", "tick_source", "time_source")},
         # How it reboots, with the defaults (docs/user-guide/reboots.md)
         "reboot": boots.settings(report),
+        # What is switched during a run (docs/user-guide/power.md)
+        "power": report.get("power", []),
         "waits_on_host": time.get("waits_on_host", []),
         "sets_clock": time.get("sets_clock", []),
         "capacity": report.get("capacity", {}),

@@ -24,7 +24,8 @@ PERIOD = {period}
 number = int(os.environ.get("WSTS_BOOT", "1"))
 page = struct.Struct("<9Qq5Q1024s128s")
 state = dict(tick=int(os.environ.get("WSTS_START_TICK", "0")), lockstep=int(os.environ.get("WSTS_LOCKSTEP", "0")),
-             paused=0, cause="", kind=0, sent=0, peers=[])
+             paused=0, cause="", kind=0, sent=0, peers=[],
+             power="on", cuts=0)
 print("[WSTS] boot", number, os.environ.get("WSTS_BOOT_CAUSE", ""), os.environ.get("WSTS_RECORD", ""),
       "scenario" if "WSTS_SCENARIO" in os.environ else "", flush=True)
 def save():
@@ -39,6 +40,8 @@ server.listen(8)
 def status():
     return {{"tick": state["tick"], "tick_period_ns": PERIOD, "settled": True, "stepped": bool(state["lockstep"]),
             "lockstep": bool(state["lockstep"]), "paused": bool(state["paused"]), "boot": number,
+            "power.payload": state["power"], "power_cuts.payload": state["cuts"],
+            "power_down.payload": os.environ.get("POWER_DOWN", "1") == "1",
             "link.hub.sent": state["sent"], "peers": " ".join(state["peers"]),
             **({{"reboot": state["cause"]}} if state["cause"] else {{}})}}
 def serve(connection):
@@ -58,6 +61,10 @@ def serve(connection):
             state["peers"].append(message["state"])
         elif op == "reboot":
             state.update(cause=message.get("cause", "requested"), kind=2 if message.get("reset") else 1)
+        elif op == "power_set":
+            for wanted in message["state"].split():  # "off on": gone before anybody has looked
+                state["cuts"] += wanted == "off" and state["power"] == "on"
+                state["power"] = wanted
         elif op in ("fault_set", "gpio_force"):
             print("applied", op, flush=True)
         save()

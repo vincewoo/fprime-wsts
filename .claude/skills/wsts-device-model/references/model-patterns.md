@@ -35,7 +35,9 @@ class XModel : public Wsts::Model, public Wsts::ByteStreamDevice { ... };
 - `save(state)` and `restore(state)` carry what the device holds over a reset of the computer, which
   leaves it powered (registers, pointers, a conversion under way; not parameters). Without them the
   model starts afresh there, and the report says so (`docs/user-guide/reboots.md`). `onBoot(kind)` is
-  told why the computer boots.
+  told why the computer boots. When a supply of the manifest's `power` cuts the device's power
+  (`docs/user-guide/power.md`), `restore()` is given what `save()` returned at set-up, and `onPower(on)`
+  is told: a real part forgets its registers then.
 - `onTick(tick)` runs once per simulation tick, on the tick thread. It stops while the
   simulation is paused and scales with `set_rate`. Measure time in ticks, never with the
   wall clock: then pause, rate and replay all work.

@@ -163,6 +163,13 @@ def test_a_running_deployment_is_found_and_acted_on(tmp_path, session):
     assert sim.requests[-1] == {"id": sim.requests[-1]["id"], "op": "gpio_force", "endpoint": "pin", "level": False}
     session.register_set("i2cBus", 0x10, 0xAB, i2c_address=0x48)
     assert sim.requests[-1]["op"] == "i2c_reg_set" and sim.requests[-1]["addr"] == 0x48
+    session.power("imuRail", "off")
+    assert [r for r in sim.requests if r["op"] == "power_set"] == [
+        {"id": sim.requests[-2]["id"], "op": "power_set", "supply": "imuRail", "state": "off"}]
+    sim.answer_status = lambda message: {"id": message["id"], "ok": True, "tick": 1, "power.imuRail": "off"}
+    assert session.power() == {"power": {"imuRail": "off"}}
+    sim.answer_status = None
+    assert "give both supply and state" in answer(session.power, "imuRail")["error"]
     session.action("log", {"text": "hello"})
     assert sim.requests[-1]["op"] == "log" and sim.requests[-1]["text"] == "hello"
     assert answer(session.inject, "uart") == {"error": "give either text or hex"}
@@ -265,7 +272,7 @@ def test_the_server_offers_every_tool_with_a_schema(session):
 
     tools = {tool.name: tool for tool in asyncio.run(create_server(session).list_tools())}
     assert {"run_start", "run_stop", "runs_list", "build", "status", "fault_set", "send_command", "wait_event",
-            "read_telemetry", "dictionary", "tail_log", "last_assert", "snapshot"} <= set(tools)
+            "read_telemetry", "dictionary", "tail_log", "last_assert", "snapshot", "power"} <= set(tools)
     assert {"journal", "from_snapshot"} <= set(tools["run_start"].inputSchema["properties"])
     schema = tools["fault_set"].inputSchema
     assert schema["required"] == ["endpoint", "kind"] and "run" in schema["properties"]
