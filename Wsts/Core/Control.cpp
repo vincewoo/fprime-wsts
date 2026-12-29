@@ -444,6 +444,7 @@ void Control::resumeWorld() {
         }
     }
     this->keepFaults();
+    Boot::get().settleKept();
     this->scenarioResume();
 }
 

@@ -357,3 +357,45 @@ def test_a_deployment_with_a_plant_is_conducted_snapshotted_and_restored(request
     assert state == expected
     assert snapshots.bus_records(tmp_path / "restored" / "journal.jsonl") == \
         snapshots.bus_records(tmp_path / "whole" / "rec.jsonl")
+
+
+def rebooted_run(request, directory: Path, seconds=12.0):
+    """The heater on and the panel warming, and Payload rebooted at 4 s for 1 s"""
+    [spec] = parse_specs([{
+        "name": "thermal", "python": str(PLANTS / "thermal.py"), "params": {"T0": 50.0},
+        "inputs": {"heater": {"element": "payload", "gpio": "heaterPin"}},
+        "outputs": {"T": [{"element": "payload", "model": "fpga", "key": "reg.0x0C", "scale": 10, "round": True},
+                          {"element": "payload", "gpio": "switchPin", "above": 45, "hysteresis": 5}]},
+    }], "test", elements=["cdh", "payload"])
+    sim = SystemSimulation(Path(request.config.getoption("--wsts-system")), auto_ports=True, stepped=True,
+                           log_dir=directory / "logs",
+                           records={name: str(directory / f"{name}.jsonl") for name in ("cdh", "payload")})
+    sim.start()
+    try:
+        with Conductor(sim.description, dynamics=[spec]) as conductor:
+            conductor.wait_ready(20.0, alive=lambda: not sim.exited())
+            conductor.run(until_ns=int(4e9))
+            conductor.apply([{"element": "payload", "op": "reboot"}])
+            conductor.run(until_ns=int(4.5e9))
+            assert list(conductor.down) == ["payload"]
+            conductor.run(until_ns=int(seconds * 1e9))
+            payload = conductor.bridges["payload"]
+            hot = conductor.dynamics("thermal")["outputs"]["T"]
+            assert payload.model_get("fpga", "reg.0x0C") == str(int(hot * 10 + 0.5))
+            assert payload.status()["boot"] == 2
+    finally:
+        sim.stop()
+    return {path.name: path.read_bytes() for path in directory.glob("*.jsonl")}, \
+        records(directory / "logs" / "dynamics-thermal.jsonl")
+
+
+def test_a_plant_goes_on_while_the_computer_it_acts_on_reboots(request, tmp_path):
+    recorded, trace = rebooted_run(request, tmp_path / "first")
+    assert len(trace) == 240, "an exchange before every instant of Payload's 20 Hz, up or down"
+    temperatures = [line["out"]["T"] for line in trace]
+    assert temperatures == sorted(temperatures, reverse=True), "the panel cools on, the heater off"
+    # What the plant gives flight software is written again to the next boot, before its first tick
+    boot = [json.loads(line) for line in recorded["payload.boot2.jsonl"].splitlines()]
+    written = [(r["op"], r["tick"]) for r in boot if r.get("via") == "thermal"][:2]
+    assert sorted(op for op, _ in written) == ["gpio_force", "model_set"] and {tick for _, tick in written} == {101}
+    assert rebooted_run(request, tmp_path / "second") == (recorded, trace)

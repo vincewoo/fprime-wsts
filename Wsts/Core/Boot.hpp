@@ -81,6 +81,8 @@ class Boot {
     void drop(const std::string& key);
     //! Those the last boot left, in the order they were set, and forget them: applied again they are kept again
     std::vector<JsonObj> takeKept();
+    //! They have been applied: the file holds what this boot keeps, and no more
+    void settleKept();
 
     //! Set the scenario's path in the page
     void scenarioPath(const std::string& path);

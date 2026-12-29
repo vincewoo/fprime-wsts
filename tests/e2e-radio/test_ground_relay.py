@@ -43,6 +43,17 @@ def test_a_drop_fault_on_the_relays_endpoint_loses_the_command(gds, wsts):
     gds.send_and_assert_command("CdhCore.cmdDisp.CMD_NO_OP", max_delay=T)
 
 
+def test_the_relay_connects_again_after_a_reboot(gds, wsts):
+    """The computer with the ground link goes down, and its next boot is reached through the relay as
+    the first one was (docs/user-guide/reboots.md)"""
+    boot = wsts.status()["boot"]
+    wsts.reboot()
+    status = wsts.status()
+    assert status["boot"] == boot + 1 and status["ground"]["up"]
+    gds.clear_histories()
+    gds.send_and_assert_command("CdhCore.cmdDisp.CMD_NO_OP", max_delay=T)
+
+
 def sim_seconds(wsts):
     """The deployment's simulated time: what the relay's passes and rates are counted in"""
     status = wsts.status()

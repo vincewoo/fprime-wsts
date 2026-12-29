@@ -191,6 +191,13 @@ std::vector<JsonObj> Boot::takeKept() {
     return actions;
 }
 
+void Boot::settleKept() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_supervised) {
+        this->rewrite();
+    }
+}
+
 void Boot::scenarioPath(const std::string& path) {
     if (path.size() >= BootPage::PATH) {
         m_page->scenarioPath[0] = '\0';  // the next boot goes on without it, and says so
