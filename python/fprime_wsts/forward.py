@@ -8,7 +8,7 @@ actions: `MODEL_SET` with the element's models as an enumeration (model_cmd.py),
 that name an endpoint with the element's endpoints as enumerations (`FAULT_SET`, `FAULT_CLEAR`,
 `FAULT_CLEAR_ALL`, `INJECT_BYTES`, `INJECT_TEXT`, `INJECT_PACKET`, `GPIO_FORCE`, `I2C_REG_SET`,
 `REG_SET`, `IRQ_RAISE`, each where the element has an endpoint of its kind: endpoint_cmd.py),
-`SIM_PAUSE` and `SIM_RESUME`.
+`SIM_PAUSE`, `SIM_RESUME`, `SIM_REBOOT`, `FILE_CORRUPT` and `FILE_TRUNCATE`.
 
 A command is sent to the other element's bridge (`Wsts::ElementClient`, the address from
 WSTS_ELEMENT_BRIDGES, which `fprime-wsts run` sets), outside the flight link: nothing is added
@@ -53,6 +53,13 @@ COMMANDS = [
      "Reboot the element's computer: it goes down, and boots again after its boot time",
      ['action.set("op", "reboot").set("cause", "ground command");',
       'action.setBool("reset", kind.e == Wsts::SimRebootKind::RESET);']),
+    ("FILE_CORRUPT", 0x0F, "path: string size 200, offset: I32, count: U32, mask: U8",
+     "Damage a file of the element's flight software: XOR count bytes from offset with mask",
+     ['action.set("op", "file_corrupt").set("path", path.toChar());',
+      'action.setNum("offset", offset).setNum("count", count).setNum("mask", mask);']),
+    ("FILE_TRUNCATE", 0x10, "path: string size 200, $size: U32",
+     "Cut a file of the element's flight software off after size bytes",
+     ['action.set("op", "file_truncate").set("path", path.toChar()).setNum("size", size);']),
 ]
 
 #: The element's state, from its bridge's status: (channel, type, status key, description)

@@ -16,6 +16,7 @@
 #include <Wsts/Core/Control.hpp>
 #include <Wsts/Core/LastCall.hpp>
 #include <Wsts/Core/Power.hpp>
+#include <Wsts/Core/Storage.hpp>
 
 namespace Wsts {
 
@@ -108,6 +109,8 @@ void Runtime::start(const RuntimeConfig& config) {
     if (again) {
         control.booted();
         control.resumeWorld();
+    } else {
+        Storage::get().rollBack();  // an earlier run's is not this one's
     }
     control.bootModels();
     if (boot.supervised()) {

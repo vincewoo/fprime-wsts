@@ -19,6 +19,8 @@
 //   irq_raise       endpoint [number]
 //   model_set       model key value
 //   reboot          [cause] [reset]: the computer alone, its devices stay powered
+//   file_corrupt    path [offset] [count] [mask]: damage a file of flight software, as it is stored
+//   file_truncate   path size
 //   power_set       supply state (on, off, auto): hold a supply, or let its pin switch it again
 //   power_feed      supply on: whether a plant has anything for the supply to switch
 //
@@ -475,6 +477,7 @@ class Control : public BusObserver {
     void onRecord(const Record& record) override;
     void onFaultHit(const Fault& fault, bool first, bool expired) override;
     void onPin(const std::string& endpoint, bool level) override;
+    void onFaultChanged() override { this->keepFaults(); }
     //! A supply was switched (Power)
     void powerSwitched(const std::string& supply, bool on, const std::string& why);
 

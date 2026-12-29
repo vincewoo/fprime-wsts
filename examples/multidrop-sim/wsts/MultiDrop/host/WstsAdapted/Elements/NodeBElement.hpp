@@ -156,6 +156,19 @@ class NodeBElement final : public NodeBElementComponentBase {
         this->forward(opCode, cmdSeq, "SIM_REBOOT", action);
     }
 
+    void FILE_CORRUPT_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, const Fw::CmdStringArg& path, I32 offset, U32 count, U8 mask) override {
+        Wsts::JsonObj action;
+        action.set("op", "file_corrupt").set("path", path.toChar());
+        action.setNum("offset", offset).setNum("count", count).setNum("mask", mask);
+        this->forward(opCode, cmdSeq, "FILE_CORRUPT", action);
+    }
+
+    void FILE_TRUNCATE_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, const Fw::CmdStringArg& path, U32 size) override {
+        Wsts::JsonObj action;
+        action.set("op", "file_truncate").set("path", path.toChar()).setNum("size", size);
+        this->forward(opCode, cmdSeq, "FILE_TRUNCATE", action);
+    }
+
     Wsts::ElementClient m_client;
 };
 

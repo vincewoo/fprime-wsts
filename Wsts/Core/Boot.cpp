@@ -83,6 +83,7 @@ bool Boot::open(const std::string& path, std::uint64_t number, const std::string
     }
     m_page = static_cast<BootPage*>(memory);
     m_supervised = true;
+    m_path = path;
     m_number = std::max<std::uint64_t>(1, number);
     m_cause = cause;
     const bool later = m_number > 1 && m_page->magic.load() == MAGIC;
@@ -293,6 +294,7 @@ void Boot::reset() {
     m_lines = 0;
     m_number = 1;
     m_cause.clear();
+    m_path.clear();
     m_supervised = false;
 }
 

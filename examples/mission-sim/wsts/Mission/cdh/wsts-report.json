@@ -527,6 +527,8 @@
       "commands": [
         "Cdh.wstsControl.FAULT_CLEAR",
         "Cdh.wstsControl.FAULT_SET",
+        "Cdh.wstsControl.FILE_CORRUPT",
+        "Cdh.wstsControl.FILE_TRUNCATE",
         "Cdh.wstsControl.GPIO_FORCE",
         "Cdh.wstsControl.I2C_REG_SET",
         "Cdh.wstsControl.INJECT_BYTES",
@@ -984,7 +986,7 @@
       "constant": "CmdDispatcherComponentCommandPorts"
     },
     "command_table": {
-      "used": 59,
+      "used": 61,
       "size": 80,
       "source": "../../../config/CommandDispatcherImplCfg.hpp"
     },

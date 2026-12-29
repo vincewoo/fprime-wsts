@@ -88,6 +88,8 @@ class Boot {
     BootKind kind() const { return m_kind; }
     //! Someone starts the deployment again when it asks for it
     bool supervised() const { return m_supervised; }
+    //! The file it was opened with; empty when nothing starts the deployment again
+    const std::string& path() const { return m_path; }
 
     //! Where this boot writes. Ordinary memory when nothing starts the deployment again.
     BootPage& page() { return *m_page; }
@@ -136,6 +138,7 @@ class Boot {
     BootKind m_kind = BootKind::POWER_ON;
     bool m_supervised = false;
 
+    std::string m_path;
     std::mutex m_mutex;  //!< what is kept, and its file
     std::string m_keptPath;
     std::FILE* m_keptFile = nullptr;

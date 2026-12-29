@@ -140,8 +140,8 @@ device models. [docs/design.md](docs/design.md) has more detailed diagrams of ea
 - **`fprime-wsts generate`**: finds the hardware instances in a topology, retypes them to
   surrogates, wires in the WSTS control component, and writes a buildable overlay project.
   Hand-written topology code is reused unchanged.
-- **Simulation control**: pause, resume, stepping by ticks and time scale; fault injection on any bus endpoint;
-  direct input/output injection; scenario files; recording and replay. The same actions are
+- **Simulation control**: pause, resume, stepping by ticks and time scale; fault injection on any bus endpoint, task
+  or file; direct input/output injection; scenario files; recording and replay. The same actions are
   available as F´ commands (`Wsts.SimControl`, with its own events and telemetry), over a
   socket bridge, and in scenario files. Telemetry generated per deployment shows each bus
   endpoint's traffic (and what nothing answered), the run's timing and each system link.

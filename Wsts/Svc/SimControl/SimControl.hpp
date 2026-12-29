@@ -80,6 +80,13 @@ class SimControl final : public SimControlComponentBase {
                               const Fw::CmdStringArg& model,
                               const Fw::CmdStringArg& key,
                               const Fw::CmdStringArg& value) override;
+    void FILE_CORRUPT_cmdHandler(FwOpcodeType opCode,
+                                 U32 cmdSeq,
+                                 const Fw::CmdStringArg& path,
+                                 I32 offset,
+                                 U32 count,
+                                 U8 mask) override;
+    void FILE_TRUNCATE_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, const Fw::CmdStringArg& path, U32 size) override;
     void POWER_SET_cmdHandler(FwOpcodeType opCode,
                               U32 cmdSeq,
                               const Fw::CmdStringArg& supply,

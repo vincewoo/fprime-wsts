@@ -59,6 +59,14 @@ def bridge(sim):
         yield client
 
 
+def test_damage_to_a_file(sim, bridge):
+    bridge.file_corrupt("/ram0/PrmDb.dat", offset=-1, mask=1)
+    assert sim.requests[-1] == {"id": 1, "op": "file_corrupt", "path": "/ram0/PrmDb.dat", "offset": -1, "count": 1,
+                                "mask": 1}
+    bridge.file_truncate("/ram0/PrmDb.dat")
+    assert sim.requests[-1] == {"id": 2, "op": "file_truncate", "path": "/ram0/PrmDb.dat", "size": 0}
+
+
 def test_supplies(sim, bridge):
     bridge.power_set("rail", False)
     assert sim.requests[-1] == {"id": 1, "op": "power_set", "supply": "rail", "state": "off"}

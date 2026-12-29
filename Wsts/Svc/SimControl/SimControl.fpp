@@ -11,6 +11,9 @@ module Wsts {
     BIT_ERRORS = 6 @< Byte streams and packets: flip a bit every arg bits on average
     BURST_ERRORS = 7 @< Byte streams and packets: replace 1 to 16 bytes every arg bytes on average
     SLOW = 8      @< A task (endpoint task:<name> or task:*): each message costs arg microseconds
+    FULL = 9      @< Files (endpoint file:<path>, * for any characters): arg more bytes fit
+    CUT_OFF = 10  @< Files: the computer is reset when arg more bytes are written
+    UNSYNCED = 11 @< Files: a reset loses what was written and not synced
   }
 
   @ Direction a fault applies to
@@ -120,9 +123,9 @@ module Wsts {
     # Commands: fault injection
     # ----------------------------------------------------------------------
 
-    @ Arm a fault on a bus endpoint
+    @ Arm a fault on a bus endpoint, a task or files of flight software
     async command FAULT_SET(
-      endpoint: string size 40 @< Bus endpoint name
+      endpoint: string size 40 @< Bus endpoint name, task:<name> or file:<path>
       kind: SimFaultKind
       direction: SimFaultDir
       arg: U32 @< Mask, milliseconds, status, stuck value or mean distance between errors, depending on kind
@@ -190,6 +193,20 @@ module Wsts {
       key: string size 40
       value: string size 120
     ) opcode 0x24
+
+    @ Damage a file of flight software, as it is stored
+    async command FILE_CORRUPT(
+      path: string size 200 @< As flight software names it
+      offset: I32 @< Of the first byte; negative: from the end
+      count: U32 @< Bytes to change
+      mask: U8 @< Each is XORed with it
+    ) opcode 0x29
+
+    @ Cut a file of flight software off, as it is stored
+    async command FILE_TRUNCATE(
+      path: string size 200 @< As flight software names it
+      $size: U32 @< Bytes that are left
+    ) opcode 0x2A
 
     @ Switch a supply of the simulated devices, or of another computer that this one powers
     async command POWER_SET(

@@ -56,7 +56,7 @@ ENUMS = [
 #: Commands that name an endpoint: (name, opcode, role of the endpoint's enumeration or None, the
 #: other FPP parameters, description, C++ that builds the action from `endpointName` and the rest).
 #: Opcodes are those of the commands for another element (forward.py), which adds MODEL_SET (0x00),
-#: SIM_PAUSE (0x09), SIM_RESUME (0x0A) and SIM_REBOOT (0x0D).
+#: SIM_PAUSE (0x09), SIM_RESUME (0x0A), SIM_REBOOT (0x0D), FILE_CORRUPT (0x0F) and FILE_TRUNCATE (0x10).
 COMMANDS = [
     ("FAULT_SET", 0x01, "fault",
      "kind: Wsts.SimFaultKind, direction: Wsts.SimFaultDir, arg: U32, count: U32, ticks: U32",
@@ -102,7 +102,7 @@ def argument(role: str) -> str:
 
 #: C++ types of the FPP parameter types, as a handler takes them
 CPP_PARAM = {
-    "string": "const Fw::CmdStringArg&", "U8": "U8", "U32": "U32", "U64": "U64",
+    "string": "const Fw::CmdStringArg&", "U8": "U8", "U32": "U32", "U64": "U64", "I32": "I32",
 }
 
 

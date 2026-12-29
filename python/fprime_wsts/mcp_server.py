@@ -1200,7 +1200,11 @@ def _tools(session: Session) -> List[Callable]:
         between bit errors or bytes between bursts ...); count: transactions it hits, or errors for
         bit_errors and burst_errors (0: no limit); slow makes a task of flight software slow: endpoint
         "task:<name>", as in "task:Payload.fpga" ("<element>.task:<name>" on a system), or "task:*", and arg the
-        microseconds of processor time each message costs;
+        microseconds of processor time each message costs; files of flight software are faulted on endpoint
+        "file:<path>" ("<element>.file:<path>" on a system; * stands for any characters, "file:<path>:open" is
+        opening them), where to_device is writing and to_flight reading, with drop, corrupt, delay, error (arg: an
+        Os::File status), stuck, and full (arg: bytes that still fit), cut_off (the computer is reset when arg more
+        bytes are written), unsynced (a reset loses what was not synced);
         ticks: how long it lasts (0: until cleared); direction: both, to_device, to_flight. On a system,
         endpoint may be a link name (direction a_to_b, b_to_a or both), a bus (host_to_boards, boards_to_host),
         one board of a bus "<bus>.<board>" (host_to_board, board_to_host) or "<element>.<endpoint>"."""

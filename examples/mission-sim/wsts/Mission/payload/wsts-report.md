@@ -56,7 +56,7 @@ F´ components that the simulation adds to the topology. They are not in the fli
 **Capacity used by the simulated topology:**
 
 - Command registration ports: 15 of 30 (`CmdDispatcherComponentCommandPorts`)
-- Opcodes: 54 of 80 (`CMD_DISPATCHER_DISPATCH_TABLE_SIZE` in `../../../config/CommandDispatcherImplCfg.hpp`)
+- Opcodes: 56 of 80 (`CMD_DISPATCHER_DISPATCH_TABLE_SIZE` in `../../../config/CommandDispatcherImplCfg.hpp`)
 - Parameters: 0 of 25 (`PRMDB_NUM_DB_ENTRIES` in `../../../../../lib/fprime/default/config/PrmDbImplCfg.hpp`)
 
 ## Register blocks
@@ -127,9 +127,11 @@ Supplies that are switched during a run. A device without power does not answer,
 - `Payload.sensorUart.BytesSent`
 - `Payload.spiBus.SPI_Bytes`
 
-**Added (WSTS):** 163
+**Added (WSTS):** 165
 - `Payload.wstsControl.FAULT_CLEAR`
 - `Payload.wstsControl.FAULT_SET`
+- `Payload.wstsControl.FILE_CORRUPT`
+- `Payload.wstsControl.FILE_TRUNCATE`
 - `Payload.wstsControl.GPIO_FORCE`
 - `Payload.wstsControl.I2C_REG_SET`
 - `Payload.wstsControl.INJECT_BYTES`
