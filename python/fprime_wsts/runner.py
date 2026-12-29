@@ -223,16 +223,19 @@ def describe_tick_times(times: Optional[dict], period_ns: int = 0) -> Optional[s
     return line
 
 
-def _wait_for_port(port: int, timeout: float, process: Optional[subprocess.Popen] = None) -> bool:
+def _wait_for_port(port: int, timeout: float, process: Optional[subprocess.Popen] = None,
+                   failed: Callable[[], object] = lambda: None) -> bool:
     """Wait until something listens on a local port. Gives up early when `process`, which
-    was to open it, has exited."""
+    was to open it, has exited, or has `failed` to."""
+    from .bridge import connect_tcp
+
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
-            socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
+            connect_tcp("127.0.0.1", port, timeout=0.5).close()
             return True
         except OSError:
-            if process is not None and process.poll() is not None:
+            if (process is not None and process.poll() is not None) or failed():
                 return False
             time.sleep(0.02)  # the elements of a system start one after another: each waits here
     return False
@@ -567,12 +570,23 @@ class Simulation:
         opened = True
         if self.bridge.startswith("tcp:"):
             port = int(self.bridge.rsplit(":", 1)[-1])
-            opened = not port or _wait_for_port(port, 15, self.sim)
+            opened = not port or _wait_for_port(port, 15, self.sim, self._bridge_error)
         elif self.bridge.startswith("unix:") and (self._models or self.boot > 1):
             opened = _wait_for_path(self.bridge[5:], 15, self.sim)
         if not opened:
-            raise self._start_error(f"the simulation did not open its bridge on {self.bridge}", self.sim.poll(),
-                                    self.sim_log)
+            what = f"the simulation did not open its bridge on {self.bridge}"
+            why = self._bridge_error()
+            raise self._start_error(f"{what} ({why})" if why else what, self.sim.poll(), self.sim_log)
+
+    def _bridge_error(self) -> Optional[str]:
+        """What the deployment said of a bridge it could not open: it runs on without one"""
+        try:
+            said = re.findall(r"^\[WSTS\] bridge: (.+)$", self.sim_log.read_text(errors="replace"), re.MULTILINE)
+        except OSError:
+            return None
+        if said and said[-1].endswith("Address already in use"):
+            return said[-1] + ": --auto-ports takes free ports"
+        return said[-1] if said else None
 
     # ---- Reboots (docs/user-guide/reboots.md) ----
 
