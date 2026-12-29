@@ -154,4 +154,10 @@ void Watchdog::onBoot(BootKind kind) {
     m_timer.start(Control::get().elapsedNs());
 }
 
+void Watchdog::onPower(bool on) {
+    if (on) {
+        this->onBoot(BootKind::POWER_CYCLE);  // its time begins again
+    }
+}
+
 }  // namespace Wsts

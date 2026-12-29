@@ -27,6 +27,7 @@
 #include <Wsts/Core/GroundRelay.hpp>
 #include <Wsts/Core/Link.hpp>
 #include <Wsts/Core/LinkRegistry.hpp>
+#include <Wsts/Core/Power.hpp>
 
 namespace Wsts {
 
@@ -286,6 +287,7 @@ class Bridge::Client : public std::enable_shared_from_this<Bridge::Client> {
             response.setNum("links_up", LinkByteStream::connected());
             LinkByteStream::traffic(response);
             GroundRelay::status(response);
+            Power::get().addTo(response);
         } else if (op == "bus_stats") {
             // Flat, as every bridge message is: bus.<endpoint>.<counter> and
             // bus.<endpoint>.at.<address>.<counter> (fprime_wsts.bridge.bus_traffic nests them)
@@ -554,6 +556,7 @@ class Bridge::Client : public std::enable_shared_from_this<Bridge::Client> {
         response.setBool("done", done);
         response.setNum("applied", applied);  // also says that this element takes actions in a grant
         LinkByteStream::traffic(response);
+        Power::get().addTo(response);
         for (std::size_t i = 0; i < queries.size(); i++) {
             if (!this->query(queries[i], response, "query." + std::to_string(i), error)) {
                 error = "query " + std::to_string(i + 1) + " (after the tick): " + error;

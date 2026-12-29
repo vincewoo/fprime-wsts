@@ -77,6 +77,7 @@ class Watchdog : public Model, public GpioDevice {
     bool save(JsonObj& state) override;
     void restore(const JsonObj& state) override;
     void onBoot(BootKind kind) override;
+    void onPower(bool on) override;
 
   private:
     enum class Edge : std::uint8_t { ANY, RISING, FALLING };

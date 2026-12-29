@@ -68,6 +68,7 @@ class RegisterMapI2c : public Model, public I2cDevice {
     bool pokeRegister(std::uint8_t reg, std::uint8_t value) override;
     bool save(JsonObj& state) override;
     void restore(const JsonObj& state) override;
+    void onPower(bool on) override;
     std::uint8_t peekRegister(std::uint8_t reg);
     //! Store every signal's value at `ns` of simulated time (onTick does it at the tick's time)
     void update(std::uint64_t ns);
@@ -156,6 +157,7 @@ class RegisterFile : public Model, public RegisterDevice {
     bool peek(std::uint64_t offset, std::uint64_t& value) override;
     bool save(JsonObj& state) override;
     void restore(const JsonObj& state) override;
+    void onPower(bool on) override;
     void onBoot(BootKind kind) override;
     //! Store every signal's value at `ns` of simulated time (onTick does it at the tick's time)
     void update(std::uint64_t ns);
@@ -233,6 +235,7 @@ class RmapTarget : public Model, public PacketDevice {
     void onPacket(const Bytes& packet, PacketSink& reply) override;
     bool save(JsonObj& state) override;
     void restore(const JsonObj& state) override;
+    void onPower(bool on) override;
 
     //! Bytes of memory at an address; empty when the range is outside the target
     Bytes peek(std::uint64_t address, std::size_t count);

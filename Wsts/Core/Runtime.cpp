@@ -15,6 +15,7 @@
 #include <Wsts/Core/Bridge.hpp>
 #include <Wsts/Core/Control.hpp>
 #include <Wsts/Core/LastCall.hpp>
+#include <Wsts/Core/Power.hpp>
 
 namespace Wsts {
 
@@ -67,6 +68,7 @@ void Runtime::start(const RuntimeConfig& config) {
             control.setLockstep(true);
         }
     }
+    Power::get().start();
     if (control.stepped()) {
         // From here to the first tick the deployment's start-up code runs by itself: what
         // it sends waits on the queues, and the tasks begin on it together, in their
