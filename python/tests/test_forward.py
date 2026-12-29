@@ -21,7 +21,7 @@ def test_a_component_per_element_in_wstsControls_block():
     assert planned[1].commands()[0][:2] == ("MODEL_SET", 0x00)
     assert planned[1].models.enum == "SensorModels"
     # Without endpoints, only what the element's simulation as a whole does
-    assert [c[0] for c in planned[0].commands()] == ["SIM_PAUSE", "SIM_RESUME"]
+    assert [c[0] for c in planned[0].commands()] == ["SIM_PAUSE", "SIM_RESUME", "SIM_REBOOT"]
     assert forward.opcodes(planned[1]) == len(forward.COMMANDS) + 1
 
 
@@ -30,7 +30,7 @@ def test_commands_that_name_an_endpoint_take_the_elements_endpoints_of_their_kin
                                                            "fpga": "register"})], 0)
     commands = {c[0]: c for c in item.commands()}
     assert set(commands) == {"FAULT_SET", "FAULT_CLEAR", "FAULT_CLEAR_ALL", "INJECT_BYTES", "INJECT_TEXT",
-                             "GPIO_FORCE", "REG_SET", "IRQ_RAISE", "SIM_PAUSE", "SIM_RESUME"}
+                             "GPIO_FORCE", "REG_SET", "IRQ_RAISE", "SIM_PAUSE", "SIM_RESUME", "SIM_REBOOT"}
     assert [c[1] for c in item.commands()] == sorted(c[1] for c in item.commands()), "in opcode order"
     assert commands["INJECT_BYTES"][2] == "endpoint: BoardByteStreams, data: string size 200"
     assert commands["GPIO_FORCE"][2] == "endpoint: BoardGpioPins, level: Fw.Logic"
