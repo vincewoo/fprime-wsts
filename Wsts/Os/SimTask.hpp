@@ -17,6 +17,14 @@
 
 namespace Wsts {
 
+//! How the framework's `_delay` takes the interval: by reference since F Prime v4.2, by value before
+template <typename T>
+struct DelayParameter;
+template <typename A>
+struct DelayParameter<Os::TaskInterface::Status (Os::TaskInterface::*)(A)> {
+    using Type = A;
+};
+
 class SimTask : public Os::Posix::Task::PosixTask {
   public:
     SimTask() = default;
@@ -26,7 +34,7 @@ class SimTask : public Os::Posix::Task::PosixTask {
     //! As the POSIX task, but a thread that has the turn gives it up while it sleeps and takes
     //! it back afterwards: a loop that polls with delay() (a socket driver's reconnect task)
     //! must not keep the tick, or any other task, from running meanwhile
-    Status _delay(const Fw::TimeInterval& interval) override;
+    Status _delay(DelayParameter<decltype(&Os::TaskInterface::_delay)>::Type interval) override;
 };
 
 }  // namespace Wsts

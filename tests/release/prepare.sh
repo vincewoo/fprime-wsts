@@ -1,6 +1,6 @@
 #!/bin/bash
 # A copy of this checkout on another F Prime release than the one it pins, to test that the
-# toolkit supports flight projects of that release (CI does, for v4.3.0):
+# toolkit supports flight projects of that release (CI does, for v4.3.0, v4.2.0 and v4.1.1):
 #
 #   tests/release/prepare.sh v4.3.0 ../wsts-v4.3
 #
@@ -11,6 +11,10 @@
 #
 #   pip install -r lib/fprime/requirements.txt -e './python[mcp]' pytest
 #   fprime-wsts generate examples/mission-sim/wsts-system.yaml
+#
+# The examples are written in FPP that v4.2 and before do not have (topology ports, `system`). Their
+# copy has the framework's own Ref deployment at examples/ref instead: tests/e2e-ref/conftest.py
+# says how to simulate and test it.
 set -euo pipefail
 
 if [ $# -ne 2 ]; then
@@ -22,8 +26,9 @@ copy=$2
 here=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 
 case $release in
-    v4.3.*) ;;
-    *) echo "$0: only v4.3 is known; add what the examples need on $release here" >&2; exit 2 ;;
+    v4.3.*) ref= ;;
+    v4.[12].*) ref=1 ;;
+    *) echo "$0: only v4.1 to v4.3 are known; add what the examples need on $release here" >&2; exit 2 ;;
 esac
 if [ -e "$copy" ]; then
     echo "$0: $copy exists" >&2
@@ -55,16 +60,40 @@ cp -r "$here/lib/fprime-vxworks/VxWorks/Drv" "$copy/lib/fprime-vxworks/VxWorks/D
 echo 'add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/VxWorks/Drv")' >> "$copy/lib/fprime-vxworks/library.cmake"
 commit "$copy/lib/fprime-vxworks" "The UART driver of v4.4"
 
-# Names of v4.4 in the examples' own code: what they were before
-before() {
-    grep -rlZ "$1" "$copy/examples" --include='*.fpp' --include='*.cpp' --include='*.yaml' --include=CMakeLists.txt \
-        | xargs -0 sed -i "s/$1/$2/g"
-}
-before PosixUartDriver LinuxUartDriver
-before 'prmDb\.configureSandbox' prmDb.configureLoadSandbox
+if [ -n "$ref" ]; then
+    # The framework's reference deployment, moved out of it into a project of its own, as flight
+    # projects are laid out: inside the framework it would be defined twice
+    rm -r "$copy"/examples
+    mkdir -p "$copy/examples/ref/lib"
+    mv "$copy/lib/fprime/Ref" "$copy/examples/ref/Ref"
+    ln -s ../../../lib/fprime "$copy/examples/ref/lib/fprime"
+    rm "$copy/examples/ref/Ref/settings.ini"
+    printf '[fprime]\nframework_path: ./lib/fprime\n' > "$copy/examples/ref/settings.ini"
+    {
+        echo 'cmake_minimum_required(VERSION 3.16)'
+        echo 'project(RefProject C CXX)'
+        echo 'include("${CMAKE_CURRENT_LIST_DIR}/lib/fprime/cmake/FPrime.cmake")'
+        echo 'fprime_setup_included_code()'
+        echo 'add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/Ref")'
+    } > "$copy/examples/ref/CMakeLists.txt"
+    {
+        sed -n '/^add_fprime_subdirectory/p' "$copy/examples/ref/Ref/CMakeLists.txt"
+        echo 'register_fprime_deployment(Ref SOURCES "${CMAKE_CURRENT_LIST_DIR}/Main.cpp" DEPENDS Ref_Top)'
+    } > "$copy/examples/ref/CMakeLists.ref"
+    mv "$copy/examples/ref/CMakeLists.ref" "$copy/examples/ref/Ref/CMakeLists.txt"
+    commit "$copy/lib/fprime" "Ref moved out"
+else
+    # Names of v4.4 in the examples' own code: what they were before
+    before() {
+        grep -rlZ "$1" "$copy/examples" --include='*.fpp' --include='*.cpp' --include='*.yaml' --include=CMakeLists.txt \
+            | xargs -0 sed -i "s/$1/$2/g"
+    }
+    before PosixUartDriver LinuxUartDriver
+    before 'prmDb\.configureSandbox' prmDb.configureLoadSandbox
 
-# What is generated from it is generated again, by the release's tools
-rm -r "$copy"/examples/mission-sim/wsts "$copy"/examples/multidrop-sim/wsts
+    # What is generated from it is generated again, by the release's tools
+    rm -r "$copy"/examples/mission-sim/wsts "$copy"/examples/multidrop-sim/wsts
+fi
 
 commit "$copy" "fprime-wsts on F Prime $release"
 echo "$copy: fprime-wsts with F Prime $release"

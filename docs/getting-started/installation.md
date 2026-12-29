@@ -7,7 +7,7 @@
 | Operating system | Linux (the simulated deployment uses the F´ Linux/POSIX OS layer) |
 | Build tools | git and a C++ compiler (GCC or Clang); CMake and Ninja are installed with the F´ tools below |
 | Python | 3.10 or later, with `venv` and the development headers |
-| F´ | The checkout your flight project has, on v4.4 or v4.3 |
+| F´ | The checkout your flight project has, on v4.1 to v4.4 |
 
 On Ubuntu or Debian:
 
@@ -139,18 +139,21 @@ building against the toolkit version it pins when you update the installed one. 
 ([Simulation project](../user-guide/simulation-project.md#the-toolkit-submodule)).
 
 The simulated build uses the F´ framework that your flight project's `settings.ini`
-names, not the toolkit's own, and works with **F´ v4.4 and v4.3**: the toolkit is developed on v4.4.2, and
-its examples are also built and tested on v4.3.0. `fprime-wsts` warns when a project is on another release.
+names, not the toolkit's own, and works with **F´ v4.1 to v4.4**. The toolkit is developed on v4.4.2, and
+its examples are also built and tested on v4.3.0. On v4.2.0 and v4.1.1 the C++ unit tests run, and F´'s own `Ref`
+deployment is converted, built and run with the GDS. `fprime-wsts` warns when a project is on another release.
 Older releases may not compile, and newer ones are not tested.
 
-### Flight software on F´ v4.3
+<a id="flight-software-on-f-v43"></a>
+
+### Flight software on F´ v4.3 or before
 
 Each F´ release has its own FPP tools, and its build refuses those of another. For a project on
-v4.3, install the tools that the project pins, in a virtual environment of their own, in place of
+v4.3, v4.2 or v4.1, install the tools that the project pins, in a virtual environment of their own, in place of
 those of `lib/fprime`:
 
 ```bash
-python3 -m venv venv-v4.3 && . venv-v4.3/bin/activate
+python3 -m venv venv-flight && . venv-flight/bin/activate
 ```
 
 ```bash
@@ -158,13 +161,16 @@ pip install -r my-mission/lib/fprime/requirements.txt "fprime-wsts @ https://git
 ```
 
 The path is that of the F´ checkout of your flight project. `fprime-wsts generate` also needs a Java
-runtime on the `PATH`, which the FPP tools of v4.3 do not bring with them
+runtime on the `PATH`, which the FPP tools before v4.4 do not bring with them
 (`sudo apt install default-jre-headless`).
 
-A system can have [computers on both releases](../user-guide/systems.md#mixing-f-v43-and-v44).
+A system can have [computers on v4.3 and v4.4](../user-guide/systems.md#mixing-f-v43-and-v44).
 
-One thing differs from v4.4: `Os::RawTime` always reads the wall clock, since v4.3 has no other source for it
-on Linux.
+Two things differ from v4.4:
+
+- `Os::RawTime` always reads the wall clock, since the releases before have no other source for it on Linux.
+- In v4.1 the command dispatcher's table has room for 100 commands, which the simulation's own may not fit in.
+  `init` gives the simulated build a larger one, and `generate` says when it is too small.
 
 ## Next
 

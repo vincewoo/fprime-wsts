@@ -119,7 +119,8 @@ Os::TaskInterface::Status SimTask::start(const Arguments& requested) {
     return status;
 }
 
-Os::TaskInterface::Status SimTask::_delay(const Fw::TimeInterval& interval) {
+Os::TaskInterface::Status SimTask::_delay(
+    DelayParameter<decltype(&Os::TaskInterface::_delay)>::Type interval) {
     // Stepped time: a delay is simulated time, and the tick it ends in wakes the task
     if (Control::get().delay(static_cast<std::uint64_t>(interval.getSeconds()) * 1000000000ull +
                              static_cast<std::uint64_t>(interval.getUSeconds()) * 1000ull)) {
