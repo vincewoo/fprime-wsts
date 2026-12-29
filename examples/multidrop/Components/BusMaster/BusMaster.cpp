@@ -18,6 +18,9 @@ void BusMaster::PING_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, U8 address) {
     U8 bytes[FRAME_SIZE];
     encodeFrame(Frame{address, false, m_sequence}, bytes);
     Fw::Buffer buffer(bytes, FRAME_SIZE);
+    // Nothing on the line from before is part of the reply. Noise may have looked like the start of a
+    // frame, which would take the reply's first bytes for the rest of it
+    m_parser.restart();
     if (this->drvSendOut_out(0, buffer) != Drv::ByteStreamStatus::OP_OK) {
         this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::EXECUTION_ERROR);
         return;

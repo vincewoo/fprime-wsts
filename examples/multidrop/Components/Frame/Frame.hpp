@@ -37,6 +37,8 @@ class FrameParser {
     //! Take one byte; true when it completes a valid frame, which is then in `frame`. A frame
     //! whose check byte is wrong is counted and skipped.
     bool push(U8 byte, Frame& frame);
+    //! Forget a frame that is not complete: what comes next starts a new one
+    void restart() { m_count = 0; }
     U32 badFrames() const { return m_badFrames; }
 
   private:
