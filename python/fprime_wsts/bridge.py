@@ -493,7 +493,8 @@ class WstsBridge:
 
     def fault_set(self, endpoint: str, kind: str, arg: int = 0, count: int = 0, ticks: int = 0, direction: str = "both") -> None:
         """Arm a fault. kind: drop, corrupt, delay, duplicate, error, stuck, bit_errors (arg: mean bits between
-        errors), burst_errors (arg: mean bytes between bursts)."""
+        errors), burst_errors (arg: mean bytes between bursts), and slow, on a task: endpoint "task:<name>" (or "task:*"
+        for every flight task), arg: microseconds of processor time each message it takes costs."""
         self.request("fault_set", endpoint=endpoint, kind=kind, arg=arg, count=count, ticks=ticks, dir=direction)
 
     def fault_clear(self, endpoint: str = "*") -> None:

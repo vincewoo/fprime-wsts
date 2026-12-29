@@ -206,6 +206,41 @@ register block's interrupts are a fault target of their own, `<endpoint>:irq`. A
 first application raises `FaultTriggered`, and its end `FaultExpired`, so a test can see
 exactly when the fault was felt.
 
+### Slow tasks
+
+The fault `slow` is one of a task, not of an endpoint: it makes flight software behave as on a
+processor that is too slow for it.
+
+```python
+sim.fault_set("task:Payload.fpga", "slow", arg=120_000)   # each message costs 120 ms
+sim.fault_set("task:*", "slow", arg=500, ticks=200)       # every flight task: 0.5 ms a message
+```
+
+`task:<name>` is an active component's task, by the name of its instance; an unknown name is
+refused with the names there are. `arg` is the processor time each message the task takes costs,
+in microseconds, before it is handled. `count` counts messages. On a system the target is
+`<element>.task:<name>`, and a system scenario gives the element beside it:
+
+```json
+{"time": 2.0, "element": "payload", "op": "fault_set", "endpoint": "task:Payload.fpga", "kind": "slow", "arg": 120000}
+```
+
+**In stepped time** the tasks share one simulated processor while one of them is slowed. The most
+urgent task with a message goes first, also in the middle of what another was at, and less urgent
+tasks wait. The run stays repeatable to the byte. This is where to use it: the example above stops
+`Payload` on the same assert at the same tick every time, since the queue of `fpga` fills up.
+
+**In real time** the task keeps a processor of the host busy for as long. The host has several, so
+other tasks are held up only if the process is pinned to one (`taskset`) and runs as root, which
+gives tasks their priorities.
+
+A health ping, a command and a rate group's cycle are messages alike: a task that is pinged once a
+second and cycled once a second pays twice. Priorities are read as Linux has them, the highest
+number first, or, for a deployment that uses `fprime-vxworks` components or the VxWorks shim, with 0
+first; `time.highest_priority: low` or `high` in the manifest settles it. Tasks of the simulation
+(`wstsControl`, simulator components) are never slowed. [What it leaves
+out](../fidelity.md#an-overloaded-processor).
+
 ## From the GDS
 
 `wstsControl` is an ordinary F´ component, so operators use it like any other: send

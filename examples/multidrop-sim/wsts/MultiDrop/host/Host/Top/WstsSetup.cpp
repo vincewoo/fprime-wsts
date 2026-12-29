@@ -46,6 +46,9 @@ void setup() {
     Wsts::Control::get().addTelemetrySource([] { ::Host::wstsNodeA.wstsPublish(); });
     Wsts::Control::get().addTelemetrySource([] { ::Host::wstsNodeB.wstsPublish(); });
     Wsts::Control::get().addTelemetrySource([] { ::Host::wstsNodeC.wstsPublish(); });
+
+    // Tasks of the simulation: a slowed task of flight software does not hold them up
+    Wsts::Control::get().addSimulationTask("Host.wstsControl");
     Wsts::RuntimeConfig config;
     config.bridge = "tcp:50300";
     config.internalTickHz = 10;

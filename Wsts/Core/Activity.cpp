@@ -140,6 +140,7 @@ struct Activity::ThreadInfo {
     std::string name;                        // set before the thread first takes the turn
     long tid = 0;
     bool task = false;                       // a task of flight software, which holds what it is handed
+    std::uint64_t priority = NO_PRIORITY;    // the task's, as flight software gave it
     std::atomic<std::uint64_t> held{0};      // pieces handed to it (hold()); the watch may end them
     std::atomic<std::uint64_t> scopes{0};    // scopes it is in
     std::atomic<std::uint64_t> handling{0};  // messages it handles
@@ -206,6 +207,14 @@ void Activity::hold() {
 
 void Activity::setTaskThread() {
     info().task = true;
+}
+
+void Activity::setTaskPriority(std::uint64_t priority) {
+    info().priority = priority;
+}
+
+std::uint64_t Activity::taskPriority() const {
+    return info().priority;
 }
 
 void Activity::releaseHeld() {

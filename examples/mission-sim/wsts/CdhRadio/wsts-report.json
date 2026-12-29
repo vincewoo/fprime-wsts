@@ -278,6 +278,7 @@
   "sim_toolchain": "native (Linux)",
   "time": {
     "mode": "real-time",
+    "highest_priority": "low",
     "tick_source": "Cdh.vxTimer",
     "time_source": {
       "instance": "Cdh.chronoTime",

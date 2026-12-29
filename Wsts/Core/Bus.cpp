@@ -6,6 +6,7 @@
 
 #include <Wsts/Core/Activity.hpp>
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <chrono>
@@ -15,7 +16,8 @@ namespace Wsts {
 
 namespace {
 
-const char* const KIND_NAMES[] = {"drop", "corrupt", "delay", "duplicate", "error", "stuck", "bit_errors", "burst_errors"};
+const char* const KIND_NAMES[] = {"drop", "corrupt", "delay", "duplicate", "error", "stuck", "bit_errors", "burst_errors",
+                                 "slow"};
 const char* const DIR_NAMES[] = {"both", "to_device", "to_flight"};
 
 std::string lower(const std::string& in) {
@@ -364,6 +366,7 @@ std::uint32_t Bus::addFault(const Fault& fault) {
         copy.untilNext = nextGap(copy.rng, copy.arg);
     }
     m_faults.push_back(copy);
+    this->noteSlowFaults();
     return copy.id;
 }
 
@@ -378,7 +381,53 @@ std::uint32_t Bus::clearFaults(const std::string& endpoint) {
             ++it;
         }
     }
+    this->noteSlowFaults();
     return removed;
+}
+
+void Bus::noteSlowFaults() {
+    m_tasksSlowed.store(std::any_of(m_faults.begin(), m_faults.end(),
+                                    [](const Fault& fault) { return fault.kind == FaultKind::SLOW; }));
+}
+
+std::uint64_t Bus::slowTask(const std::string& task) {
+    struct Hit {
+        Fault fault;
+        bool first;
+        bool expired;
+    };
+    std::vector<Hit> hits;
+    std::uint64_t microseconds = 0;
+    {
+        const std::string own = taskTarget(task);
+        const std::string every = taskTarget("*");
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (auto it = m_faults.begin(); it != m_faults.end();) {
+            Fault& fault = *it;
+            if (fault.kind != FaultKind::SLOW || (fault.endpoint != own && fault.endpoint != every)) {
+                ++it;
+                continue;
+            }
+            microseconds += fault.arg;
+            fault.hits++;
+            bool expired = false;
+            if (fault.count > 0) {
+                fault.count--;
+                expired = (fault.count == 0);
+            }
+            hits.push_back(Hit{fault, fault.hits == 1, expired});
+            it = expired ? m_faults.erase(it) : it + 1;
+        }
+        this->noteSlowFaults();
+    }
+    m_faultHits += hits.size();
+    BusObserver* observer = m_observer.load();
+    if (observer != nullptr) {
+        for (const Hit& hit : hits) {
+            observer->onFaultHit(hit.fault, hit.first, hit.expired);
+        }
+    }
+    return microseconds;
 }
 
 std::uint32_t Bus::activeFaults() {
@@ -396,6 +445,7 @@ void Bus::expireFaults(std::uint64_t tick, std::vector<Fault>& expired) {
             ++it;
         }
     }
+    this->noteSlowFaults();
 }
 
 Bus::Effects Bus::applyFaults(const std::string& endpoint, FaultDir dir) {
@@ -440,6 +490,7 @@ Bus::Effects Bus::applyFaults(const std::string& endpoint, FaultDir dir) {
                     break;
                 case FaultKind::BIT_ERRORS:
                 case FaultKind::BURST_ERRORS:
+                case FaultKind::SLOW:
                     break;
             }
             fault.hits++;
@@ -1201,6 +1252,7 @@ void Bus::reset() {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_endpoints.clear();
     m_faults.clear();
+    m_tasksSlowed.store(false);
     m_nextFaultId = 1;
     m_tick.store(0);
     m_replay.store(false);

@@ -122,6 +122,10 @@ class Activity {
     void hold();
     //! This thread is a task of flight software (Wsts_Os_Task, the shim's tasks)
     void setTaskThread();
+    //! The priority this task was started with, and what no priority given reads as
+    static constexpr std::uint64_t NO_PRIORITY = UINT64_MAX;
+    void setTaskPriority(std::uint64_t priority);
+    std::uint64_t taskPriority() const;
     //! End every piece this thread holds
     void releaseHeld();
     //! Pieces this thread holds

@@ -69,6 +69,19 @@ def test_default_output_is_in_the_flight_project():
 
 
 @needs_fpp
+def test_the_manifest_settles_which_task_priority_is_the_highest(tmp_path):
+    def setup(name, **changes):
+        result = generate(MISSION, payload_manifest(**changes), tmp_path / name)
+        return (result.output / "Payload" / "Top" / "WstsSetup.cpp").read_text()
+
+    # The project's default toolchain is VxWorks', but nothing of this computer is
+    assert "setLowestPriorityFirst" not in setup("linux")
+    assert "setLowestPriorityFirst(true);" in setup("low", time={"highest_priority": "low"})
+    with pytest.raises(WstsError, match="time.highest_priority must be 'low'"):
+        payload_manifest(time={"highest_priority": "first"})
+
+
+@needs_fpp
 def test_control_none_adds_nothing_to_the_dictionary(tmp_path):
     result = generate(MISSION, payload_manifest(control="none"), tmp_path / "out")
     assert not any(result.report["dictionary"]["added"].values())
@@ -95,6 +108,10 @@ def test_vxworks_deployment_converts_without_its_toolchain(tmp_path):
     settings = (result.output / "settings.ini").read_text()
     assert "default_toolchain: native" in settings and "FPRIME_PLATFORM" not in settings
     assert "cdhStart(hostname, port, 50050);" in (result.output / "Cdh" / "WstsMain.cpp").read_text()
+    # A slowed task: 0 is the most urgent priority, and the simulation's own tasks are left alone
+    assert report["time"]["highest_priority"] == "low"
+    setup = (result.output / "Cdh" / "Top" / "WstsSetup.cpp").read_text()
+    assert "setLowestPriorityFirst(true);" in setup and 'addSimulationTask("Cdh.wstsControl");' in setup
 
 
 @needs_fpp

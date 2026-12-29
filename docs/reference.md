@@ -169,6 +169,8 @@ time:
   epoch: 2030-01-01T00:00:00Z    # where simulated time starts in stepped time: a date and time (UTC unless it
                                  # says otherwise) or seconds since 1970. Default 2000-01-01T00:00:00Z
   journal: false                 # true: runs keep a journal (run --journal), to be snapshotted; needs mode: stepped
+  highest_priority: low          # which task priority is the most urgent on the target, for the fault `slow`: low (0, as
+                                 # on VxWorks) or high. Default: low with fprime-vxworks components or the vxworks shim
 
 catalogs: [wsts-catalog.yaml]    # project surrogate catalogs, searched before the built-in one
 sources:
@@ -953,6 +955,11 @@ to the log directory, or `--files-dir`).
 | `stuck` | Data discarded | Read bytes all `arg` | Reads return `arg`; writes ignored | Reads return `arg`; writes ignored | The packet is lost | value |
 | `bit_errors` | One bit flipped every `arg` bits on average | | | | One bit flipped every `arg` bits on average | mean bits between errors (a bit error rate of 1/`arg`); not 0 |
 | `burst_errors` | A burst every `arg` bytes on average: 1 to 16 consecutive bytes replaced by random ones | | | | As for a byte stream | mean bytes between bursts; not 0 |
+
+`slow` is a fault of a task and has no endpoint: the target is `task:<name>`, or `task:*` for every
+task of flight software. Each message the task takes costs `arg` microseconds of processor time (at
+least 1) before it is handled; `count` counts messages, and `dir` means nothing
+([Slow tasks](user-guide/control.md#slow-tasks)).
 
 `bit_errors` and `burst_errors` act on byte streams and packets: the errors fall where the
 count of bits or bytes since the last one says, across sends, as on a serial line, and a

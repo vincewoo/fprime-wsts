@@ -11,6 +11,7 @@
 #include <vector>
 
 #include <Wsts/Core/Activity.hpp>
+#include <Wsts/Core/Control.hpp>
 
 namespace Wsts {
 
@@ -35,6 +36,7 @@ struct Entry {
     std::int64_t waiting = 0;   // sent, not yet received
     std::int64_t handling = 0;  // received, handler not yet returned
     bool polled = false;
+    bool announced = false;     // Control knows its task
     std::uint32_t parked = 0;   // its task waits for a later moment in the middle of a handler (Activity::park)
     std::uint64_t index = 0;    // in order of creation: the order tasks take their turn in
 };
@@ -221,6 +223,18 @@ Os::QueueInterface::Status CountedQueue::receive(U8* destination,
     if (blockType == BlockingType::BLOCKING) {
         thread_local TaskEnd taskEnd;
         (void)taskEnd;
+        std::string task;
+        {
+            std::lock_guard<std::mutex> lock(s_mutex);
+            Entry& entry = entries()[this];
+            if (!entry.announced) {
+                entry.announced = true;
+                task = entry.name;
+            }
+        }
+        if (!task.empty()) {
+            Control::get().addTask(task);  // it can be slowed from now on
+        }
         // What was handed to this task meanwhile (a VxWorks semaphore its handler took) is
         // finished too, now that it waits for its next message
         Activity::get().releaseHeld();
@@ -255,6 +269,15 @@ Os::QueueInterface::Status CountedQueue::receive(U8* destination,
         t_handling.push_back(this);  // outstanding until this thread asks for the next one
     } else if (received) {
         Activity::get().leave();  // nothing to handle after all (a message that does not fit)
+    }
+    if (blockType == BlockingType::BLOCKING && status == Os::QueueInterface::Status::OP_OK &&
+        Control::get().tasksSlowed()) {
+        std::string task;
+        {
+            std::lock_guard<std::mutex> lock(s_mutex);
+            task = entries()[this].name;
+        }
+        Control::get().spendTaskTime(task);  // a slowed processor: the handler runs once it has got to it
     }
     return status;
 }

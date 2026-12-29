@@ -266,6 +266,26 @@ class Control : public BusObserver {
     bool delay(std::uint64_t nanoseconds);
     //! Shortest delay in simulated time: what a kernel's timer makes of a shorter one
     static constexpr std::uint64_t SHORTEST_DELAY_NS = 50000;
+    // ---- Slowed tasks (FaultKind::SLOW) ----
+    //
+    // In stepped time the tasks share one simulated processor while a task is slowed. A message a
+    // task takes costs what the faults on it say (nothing, without one), and is handled when the
+    // processor has done that much for it: the most urgent task first, whatever a less urgent one
+    // was at. So a task is held up by more urgent ones that are slow, its queue fills meanwhile, and
+    // simulated time goes on. In real time the task keeps its processor busy for as long instead,
+    // and who waits for whom is the host's scheduler's.
+
+    //! A task with a queue has come to it. The task may be slowed by this name
+    void addTask(const std::string& name);
+    //! A task of the simulation (Wsts.SimControl, a simulator component): never slowed, nor held up
+    void addSimulationTask(const std::string& name);
+    //! Whether the lowest number is the most urgent priority, as on VxWorks (default: the highest)
+    void setLowestPriorityFirst(bool lowest) { m_lowestFirst.store(lowest); }
+    //! Whether spendTaskTime() has anything to do
+    bool tasksSlowed() const { return Bus::get().tasksSlowed() || m_jobs.load() > 0; }
+    //! On the task's thread, between taking a message and handling it
+    void spendTaskTime(const std::string& name);
+
     //! How far the monotonic clock of flight software's tasks is ahead of the host's: the
     //! simulated time that has been stepped. A loop that sleeps until such a clock reaches a
     //! time-out then ends when as much simulated time has passed. Never decreases.
@@ -430,7 +450,19 @@ class Control : public BusObserver {
         std::uint64_t order = 0;  //!< among those due at one instant
         Activity::Parked parked;
         std::atomic<bool> woken{false};
+        // A message that waits for the simulated processor instead (spendTaskTime): due when that
+        // has done `remainingNs` for it, which it does only while none of a lower `urgency` waits
+        bool job = false;
+        std::uint64_t urgency = 0;
+        std::uint64_t remainingNs = 0;
     };
+    //! Wait, as a task in the middle of a handler, until the stepper wakes this sleeper.
+    //! `enlist` sets its instant and puts it among the sleepers (m_sleepMutex held)
+    void sleep(Sleeper& self, const std::function<void()>& enlist);
+    //! Charge the time since the last call to the messages that had the processor (m_sleepMutex held)
+    void runProcessorLocked();
+    //! The sleeper to wake first, its `dueNs` set; nullptr: none (m_sleepMutex held)
+    Sleeper* firstSleeperLocked();
     //! The delay that ends first, if it ends before `beforeNs`
     bool nextSleeper(std::uint64_t beforeNs, std::uint64_t& dueNs);
     //! Wake the task whose delay ends first. False when none is waiting.
@@ -442,6 +474,12 @@ class Control : public BusObserver {
     std::mutex m_sleepMutex;
     std::vector<Sleeper*> m_sleepers;
     std::uint64_t m_sleeps = 0;
+    std::uint64_t m_processorNs = 0;               //!< simulated time the processor has been charged up to
+    std::atomic<std::uint32_t> m_jobs{0};          //!< sleepers that wait for the processor
+    std::atomic<bool> m_lowestFirst{false};
+    std::mutex m_taskMutex;
+    std::set<std::string> m_tasks;                 //!< tasks that have come to their queue
+    std::set<std::string> m_simulationTasks;
     std::atomic<std::uint64_t> m_instantNs{0};     //!< last cycle or delay issued within a tick
     std::atomic<bool> m_awaiting{false};           //!< the tick source is in awaitTick()
     std::atomic<std::int64_t> m_lastAwait{0};      //!< ... or left it then (steady clock, ns)

@@ -10,6 +10,7 @@ module Wsts {
     STUCK = 5     @< Reads return arg; writes are ignored
     BIT_ERRORS = 6 @< Byte streams and packets: flip a bit every arg bits on average
     BURST_ERRORS = 7 @< Byte streams and packets: replace 1 to 16 bytes every arg bytes on average
+    SLOW = 8      @< A task (endpoint task:<name> or task:*): each message costs arg microseconds
   }
 
   @ Direction a fault applies to

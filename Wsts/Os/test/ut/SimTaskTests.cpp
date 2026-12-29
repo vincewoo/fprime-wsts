@@ -191,10 +191,11 @@ class Worker {
   public:
     using Handler = std::function<void(int)>;
 
-    Worker(const char* name, Handler handler) : m_handler(std::move(handler)) {
+    Worker(const char* name, Handler handler, FwTaskPriorityType priority = Os::Task::TASK_PRIORITY_DEFAULT)
+        : m_handler(std::move(handler)) {
         const Fw::String text(name);
         EXPECT_EQ(m_queue.create(0, text, 10, sizeof(int)), Os::QueueInterface::Status::OP_OK);
-        const Os::Task::Arguments arguments(text, loop, this);
+        const Os::Task::Arguments arguments(text, loop, this, priority);
         EXPECT_EQ(m_task.start(arguments), Os::Task::Status::OP_OK);
     }
     ~Worker() {
@@ -506,4 +507,116 @@ TEST_F(Stepped, TwoRunsWithDelaysHandleTheSameInTheSameOrder) {
     EXPECT_EQ(first.size(), 4u * 3u * 60u);
     EXPECT_EQ(run(), first);
     EXPECT_EQ(run(), first);
+}
+
+// ----------------------------------------------------------------------
+// Slowed tasks
+// ----------------------------------------------------------------------
+
+TEST_F(Stepped, ASlowedTaskHandlesItsMessagesLate) {
+    s_instants.clear();
+    Worker slow("slow", [&](int) { s_instants.push_back(nowMs()); });
+    this->startTicks([&](std::uint64_t tick) {
+        if (tick >= 2 && tick <= 4) {
+            slow.send(1);
+        }
+    });
+    ASSERT_TRUE(this->step(1)) << Control::get().stuck();
+    this->act(R"({"op": "fault_set", "endpoint": "task:slow", "kind": "slow", "arg": 250000})");
+    ASSERT_TRUE(this->step(12)) << Control::get().stuck();
+    EXPECT_EQ(s_instants, (std::vector<std::uint64_t>{450, 700, 950}));
+    EXPECT_EQ(Control::get().status().turnPassedOn, "");
+    Control::get().beginStop();
+    Control::get().stopInternalTicker();
+}
+
+TEST_F(Stepped, SlowedTasksShareAProcessorTheMostUrgentFirst) {
+    using Seen = std::vector<std::pair<std::string, std::uint64_t>>;
+    const auto run = [this](bool lowestFirst) {
+        Seen seen;
+        const auto note = [&seen](const char* name) { return [&seen, name](int) { seen.emplace_back(name, nowMs()); }; };
+        Control::get().setLowestPriorityFirst(lowestFirst);
+        Worker low("low", note("low"), 10);
+        Worker high("high", note("high"), 40);
+        Worker idle("idle", note("idle"), 5);      // costs nothing: less urgent than either
+        Worker urgent("urgent", note("urgent"), 90);  // costs nothing: more urgent than either
+        Worker model("model", note("model"), 1);   // a task of the simulation
+        Control::get().addSimulationTask("model");
+        this->startTicks([&](std::uint64_t tick) {
+            if (tick == 2) {
+                for (Worker* worker : {&low, &idle, &urgent, &model}) {
+                    worker->send(1);
+                }
+            }
+            if (tick == 3) {
+                high.send(1);  // in the middle of what `low` costs
+            }
+        });
+        EXPECT_TRUE(this->step(1)) << Control::get().stuck();
+        this->act(R"({"op": "fault_set", "endpoint": "task:low", "kind": "slow", "arg": 150000})");
+        this->act(R"({"op": "fault_set", "endpoint": "task:high", "kind": "slow", "arg": 20000})");
+        EXPECT_TRUE(this->step(8)) << Control::get().stuck();
+        Control::get().beginStop();
+        Control::get().stopInternalTicker();
+        return seen;
+    };
+    EXPECT_EQ(run(false), (Seen{{"urgent", 200}, {"model", 200}, {"high", 320}, {"low", 370}, {"idle", 370}}));
+    this->TearDown();
+    this->SetUp();
+    // As on VxWorks: 0 first
+    EXPECT_EQ(run(true), (Seen{{"idle", 200}, {"model", 200}, {"low", 350}, {"high", 370}, {"urgent", 370}}));
+}
+
+TEST_F(Stepped, ASlowFaultEndsWithItsCountAndNamesTheTasksThereAre) {
+    s_instants.clear();
+    Worker worker("worker", [&](int) { s_instants.push_back(nowMs()); });
+    Worker model("model", [](int) {});
+    Control::get().addSimulationTask("model");
+    this->startTicks([&](std::uint64_t tick) {
+        if (tick >= 2) {
+            worker.send(1);
+        }
+    });
+    ASSERT_TRUE(this->step(1)) << Control::get().stuck();
+    const auto refused = [](const char* action) {
+        std::string error;
+        EXPECT_FALSE(Control::get().execLine(action, error)) << action;
+        return error;
+    };
+    EXPECT_EQ(refused(R"({"op": "fault_set", "endpoint": "task:nobody", "kind": "slow", "arg": 5})"),
+              "no flight task 'nobody' that takes messages from a queue. There are: worker");
+    EXPECT_NE(refused(R"({"op": "fault_set", "endpoint": "task:model", "kind": "slow", "arg": 5})"), "");
+    EXPECT_NE(refused(R"({"op": "fault_set", "endpoint": "task:worker", "kind": "slow"})"), "");
+    EXPECT_NE(refused(R"({"op": "fault_set", "endpoint": "task:worker", "kind": "drop"})"), "");
+    EXPECT_NE(refused(R"({"op": "fault_set", "endpoint": "uart", "kind": "slow", "arg": 5})"), "");
+    this->act(R"({"op": "fault_set", "endpoint": "task:*", "kind": "slow", "arg": 30000, "count": 2})");
+    EXPECT_EQ(Control::get().status().activeFaults, 1u);
+    ASSERT_TRUE(this->step(4)) << Control::get().stuck();
+    EXPECT_EQ(s_instants, (std::vector<std::uint64_t>{230, 330, 400, 500}));
+    EXPECT_EQ(Control::get().status().activeFaults, 0u);
+    Control::get().beginStop();
+    Control::get().stopInternalTicker();
+}
+
+TEST(SlowTask, InRealTimeItKeepsItsProcessorBusy) {
+    Control::get().reset();
+    std::atomic<int> handled{0};
+    {
+        Worker worker("worker", [&](int) { handled++; });
+        worker.send(1);
+        while (handled.load() < 1) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        std::string error;
+        ASSERT_TRUE(Control::get().execLine(
+            R"({"op": "fault_set", "endpoint": "task:worker", "kind": "slow", "arg": 50000, "count": 1})", error))
+            << error;
+        const auto before = std::chrono::steady_clock::now();
+        worker.send(1);
+        while (handled.load() < 2) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        EXPECT_GE(std::chrono::steady_clock::now() - before, std::chrono::milliseconds(50));
+    }
+    Control::get().reset();
 }

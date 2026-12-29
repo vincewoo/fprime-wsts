@@ -216,6 +216,7 @@ F´ components that the simulation adds to the topology. They are not in the fli
 
 - Mode: real-time (`time.mode`; `--stepped` chooses it for one run, and `set_stepped` switches a running simulation)
 - Tick source: `Cdh.vxTimer`
+- Task priorities: 0 is the most urgent, for tasks a `slow` fault slows (`time.highest_priority`)
 - Epoch of simulated time: 2000-01-01T00:00:00Z
 - Time source: `Cdh.chronoTime` (`Svc.ChronoTime`), replaced by `SensorSim.SimTime`: simulated time in stepped time only if it asks `Wsts::Control::flightTime()` (code that waits on the host, below, lists it if it reads the host's clock)
 - Wall clock: flight software's own. What flight software sets (`clock_settime`, `settimeofday`, `adjtime`, a time component's `SetCurrentTime`) moves its clock, never the host's

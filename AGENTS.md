@@ -345,6 +345,13 @@ version, unset `JAVA_HOME` so the bundled JRE is used.
   never be before an instant others may already be taking (`m_grantTaken`). A link with timing is
   registered as the model `link.<name>`, so `model_set` changes it. New keys go in
   `system.TIMING_KEYS`, the schema, `manifest.describe_timing` and `LinkTimer`.
+- Slowed tasks (fault kind `slow` on `task:<name>`; `docs/user-guide/control.md`, "Slow tasks"): the counting queue
+  calls `Control::spendTaskTime` between taking a message and handling it. In stepped time the task becomes a
+  `Sleeper` with `job` set, which waits for one simulated processor (`runProcessorLocked`: most urgent first,
+  preempting), so delays and jobs wake in one order. Zero-cost messages of less urgent tasks wait too. Priorities
+  come from `Os::Task::start`; `setLowestPriorityFirst` is generated for VxWorks (`generate.lowest_priority_first`,
+  `time.highest_priority`). A new task of the simulation with a queue must be named to
+  `Control::addSimulationTask` in the generated set-up, or a slowed flight task holds it up.
 - Merged messages (`merge_messages`, `LinkInbox::reads`): the receiving end of a `bytestream` link joins
   what is due into reads of at most `read_size` (the surrogate's `chunk`), as TCP does. In lockstep that is all
   that is due at a tick, and each read is followed by `settleDelivery()`. A link that has the key, true or
