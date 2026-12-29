@@ -43,9 +43,11 @@ enum class FaultKind : std::uint8_t {
                       //!< (a bit error rate of 1/arg). `count` counts errors, not transactions
     BURST_ERRORS = 7, //!< Byte streams and packets: a burst every arg bytes on average, which
                       //!< replaces 1 to 16 consecutive bytes with random ones. `count` counts bursts
+    SLOW = 8,       //!< A task of flight software (taskTarget()): each message it takes costs arg
+                    //!< microseconds of processor time before it is handled. `count` counts messages
 };
 //! Number of fault kinds
-constexpr std::uint8_t FAULT_KINDS = 8;
+constexpr std::uint8_t FAULT_KINDS = 9;
 
 enum class FaultDir : std::uint8_t {
     BOTH = 0,
@@ -394,6 +396,13 @@ class Bus {
     //! Clear faults on an endpoint ("*" or "" clears all). Returns the number removed.
     std::uint32_t clearFaults(const std::string& endpoint);
     std::uint32_t activeFaults();
+
+    //! Name of the fault target for a task: "task:<name>", or "task:*" for every flight task
+    static std::string taskTarget(const std::string& task) { return "task:" + task; }
+    //! Whether any SLOW fault is armed: asked for every message a task takes
+    bool tasksSlowed() const { return m_tasksSlowed.load(); }
+    //! What the SLOW faults on `task` make the message it has just taken cost, in microseconds
+    std::uint64_t slowTask(const std::string& task);
     //! Remove faults whose expiry tick has passed, reporting each to `expired`
     void expireFaults(std::uint64_t tick, std::vector<Fault>& expired);
 
@@ -472,7 +481,9 @@ class Bus {
 
     std::mutex m_mutex;
     std::map<std::string, Endpoint> m_endpoints;
+    void noteSlowFaults();  //!< m_tasksSlowed again, after a change of m_faults (m_mutex held)
     std::vector<Fault> m_faults;
+    std::atomic<bool> m_tasksSlowed{false};
     std::uint32_t m_nextFaultId = 1;
     std::atomic<BusObserver*> m_observer{nullptr};
     std::atomic<std::uint64_t> m_tick{0};

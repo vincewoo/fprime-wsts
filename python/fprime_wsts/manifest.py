@@ -400,6 +400,9 @@ class Manifest:
     time_journal: bool = False
     # Where simulated time starts in stepped time, seconds since 1970; None: the default
     time_epoch: Optional[int] = None
+    # Which number is the most urgent task priority on the target ("low", as on VxWorks, or "high"); None: from
+    # what the deployment uses (generate.lowest_priority_first)
+    highest_priority: Optional[str] = None
     tick_hz: int = 10
     catalogs: List[str] = field(default_factory=list)
     topology_fpp: Optional[List[str]] = None
@@ -497,7 +500,7 @@ KNOWN_KEYS = {
 }
 #: Operating system APIs the toolkit implements for project code that calls them (`shims`)
 SHIMS = {"vxworks": "Wsts/VxWorks"}
-TIME_KEYS = {"mode", "epoch", "journal"}
+TIME_KEYS = {"mode", "epoch", "journal", "highest_priority"}
 #: Keys of `ground_relay`: the byte stream endpoint a Wsts::GroundRelay carries to the ground system
 GROUND_RELAY_KEYS = {"endpoint", "backlog", "model", "uplink_bps", "downlink_bps", "downlink_buffer", "passes"}
 #: Keys of `ground_relay.passes` given as a mapping: a periodic schedule, in seconds of simulated time
@@ -824,6 +827,11 @@ def parse_manifest(data: dict, path: Optional[Path] = None) -> Manifest:
     manifest.time_mode = TIME_MODES[mode]
     if time.get("epoch") is not None:
         manifest.time_epoch = _epoch(time["epoch"], where)
+    if time.get("highest_priority") is not None:
+        manifest.highest_priority = str(time["highest_priority"]).lower()
+        if manifest.highest_priority not in ("low", "high"):
+            raise WstsError(f"{where}: time.highest_priority must be 'low' (the lowest number is the most urgent, as on "
+                            f"VxWorks) or 'high', not '{time['highest_priority']}'")
     manifest.time_journal = _flag(time.get("journal", False), f"{where}: time.journal")
     if manifest.time_journal and manifest.time_mode != "stepped":
         raise WstsError(f"{where}: time.journal needs time.mode: stepped: a journal replays only in stepped time")

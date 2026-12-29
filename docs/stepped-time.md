@@ -554,7 +554,9 @@ the wall clock, in whichever stepped tick that fell. They now come first in the 
   for the tasks it wakes.
 - **Queue overflow behaves differently.** With the stepper waiting for each tick to
   finish, a queue that overflows in flight because a consumer is slow may not overflow
-  here. This is the price of removing overlap, and belongs in the fidelity page.
+  here. This is the price of removing overlap, and belongs in the fidelity page. The fault
+  `slow` brings it back on purpose (`Control::spendTaskTime`): a message costs simulated time on
+  one processor the tasks share, by priority ([Slow tasks](user-guide/control.md#slow-tasks)).
 - **Maintenance.** `Wsts_Os_Queue` wraps the generic queue rather than copying it, so it
   follows the framework; the task and time implementations are small. The framework's own
   OS conformance tests (`Os/test/ut/queue`, `task`, `rawtime`, `file` and `directory`) are

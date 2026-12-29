@@ -1142,7 +1142,9 @@ def _tools(session: Session) -> List[Callable]:
         """Arm a fault on a bus endpoint. kind: drop, corrupt, delay, duplicate, error, stuck,
         bit_errors, burst_errors; arg is its parameter (an error status, a delay in ticks, the mean bits
         between bit errors or bytes between bursts ...); count: transactions it hits, or errors for
-        bit_errors and burst_errors (0: no limit);
+        bit_errors and burst_errors (0: no limit); slow makes a task of flight software slow: endpoint
+        "task:<name>", as in "task:Payload.fpga" ("<element>.task:<name>" on a system), or "task:*", and arg the
+        microseconds of processor time each message costs;
         ticks: how long it lasts (0: until cleared); direction: both, to_device, to_flight. On a system,
         endpoint may be a link name (direction a_to_b, b_to_a or both), a bus (host_to_boards, boards_to_host),
         one board of a bus "<bus>.<board>" (host_to_board, board_to_host) or "<element>.<endpoint>"."""

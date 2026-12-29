@@ -196,6 +196,31 @@ def test_a_system_scenario_places_actions_on_one_time_base(request, tmp_path):
     assert 20 in arrived and 31 in arrived
 
 
+def test_a_slow_task_overloads_a_computer_the_same_way_every_time(request, tmp_path):
+    """Payload's FPGA monitor is cycled every 100 ms. At 90 ms a cycle it keeps up; at 120 ms its queue
+    fills until the rate group's next cycle finds no room, and flight software stops on that assert."""
+    system = request.config.getoption("--wsts-system")
+
+    def run(name, cost):
+        directory = tmp_path / name
+        directory.mkdir()
+        scenario = directory / "slow.jsonl"
+        scenario.write_text(json.dumps({"time": 2.0, "element": "payload", "op": "fault_set", "kind": "slow",
+                                        "endpoint": "task:Payload.fpga", "arg": cost}) + "\n")
+        command = [sys.executable, "-m", "fprime_wsts", "run", system, "--stepped", "--auto-ports", "--duration", "20",
+                   "--json", "--log-dir", str(directory / "logs"), "--scenario", str(scenario),
+                   "--record", str(directory / "run.jsonl")]
+        done = subprocess.run(command, capture_output=True, text=True, timeout=180)
+        return done.returncode, json.loads(done.stdout), (directory / "run.payload.jsonl").read_bytes()
+
+    code, summary, _ = run("keeps-up", 90_000)
+    assert code == 0 and not summary["exited_early"], summary
+    code, summary, recorded = run("overloaded", 120_000)
+    assert code != 0 and summary["exited_early"] == ["payload"]
+    assert [i["instance"] for i in summary["elements"]["payload"]["assert"]["instances"]] == ["Payload.fpga"]
+    assert run("again", 120_000)[2] == recorded, "the same overload, to the byte"
+
+
 def test_a_pause_holds_the_whole_system(request, tmp_path):
     """Without a duration the conductor runs freely, until interrupted; a pause of any
     element (here through the system's client; from the GDS, SIM_PAUSE) holds it"""

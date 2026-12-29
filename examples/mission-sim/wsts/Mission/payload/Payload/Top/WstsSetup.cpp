@@ -100,6 +100,9 @@ void setup() {
     ::Payload::wstsModelTlm.wstsSource(4, [] { return std::uint64_t{model_fpga.peek(0x10)}; });
     ::Payload::wstsModelTlm.wstsSource(5, [] { return std::uint64_t{model_fpga.peek(0x14)}; });
     Wsts::Control::get().addTelemetrySource([] { ::Payload::wstsModelTlm.wstsPublish(); });
+
+    // Tasks of the simulation: a slowed task of flight software does not hold them up
+    Wsts::Control::get().addSimulationTask("Payload.wstsControl");
     Wsts::RuntimeConfig config;
     config.bridge = "tcp:50101";
     config.internalTickHz = 10;

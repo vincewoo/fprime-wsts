@@ -47,16 +47,25 @@ the gaps that matter, and the step that closes each.
 
 ### An overloaded processor
 
-Stepped time does not show one. With the Mission example's tasks made slow on purpose (a busy
-loop per message), a 10 Hz rate group of `Payload` that needs 110 ms per cycle recorded the same
-bytes in stepped time as one that needs almost nothing. In real time, with each computer held to
-one core, `Payload` stopped on an assert within three seconds: a queue of a task of lower
-priority was full. The only sign in stepped time is `tick_times`, and that is measured in the
-host's time: a target ten times slower than the host overruns long before it does.
+Stepped time does not show one by itself: a tick waits until flight software has finished,
+however slow it is. The only sign is `tick_times`, and that is measured in the host's time: a
+target ten times slower than the host overruns long before it does.
 
-To look for what breaks first, run in real time as root (then tasks get their flight priorities,
-`SCHED_RR`) and pin each deployment to one core with `taskset`. A figure for the target's margin
-has to be measured on the target.
+To see what an overload does, slow a task on purpose with a
+[`slow` fault](user-guide/control.md#slow-tasks). In stepped time the tasks then share one
+simulated processor, the most urgent first, and queues fill, rate groups overrun and health
+pings come late, the same in every run. With the Mission example, `Payload` gives way at the
+same cost per message as it does in real time with its process held to one core.
+
+What this does not give:
+
+- **The target's margin.** What a message costs is a number you choose. The real one has to be
+  measured on the target.
+- **More than one core.** The simulated processor has one.
+- **Work outside the tasks' queues.** The timer's own work, what a link's bytes cause before they
+  reach a queue, and tasks of the VxWorks shim (`taskSpawn`) cost nothing and are not held up.
+- **Time inside a handler.** A message's cost is spent before its handler runs; the handler itself
+  still takes no simulated time and is not preempted.
 
 ## Choosing a seam
 

@@ -27,6 +27,7 @@ struct Started {
     void* argument;
     std::string name;
     std::uint64_t order;  // among the tasks, as they were started
+    std::uint64_t priority;
 };
 
 std::atomic<std::uint64_t> s_started{0};
@@ -49,6 +50,7 @@ void run(void* pointer) {
     delete started;
     Activity::get().setTaskThread();
     Activity::get().setThreadName(task.name);
+    Activity::get().setTaskPriority(task.priority);
     // While flight code runs one at a time: wait for this task's turn. It is given up when
     // the task first waits for a message, and at the latest when its routine returns.
     (void)Activity::get().enter(Activity::TASK_START_RANK + task.order);
@@ -97,7 +99,10 @@ Os::TaskInterface::Status SimTask::start(const Arguments& requested) {
         return Os::Posix::Task::PosixTask::start(arguments);  // outside the turn: see SocketRoutines
     }
     Started* started = new Started{wrapper->m_user_function, wrapper->m_user_argument, requested.m_name.toChar(),
-                                   s_started.fetch_add(1)};
+                                   s_started.fetch_add(1),
+                                   requested.m_priority == Os::Task::TASK_PRIORITY_DEFAULT
+                                       ? Activity::NO_PRIORITY
+                                       : static_cast<std::uint64_t>(requested.m_priority)};
     wrapper->m_user_function = run;
     wrapper->m_user_argument = started;
     // Known before its thread exists: the tasks begin in the order they were started,

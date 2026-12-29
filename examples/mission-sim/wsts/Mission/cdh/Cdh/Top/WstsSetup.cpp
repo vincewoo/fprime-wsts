@@ -46,6 +46,12 @@ void setup() {
 
     // The simulation's own telemetry: bus traffic, timing, links
     Wsts::Control::get().addTelemetrySource([] { ::Cdh::wstsTlm.wstsPublish(); });
+
+    // Tasks of the simulation: a slowed task of flight software does not hold them up
+    Wsts::Control::get().addSimulationTask("SensorSim.sensorSim");
+    Wsts::Control::get().addSimulationTask("SensorSim.prmDb");
+    Wsts::Control::get().addSimulationTask("Cdh.wstsControl");
+    Wsts::Control::get().setLowestPriorityFirst(true);  // of flight software's tasks, as on VxWorks
     Wsts::RuntimeConfig config;
     config.bridge = "tcp:50100";
     config.internalTickHz = 10;

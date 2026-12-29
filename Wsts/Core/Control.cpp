@@ -184,6 +184,13 @@ void Control::reset() {
     while (this->wakeSleeper()) {
     }
     m_instantNs.store(0);
+    m_processorNs = 0;
+    m_lowestFirst.store(false);
+    {
+        std::lock_guard<std::mutex> lock(m_taskMutex);
+        m_tasks.clear();
+        m_simulationTasks.clear();
+    }
     m_awaiting.store(false);
     m_lastAwait.store(0);
     m_cutSaid.store(false);
@@ -357,6 +364,14 @@ bool Control::delay(std::uint64_t nanoseconds) {
         return false;
     }
     Sleeper self;
+    this->sleep(self, [this, &self, nanoseconds]() {
+        self.dueNs = this->instantNs() + std::max(nanoseconds, std::uint64_t(SHORTEST_DELAY_NS));
+    });
+    return true;
+}
+
+void Control::sleep(Sleeper& self, const std::function<void()>& enlist) {
+    Activity& activity = Activity::get();
     const std::uint32_t depth = activity.turnDepth();
     const std::uint64_t rank = activity.rank();
     // First, so that work is outstanding until this one is among the sleepers: with nothing
@@ -366,9 +381,10 @@ bool Control::delay(std::uint64_t nanoseconds) {
     self.parked = activity.park();
     {
         std::lock_guard<std::mutex> lock(m_sleepMutex);
-        self.dueNs = this->instantNs() + std::max(nanoseconds, std::uint64_t(SHORTEST_DELAY_NS));
+        enlist();
         self.order = m_sleeps++;
         m_sleepers.push_back(&self);
+        m_jobs += self.job ? 1 : 0;
     }
     activity.end();
     const Activity::Ready ready = [&self]() { return self.woken.load(); };
@@ -381,6 +397,7 @@ bool Control::delay(std::uint64_t nanoseconds) {
         woken = found == m_sleepers.end();
         if (!woken) {
             m_sleepers.erase(found);
+            m_jobs -= self.job ? 1 : 0;
         }
     }
     if (woken) {
@@ -391,32 +408,70 @@ bool Control::delay(std::uint64_t nanoseconds) {
     if (turn) {
         activity.restoreTurn(depth);
     }
-    return true;
+}
+
+void Control::runProcessorLocked() {
+    const std::uint64_t now = this->instantNs();
+    std::uint64_t passed = now > m_processorNs ? now - m_processorNs : 0;
+    m_processorNs = now;
+    while (passed > 0) {
+        Sleeper* running = nullptr;
+        for (Sleeper* sleeper : m_sleepers) {
+            if (sleeper->job && sleeper->remainingNs > 0 &&
+                (running == nullptr || sleeper->urgency < running->urgency ||
+                 (sleeper->urgency == running->urgency && sleeper->order < running->order))) {
+                running = sleeper;
+            }
+        }
+        if (running == nullptr) {
+            return;
+        }
+        const std::uint64_t spent = std::min(passed, running->remainingNs);
+        running->remainingNs -= spent;
+        passed -= spent;
+    }
+}
+
+Control::Sleeper* Control::firstSleeperLocked() {
+    this->runProcessorLocked();
+    Sleeper* delayed = nullptr;
+    Sleeper* running = nullptr;
+    for (Sleeper* sleeper : m_sleepers) {
+        Sleeper*& best = sleeper->job ? running : delayed;
+        const std::uint64_t rank = sleeper->job ? sleeper->urgency : sleeper->dueNs;
+        const std::uint64_t bestRank = best == nullptr ? 0 : (sleeper->job ? best->urgency : best->dueNs);
+        if (best == nullptr || rank < bestRank || (rank == bestRank && sleeper->order < best->order)) {
+            best = sleeper;
+        }
+    }
+    if (running != nullptr) {
+        running->dueNs = m_processorNs + running->remainingNs;
+    }
+    if (delayed == nullptr || running == nullptr) {
+        return delayed == nullptr ? running : delayed;
+    }
+    return running->dueNs < delayed->dueNs ? running : delayed;
 }
 
 bool Control::nextSleeper(std::uint64_t beforeNs, std::uint64_t& dueNs) {
     std::lock_guard<std::mutex> lock(m_sleepMutex);
-    bool found = false;
-    for (const Sleeper* sleeper : m_sleepers) {
-        if (sleeper->dueNs < beforeNs && (!found || sleeper->dueNs < dueNs)) {
-            found = true;
-            dueNs = sleeper->dueNs;
-        }
+    const Sleeper* first = this->firstSleeperLocked();
+    if (first == nullptr || first->dueNs >= beforeNs) {
+        return false;
     }
-    return found;
+    dueNs = first->dueNs;
+    return true;
 }
 
 bool Control::wakeSleeper() {
     {
         std::lock_guard<std::mutex> lock(m_sleepMutex);
-        const auto first = std::min_element(m_sleepers.begin(), m_sleepers.end(), [](const Sleeper* a, const Sleeper* b) {
-            return a->dueNs != b->dueNs ? a->dueNs < b->dueNs : a->order < b->order;
-        });
-        if (first == m_sleepers.end()) {
+        Sleeper* sleeper = this->firstSleeperLocked();
+        if (sleeper == nullptr) {
             return false;
         }
-        Sleeper* sleeper = *first;
-        m_sleepers.erase(first);
+        m_sleepers.erase(std::find(m_sleepers.begin(), m_sleepers.end(), sleeper));
+        m_jobs -= sleeper->job ? 1 : 0;
         // At work from here until it waits again, and what it left in the middle counts again
         Activity::get().begin();
         Activity::get().unpark(sleeper->parked);
@@ -424,6 +479,65 @@ bool Control::wakeSleeper() {
     }
     Activity::get().poke();
     return true;
+}
+
+// ----------------------------------------------------------------------
+// Slowed tasks
+// ----------------------------------------------------------------------
+
+void Control::addTask(const std::string& name) {
+    std::lock_guard<std::mutex> lock(m_taskMutex);
+    m_tasks.insert(name);
+}
+
+void Control::addSimulationTask(const std::string& name) {
+    std::lock_guard<std::mutex> lock(m_taskMutex);
+    m_simulationTasks.insert(name);
+}
+
+void Control::spendTaskTime(const std::string& name) {
+    {
+        std::lock_guard<std::mutex> lock(m_taskMutex);
+        if (m_simulationTasks.count(name) != 0) {
+            return;
+        }
+    }
+    const std::uint64_t cost = Bus::get().tasksSlowed() ? Bus::get().slowTask(name) * 1000ull : 0;
+    Activity& activity = Activity::get();
+    if (!m_stepped.load()) {
+        // Real time: the task keeps its processor busy for as long, by its own processor time (the
+        // host may give the processor to another meanwhile)
+        struct timespec at = {0, 0};
+        const auto spent = [&at]() {
+            (void)::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &at);
+            return static_cast<std::uint64_t>(at.tv_sec) * 1000000000ull + static_cast<std::uint64_t>(at.tv_nsec);
+        };
+        if (cost > 0) {
+            const std::uint64_t end = spent() + cost;
+            while (spent() < end && !m_stopping.load() && !m_stepped.load()) {
+            }
+        }
+        return;
+    }
+    if (!activity.taskThread() || activity.outsideTurn() || !this->stepperPresent()) {
+        return;
+    }
+    Sleeper self;
+    self.job = true;
+    self.remainingNs = cost;
+    const std::uint64_t priority = activity.taskPriority();
+    self.urgency = (priority == Activity::NO_PRIORITY || m_lowestFirst.load()) ? priority
+                                                                             : Activity::NO_PRIORITY - 1 - priority;
+    if (cost == 0) {
+        // Nothing to spend: it waits only for a task at least as urgent that has the processor
+        std::lock_guard<std::mutex> lock(m_sleepMutex);
+        if (std::none_of(m_sleepers.begin(), m_sleepers.end(), [&self](const Sleeper* sleeper) {
+                return sleeper->job && sleeper->urgency <= self.urgency;
+            })) {
+            return;
+        }
+    }
+    this->sleep(self, [this]() { this->runProcessorLocked(); });  // up to now, without this one
 }
 
 void Control::watch(bool stalled) {
@@ -1490,12 +1604,30 @@ bool Control::faultSet(const JsonObj& action, std::string& error) {
     const bool interrupts = fault.endpoint.size() > suffix.size() &&
                             fault.endpoint.compare(fault.endpoint.size() - suffix.size(), suffix.size(), suffix) == 0;
     const std::string endpoint = interrupts ? fault.endpoint.substr(0, fault.endpoint.size() - suffix.size()) : fault.endpoint;
-    if (!Bus::get().known(endpoint)) {
-        error = "unknown endpoint '" + fault.endpoint + "'";
-        return false;
-    }
     if (!faultKindFromName(action.str("kind"), fault.kind)) {
         error = "unknown fault kind '" + action.str("kind") + "'";
+        return false;
+    }
+    // A task of flight software: "task:<name>", or "task:*" for all of them. It can only be slowed
+    const std::string prefix = Bus::taskTarget("");
+    const bool task = fault.endpoint.compare(0, prefix.size(), prefix) == 0;
+    if (task != (fault.kind == FaultKind::SLOW)) {
+        error = task ? "a task takes the fault 'slow' only, not '" + std::string(faultKindName(fault.kind)) + "'"
+                     : "'slow' is a fault of a task: the endpoint is task:<name>, or task:* for every flight task";
+        return false;
+    }
+    if (task) {
+        const std::string name = fault.endpoint.substr(prefix.size());
+        std::lock_guard<std::mutex> lock(m_taskMutex);
+        if (name != "*" && (m_tasks.count(name) == 0 || m_simulationTasks.count(name) != 0)) {
+            error = "no flight task '" + name + "' that takes messages from a queue. There are:";
+            for (const std::string& known : m_tasks) {
+                error += m_simulationTasks.count(known) == 0 ? " " + known : "";
+            }
+            return false;
+        }
+    } else if (!Bus::get().known(endpoint)) {
+        error = "unknown endpoint '" + fault.endpoint + "'";
         return false;
     }
     if (!faultDirFromName(action.str("dir", "both"), fault.dir)) {
@@ -1507,6 +1639,10 @@ bool Control::faultSet(const JsonObj& action, std::string& error) {
         error = std::string(faultKindName(fault.kind)) + ": arg is the mean distance between errors (" +
                 (fault.kind == FaultKind::BIT_ERRORS ? "bits: 1000000 is a bit error rate of 1e-6" : "bytes") +
                 "), and must be at least 1";
+        return false;
+    }
+    if (task && fault.arg == 0) {
+        error = "slow: arg is the processor time each message costs, in microseconds, and must be at least 1";
         return false;
     }
     fault.count = static_cast<std::uint32_t>(action.num("count", 0));
