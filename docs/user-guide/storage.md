@@ -92,7 +92,7 @@ stored. It happens once, and the computer boots again after `reboot.boot_ms`, it
 Which byte it is decides what flight software finds, so try them all:
 
 ```python
-@pytest.mark.parametrize("at", range(0, 40))
+@pytest.mark.parametrize("at", range(1, 40))
 def test_parameters_survive_a_reset_during_a_save(fprime_test_api, wsts, at):
     boot = wsts.status()["boot"]
     wsts.fault_set("file:/ram0/PrmDb.dat", "cut_off", arg=at)
@@ -101,8 +101,9 @@ def test_parameters_survive_a_reset_during_a_save(fprime_test_api, wsts, at):
     ...
 ```
 
-`Svc.PrmDb` does not survive it. It writes over its file in place, and the checksum last: after a cut at any byte
-the file is refused at the next start, and the parameters that were saved before are gone too.
+`Svc.PrmDb` of F´ v4.4 does not survive it. It writes over its file in place, and the checksum last: in the example, a save cut
+off after any byte but the last leaves a file that fails its checksum when it is loaded, and the parameters that were
+saved before are gone too.
 
 ### What was never synced
 
