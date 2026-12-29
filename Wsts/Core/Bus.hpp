@@ -396,6 +396,8 @@ class Bus {
     //! Clear faults on an endpoint ("*" or "" clears all). Returns the number removed.
     std::uint32_t clearFaults(const std::string& endpoint);
     std::uint32_t activeFaults();
+    //! The faults that are armed (`count`: the applications each has left)
+    std::vector<Fault> faults();
 
     //! Name of the fault target for a task: "task:<name>", or "task:*" for every flight task
     static std::string taskTarget(const std::string& task) { return "task:" + task; }

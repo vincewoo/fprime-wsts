@@ -129,6 +129,14 @@ bool ElementClient::request(const JsonObj& request, JsonObj& answer, std::string
     using Clock = std::chrono::steady_clock;
     const Activity::OwnWait wait;  // bounded by the time-out: a command keeps the turn while it is answered
     std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_fd >= 0) {
+        // The element has rebooted since the last request: its new process is at the same address
+        pollfd gone{m_fd, POLLIN, 0};
+        char byte = 0;
+        if (::poll(&gone, 1, 0) > 0 && ::recv(m_fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT) == 0) {
+            this->closeLocked();
+        }
+    }
     if (m_fd < 0 && !this->connectLocked(error)) {
         return false;
     }

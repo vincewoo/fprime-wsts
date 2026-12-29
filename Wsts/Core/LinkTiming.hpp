@@ -112,6 +112,10 @@ class LinkInbox {
     //! A message came in from the other end
     void put(const LinkStamp& stamp, Bytes data);
     std::uint64_t received() const;
+    //! The other end boots again: count from 0. What it had sent before is still delivered
+    void restart();
+    //! A message the other end did not send (not counted)
+    void add(const LinkStamp& stamp, Bytes data);
     void expect(std::uint64_t received);
     //! Lockstep (Inbound::deliverDue), for the link of this name
     std::string deliverDue(const std::string& link,

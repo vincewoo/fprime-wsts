@@ -5,6 +5,7 @@
 #include <Wsts/Core/Control.hpp>
 
 #include <Wsts/Core/Activity.hpp>
+#include <Wsts/Core/Boot.hpp>
 #include <Wsts/Core/Clock.hpp>
 
 #include <algorithm>
@@ -27,7 +28,7 @@ const char* const EVENT_NAMES[] = {
     "paused",           "resumed",           "rate_set",         "fault_armed",      "fault_triggered",
     "fault_expired",    "faults_cleared",    "scenario_loaded",  "scenario_started", "scenario_completed",
     "scenario_stopped", "scenario_error",    "record_started",   "record_stopped",   "injected",
-    "action_failed",    "log",               "unanswered",
+    "action_failed",    "log",               "booted",           "unanswered",
 };
 
 const char* const SCENARIO_STATE_NAMES[] = {"idle", "loaded", "running", "completed", "failed"};
@@ -41,6 +42,12 @@ std::string resolvePath(const std::string& path) {
         return path;
     }
     return std::string(base) + "/" + path;
+}
+
+//! Whether an action sets something outside the computer that a reboot does not change: the next
+//! boot applies it again. Faults are kept by themselves (Control::keepFaults), since they wear off
+bool staysSet(const std::string& op) {
+    return op == "gpio_force" || op == "model_set" || op == "i2c_reg_set" || op == "reg_set";
 }
 
 //! The tick thread is applying scenario steps inside a tick (Control::scenarioRun)
@@ -71,6 +78,10 @@ JsonObj SimStatus::toJson() const {
     }
     if (!turnPassedOn.empty()) {
         obj.set("turn_passed_on", turnPassedOn);
+    }
+    obj.setNum("boot", static_cast<std::int64_t>(boot));
+    if (!reboot.empty()) {
+        obj.set("reboot", reboot);
     }
     obj.setNum("active_faults", activeFaults);
     obj.set("scenario_state", SCENARIO_STATE_NAMES[static_cast<std::uint8_t>(scenarioState)]);
@@ -155,6 +166,14 @@ void Control::reset() {
         m_eventTap = nullptr;
     }
     m_tick.store(0);
+    m_reboot.store(false);
+    m_powerOffHeld.store(0);
+    {
+        std::lock_guard<std::mutex> lock(m_rebootMutex);
+        m_rebootCause.clear();
+        m_keptFaults.clear();
+    }
+    Boot::get().reset();
     m_paused.store(false);
     m_stepUntil.store(0);
     m_busyTicks.store(0);
@@ -235,12 +254,16 @@ void Control::onTick() {
     Activity::Scope tickWork;
     const std::uint64_t tick = ++m_tick;
     m_grantTaken.store(false);
+    Boot::get().page().tick.store(tick);
     Bus::get().setTick(tick);
 
     std::vector<Fault> expired;
     Bus::get().expireFaults(tick, expired);
     for (const Fault& fault : expired) {
         this->post(SimEvent::FAULT_EXPIRED, fault.endpoint, faultKindName(fault.kind), fault.id, fault.hits);
+    }
+    if (!expired.empty()) {
+        this->keepFaults();
     }
 
     if (m_lockstep.load()) {
@@ -283,6 +306,165 @@ void Control::onTick() {
         m_paused.store(true);
         this->post(SimEvent::PAUSED, "", "", static_cast<std::uint32_t>(tick));
     }
+    this->saveRun();
+}
+
+// ----------------------------------------------------------------------
+// Reboots
+// ----------------------------------------------------------------------
+
+namespace {
+
+std::uint64_t micro(double value) {
+    return static_cast<std::uint64_t>(value * 1e6 + 0.5);
+}
+
+}  // namespace
+
+void Control::saveRun() {
+    BootPage& page = Boot::get().page();
+    page.periodNs.store(this->tickPeriodNs());
+    page.stepUntil.store(m_stepUntil.load());
+    page.paused.store(m_paused.load() ? 1 : 0);
+    page.stepped.store(m_stepped.load() ? 1 : 0);
+    page.lockstep.store(m_lockstep.load() ? 1 : 0);
+    page.rateMicro.store(micro(m_rate.load()));
+    page.steppedRateMicro.store(micro(m_steppedRate.load()));
+    page.clockOffsetNs.store(m_clockOffsetNs.load());
+}
+
+void Control::keepAction(const JsonObj& action) {
+    const std::string op = action.str("op");
+    // What a plant sets, or the ground, comes again by itself
+    if (!Boot::get().supervised() || !staysSet(op) || action.has("via")) {
+        return;
+    }
+    std::string key = op;
+    for (const char* field : {"endpoint", "model", "key", "addr", "reg", "offset"}) {
+        if (action.has(field)) {
+            key += "|" + action.str(field);
+        }
+    }
+    JsonObj kept = action;
+    kept.remove("id");
+    kept.remove("tick");
+    kept.remove("time");
+    Boot::get().keep(key, kept);
+}
+
+void Control::keepFaults() {
+    if (!Boot::get().supervised()) {
+        return;
+    }
+    const std::vector<Fault> faults = Bus::get().faults();
+    std::lock_guard<std::mutex> lock(m_rebootMutex);
+    std::set<std::uint32_t> armed;
+    for (const Fault& fault : faults) {
+        JsonObj kept;
+        kept.set("op", "fault_set").set("endpoint", fault.endpoint).set("kind", faultKindName(fault.kind));
+        kept.set("dir", faultDirName(fault.dir)).setNum("arg", fault.arg).setNum("count", fault.count);
+        kept.setNum("until", static_cast<std::int64_t>(fault.expireTick));
+        Boot::get().keep("fault|" + std::to_string(fault.id), kept);
+        (void)armed.insert(fault.id);
+    }
+    for (const std::uint32_t id : m_keptFaults) {
+        if (armed.count(id) == 0) {
+            Boot::get().drop("fault|" + std::to_string(id));
+        }
+    }
+    m_keptFaults = armed;
+}
+
+void Control::restoreFault(const JsonObj& kept) {
+    Fault fault;
+    const std::uint64_t tick = m_tick.load();
+    fault.expireTick = kept.unum("until");
+    if (!faultKindFromName(kept.str("kind"), fault.kind) || !faultDirFromName(kept.str("dir"), fault.dir) ||
+        (fault.expireTick != 0 && fault.expireTick <= tick)) {
+        return;  // it wore off while the computer was down
+    }
+    // Not through faultSet(): the endpoints and tasks it checks for may not be there yet
+    fault.endpoint = kept.str("endpoint");
+    fault.arg = static_cast<std::uint32_t>(kept.num("arg"));
+    fault.count = static_cast<std::uint32_t>(kept.num("count"));
+    const std::uint32_t id = Bus::get().addFault(fault);
+    this->post(SimEvent::FAULT_ARMED, fault.endpoint, faultKindName(fault.kind), id, fault.arg);
+    JsonObj action = kept;
+    action.remove("kept");
+    action.remove("until");
+    action.setNum("ticks", static_cast<std::int64_t>(fault.expireTick != 0 ? fault.expireTick - tick : 0));
+    this->recordAction(action);
+}
+
+void Control::resumeRun(std::uint64_t tick, bool clockEpoch) {
+    const BootPage& before = Boot::get().before();
+    m_measuredPeriodNs.store(before.periodNs.load());
+    m_tick.store(tick);
+    Boot::get().page().tick.store(tick);
+    Bus::get().setTick(tick);
+    // Before stepped time begins, which takes the simulated time it starts at for the monotonic clock
+    this->setStepped(before.stepped.load() != 0);
+    if (before.lockstep.load() != 0) {
+        this->setLockstep(true);
+    }
+    const double rate = static_cast<double>(before.rateMicro.load()) / 1e6;
+    m_rate.store(rate > 0.0 ? rate : 1.0);
+    m_steppedRate.store(static_cast<double>(before.steppedRateMicro.load()) / 1e6);
+    const std::uint64_t until = before.stepUntil.load();
+    m_paused.store(before.paused.load() != 0 || (until != 0 && until <= tick));
+    m_stepUntil.store(until > tick ? until : 0);
+    if (clockEpoch) {
+        const std::uint64_t base = m_stepped.load() ? this->simTimeNs() : hostRealtimeNs();
+        m_clockOffsetNs.store(static_cast<std::int64_t>(m_epochSeconds.load() * 1000000000ull) -
+                              static_cast<std::int64_t>(base));
+    } else {
+        m_clockOffsetNs.store(before.clockOffsetNs.load());
+    }
+    this->saveRun();
+}
+
+void Control::booted() {
+    this->post(SimEvent::BOOTED, "", Boot::get().cause(), static_cast<std::uint32_t>(Boot::get().number()));
+    std::fprintf(stderr, "[WSTS] boot %llu (%s) at tick %llu\n", static_cast<unsigned long long>(Boot::get().number()),
+                 Boot::get().cause().c_str(), static_cast<unsigned long long>(m_tick.load()));
+}
+
+void Control::resumeWorld() {
+    for (const JsonObj& kept : Boot::get().takeKept()) {
+        if (kept.str("op") == "fault_set") {
+            this->restoreFault(kept);
+            continue;
+        }
+        JsonObj action = kept;
+        action.remove("kept");
+        std::string error;
+        if (!this->exec(action, error)) {
+            std::fprintf(stderr, "[WSTS] boot %llu: %s failed: %s\n",
+                         static_cast<unsigned long long>(Boot::get().number()), action.str("op").c_str(), error.c_str());
+        }
+    }
+    this->keepFaults();
+    this->scenarioResume();
+}
+
+void Control::powerOff() {
+    // Whoever asked hears that it was taken, and in real time what is on its way out (a command's
+    // response) goes; a second at most
+    const auto limit = Clock::now() + std::chrono::seconds(1);
+    while (m_powerOffHeld.load() > 0 && Clock::now() < limit) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if (!m_stepped.load()) {
+        (void)Activity::get().waitQuiescent(std::chrono::milliseconds(200));
+    }
+    // The log is flight software's output in blocks: what is in one is not lost. Written by a
+    // thread of its own, since one that ended in the middle of printing may hold it up
+    std::thread([]() {
+        (void)std::fflush(nullptr);
+        ::_exit(Boot::EXIT_CODE);
+    }).detach();
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+    ::_exit(Boot::EXIT_CODE);
 }
 
 // ----------------------------------------------------------------------
@@ -677,6 +859,7 @@ void Control::shiftFlightTime(std::int64_t deltaNs) {
         return;
     }
     const std::int64_t offset = m_clockOffsetNs.fetch_add(deltaNs) + deltaNs;
+    Boot::get().page().clockOffsetNs.store(offset);
     char text[160];
     std::snprintf(text, sizeof text,
                   "flight software set its clock by %+.6f s (now %+.6f s from the simulation's); the host's is untouched",
@@ -748,6 +931,9 @@ bool Control::awaitTick(std::uint64_t periodUs, Clock::time_point& next, const s
 }
 
 bool Control::awaitTickOpen(std::uint64_t periodUs, Clock::time_point& next, const std::atomic<bool>& quit) {
+    if (m_reboot.load() && !m_lockstep.load() && !m_stopping.load() && !quit.load()) {
+        this->powerOff();  // between two ticks. In lockstep the conductor does it, between two instants
+    }
     if (!m_stepped.load()) {
         // Real time: simulated time advances `rate` times faster than the wall clock
         const double rate = std::max(0.001, m_rate.load());
@@ -956,6 +1142,7 @@ void Control::finishTick() {
                      static_cast<unsigned long long>(m_tick.load()), m_stepLimitMs.load(), stuck.c_str());
         this->post(SimEvent::LOG, "", "stepped time: a tick did not finish, paused: " + stuck);
         this->post(SimEvent::PAUSED, "", "", static_cast<std::uint32_t>(m_tick.load()));
+        this->saveRun();
     }
     if (m_stepped.load() && m_paused.load() && (!m_lockstep.load() || !stuck.empty())) {
         // The tick left the simulation paused (the last tick of a step, or one that did not
@@ -1314,6 +1501,11 @@ SimStatus Control::status() {
     if (m_stepped.load()) {
         status.rate = m_steppedRate.load();  // a limit in stepped time; 0: none
     }
+    status.boot = Boot::get().number();
+    if (m_reboot.load()) {
+        std::lock_guard<std::mutex> lock(m_rebootMutex);
+        status.reboot = m_rebootCause;
+    }
     status.activeFaults = Bus::get().activeFaults();
     status.scenarioState = m_scenarioState.load();
     status.scenarioStep = m_scenarioNext.load();
@@ -1371,6 +1563,9 @@ void Control::onFaultHit(const Fault& fault, bool first, bool expired) {
     if (expired) {
         this->post(SimEvent::FAULT_EXPIRED, fault.endpoint, faultKindName(fault.kind), fault.id, fault.hits);
     }
+    if (expired || fault.count > 0) {
+        this->keepFaults();  // one fewer to go
+    }
 }
 
 // ----------------------------------------------------------------------
@@ -1393,6 +1588,14 @@ bool Control::exec(const JsonObj& action, std::string& error) {
         this->post(SimEvent::ACTION_FAILED, action.str("endpoint"), op + ": " + error);
         return false;
     }
+    this->keepAction(action);
+    this->saveRun();
+    this->recordAction(action);
+    return true;
+}
+
+void Control::recordAction(const JsonObj& action) {
+    const std::string op = action.str("op");
     // Record what was done so that a recording can be replayed as a scenario. Recorder and
     // scenario management actions are not part of the scenario itself.
     if (op.rfind("record_", 0) != 0 && op.rfind("scenario_", 0) != 0) {
@@ -1411,7 +1614,6 @@ bool Control::exec(const JsonObj& action, std::string& error) {
         }
         this->recordLine(line);
     }
-    return true;
 }
 
 bool Control::dispatch(const JsonObj& action, std::string& error) {
@@ -1486,6 +1688,7 @@ bool Control::dispatch(const JsonObj& action, std::string& error) {
     if (op == "fault_clear") {
         const std::string endpoint = action.str("endpoint", "*");
         const std::uint32_t removed = bus.clearFaults(endpoint);
+        this->keepFaults();
         this->post(SimEvent::FAULTS_CLEARED, endpoint, "", removed);
         return true;
     }
@@ -1564,7 +1767,9 @@ bool Control::dispatch(const JsonObj& action, std::string& error) {
         return true;
     }
     if (op == "record_start") {
-        return this->recordStart(resolvePath(action.str("path")), error);
+        // `from`: the tick the recording counts from, where that is not now (the recording of a later
+        // boot counts on from the first one's)
+        return this->recordStart(resolvePath(action.str("path")), action.unum("from", m_tick.load()), error);
     }
     if (op == "record_stop") {
         this->recordStop();
@@ -1586,6 +1791,17 @@ bool Control::dispatch(const JsonObj& action, std::string& error) {
     }
     if (op == "scenario_stop") {
         this->scenarioStop(false);
+        return true;
+    }
+    if (op == "reboot") {
+        {
+            std::lock_guard<std::mutex> lock(m_rebootMutex);
+            m_rebootCause = action.str("cause", "requested");
+        }
+        Boot::get().rebootCause(action.str("cause", "requested"));
+        this->post(SimEvent::LOG, "", "reboot (" + action.str("cause", "requested") + ")" +
+                                          (Boot::get().supervised() ? "" : ": nothing here starts the simulation again"));
+        m_reboot.store(true);
         return true;
     }
     if (op == "log") {
@@ -1649,6 +1865,7 @@ bool Control::faultSet(const JsonObj& action, std::string& error) {
     const std::int64_t ticks = action.num("ticks", 0);
     fault.expireTick = (ticks > 0) ? (m_tick.load() + static_cast<std::uint64_t>(ticks)) : 0;
     const std::uint32_t id = Bus::get().addFault(fault);
+    this->keepFaults();
     this->post(SimEvent::FAULT_ARMED, fault.endpoint, faultKindName(fault.kind), id, fault.arg);
     return true;
 }
@@ -1706,7 +1923,7 @@ bool Control::injectPacket(const JsonObj& action, std::string& error) {
 // Recorder
 // ----------------------------------------------------------------------
 
-bool Control::recordStart(const std::string& path, std::string& error) {
+bool Control::recordStart(const std::string& path, std::uint64_t startTick, std::string& error) {
     std::lock_guard<std::mutex> lock(m_recordMutex);
     if (m_recording.load()) {
         error = "already recording";
@@ -1717,7 +1934,7 @@ bool Control::recordStart(const std::string& path, std::string& error) {
         error = "cannot open '" + path + "' for writing";
         return false;
     }
-    m_recordStartTick = m_tick.load();
+    m_recordStartTick = startTick;
     m_recordCount = 0;
     m_recording.store(true);
     this->post(SimEvent::RECORD_STARTED, "", path);
@@ -1809,6 +2026,78 @@ bool Control::scenarioLoad(const std::string& path, ReplayMode mode, std::string
     return true;
 }
 
+void Control::queueResponses(std::size_t from) {
+    if (m_scenarioMode != ReplayMode::RESPONSES) {
+        return;
+    }
+    // Recorded I2C/SPI responses are served in order, per endpoint and I2C address, from
+    // the first poll on; recorded register reads per endpoint and offset
+    Bus& bus = Bus::get();
+    bus.setReplay(true);
+    for (std::size_t index = from; index < m_steps.size(); index++) {
+        const JsonObj& action = m_steps[index].action;
+        const std::string rec = action.str("rec");
+        Bytes read;
+        if (rec == "i2c" || rec == "spi") {
+            (void)fromHex(action.str("read"), read);
+            const auto addr = rec == "i2c" ? static_cast<std::uint32_t>(action.num("addr")) : 0U;
+            bus.queueReplayResponse(action.str("endpoint"), addr, static_cast<int>(action.num("status")), read);
+        } else if (rec == "reg_rd") {
+            (void)fromHex(action.str("read"), read);
+            std::uint64_t value = 0;
+            for (std::size_t i = 0; i < read.size() && i < 8; i++) {
+                value |= static_cast<std::uint64_t>(read[i]) << (8 * i);
+            }
+            bus.queueRegisterReplay(action.str("endpoint"), action.unum("offset"),
+                                    static_cast<int>(action.num("status")), value);
+        }
+    }
+}
+
+void Control::scenarioResume() {
+    const BootPage& before = Boot::get().before();
+    if (before.scenarioRunning.load() == 0) {
+        return;
+    }
+    std::string error;
+    const auto mode = before.scenarioResponses.load() != 0 ? ReplayMode::RESPONSES : ReplayMode::STIMULUS;
+    if (!this->scenarioLoad(before.scenarioPath, mode, error)) {
+        std::fprintf(stderr, "[WSTS] the scenario that was running does not go on: %s\n", error.c_str());
+        return;
+    }
+    // What was due while the computer was down: what it sets is there when it boots, and the rest
+    // (bytes, packets, interrupts) went to nobody
+    std::vector<JsonObj> missed;
+    {
+        std::lock_guard<std::mutex> lock(m_scenarioMutex);
+        m_scenarioStartTick = before.scenarioStartTick.load();
+        const std::uint64_t reached = m_tick.load() - m_scenarioStartTick;
+        auto next = static_cast<std::uint32_t>(std::min<std::uint64_t>(before.scenarioNext.load(), m_steps.size()));
+        while (next < m_steps.size() && m_steps[next].tick <= reached) {
+            const JsonObj& action = m_steps[next].action;
+            const std::string op = action.str("op");
+            if (staysSet(op) || op == "fault_set" || op == "fault_clear") {
+                missed.push_back(action);
+            }
+            next++;
+        }
+        this->queueResponses(next);
+        m_scenarioNext.store(next);
+        m_scenarioState.store(ScenarioState::RUNNING);
+        BootPage& page = Boot::get().page();
+        Boot::get().scenarioPath(m_scenarioPath);
+        page.scenarioResponses.store(before.scenarioResponses.load());
+        page.scenarioStartTick.store(m_scenarioStartTick);
+        page.scenarioNext.store(next);
+        page.scenarioRunning.store(1);
+    }
+    for (const JsonObj& action : missed) {
+        if (!this->exec(action, error)) {
+            this->post(SimEvent::SCENARIO_ERROR, action.str("endpoint"), action.str("op") + ": " + error);
+        }
+    }
+}
+
 bool Control::scenarioStart(std::string& error) {
     std::lock_guard<std::mutex> lock(m_scenarioMutex);
     const ScenarioState state = m_scenarioState.load();
@@ -1820,34 +2109,16 @@ bool Control::scenarioStart(std::string& error) {
         error = "scenario already running";
         return false;
     }
-    Bus& bus = Bus::get();
-    if (m_scenarioMode == ReplayMode::RESPONSES) {
-        // Recorded I2C/SPI responses are served in order, per endpoint and I2C address, from
-        // the first poll on; recorded register reads per endpoint and offset
-        bus.setReplay(true);
-        for (const Step& step : m_steps) {
-            const std::string rec = step.action.str("rec");
-            if (rec == "i2c" || rec == "spi") {
-                Bytes read;
-                (void)fromHex(step.action.str("read"), read);
-                const auto addr = rec == "i2c" ? static_cast<std::uint32_t>(step.action.num("addr")) : 0U;
-                bus.queueReplayResponse(step.action.str("endpoint"), addr, static_cast<int>(step.action.num("status")),
-                                        read);
-            } else if (rec == "reg_rd") {
-                Bytes read;
-                (void)fromHex(step.action.str("read"), read);
-                std::uint64_t value = 0;
-                for (std::size_t i = 0; i < read.size() && i < 8; i++) {
-                    value |= static_cast<std::uint64_t>(read[i]) << (8 * i);
-                }
-                bus.queueRegisterReplay(step.action.str("endpoint"), step.action.unum("offset"),
-                                        static_cast<int>(step.action.num("status")), value);
-            }
-        }
-    }
+    this->queueResponses(0);
     m_scenarioStartTick = m_tick.load();
     m_scenarioNext.store(0);
     m_scenarioState.store(ScenarioState::RUNNING);
+    BootPage& page = Boot::get().page();
+    Boot::get().scenarioPath(m_scenarioPath);
+    page.scenarioResponses.store(m_scenarioMode == ReplayMode::RESPONSES ? 1 : 0);
+    page.scenarioStartTick.store(m_scenarioStartTick);
+    page.scenarioNext.store(0);
+    page.scenarioRunning.store(1);
     this->post(SimEvent::SCENARIO_STARTED, "", m_scenarioPath, static_cast<std::uint32_t>(m_steps.size()));
     return true;
 }
@@ -1858,6 +2129,7 @@ void Control::scenarioStop(bool completed) {
         return;
     }
     Bus::get().setReplay(false);
+    Boot::get().page().scenarioRunning.store(0);
     m_scenarioState.store(completed ? ScenarioState::COMPLETED : ScenarioState::LOADED);
     this->post(completed ? SimEvent::SCENARIO_COMPLETED : SimEvent::SCENARIO_STOPPED, "", m_scenarioPath,
                m_scenarioNext.load());
@@ -1888,6 +2160,7 @@ void Control::scenarioBetween() {
             next++;
         }
         m_scenarioNext.store(next);
+        Boot::get().page().scenarioNext.store(next);  // before they are applied: one that crashes flight software is not tried again
         finished = (next >= m_steps.size());
     }
     for (const JsonObj& step : due) {
@@ -1959,6 +2232,7 @@ void Control::scenarioRun() {
             next++;
         }
         m_scenarioNext.store(next);
+        Boot::get().page().scenarioNext.store(next);  // before they are applied: one that crashes flight software is not tried again
         finished = (next >= m_steps.size());
     }
     t_insideTick = true;

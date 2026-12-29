@@ -18,6 +18,7 @@
 //   reg_set         endpoint offset value
 //   irq_raise       endpoint [number]
 //   model_set       model key value
+//   reboot          [cause]
 //
 // The bridge also answers model_get (model key), reg_get (endpoint offset) and gpio_get,
 // which read without acting, and batch (actions: one action per line), which applies
@@ -111,6 +112,7 @@ struct SimEvent {
         INJECTED,
         ACTION_FAILED,
         LOG,
+        BOOTED,      //!< the computer has booted again (Boot.hpp)
         UNANSWERED,  //!< flight software's first access nothing answered, per endpoint and address
     };
     Code code = LOG;
@@ -144,6 +146,8 @@ struct SimStatus {
     std::uint32_t scenarioStep = 0;
     std::uint32_t scenarioSteps = 0;
     bool recording = false;
+    std::uint64_t boot = 1;      //!< which boot of the computer this is
+    std::string reboot;          //!< asked to reboot, for this cause: it ends when the tick is finished
     BusCounters counters;
     JsonObj toJson() const;
 };
@@ -373,6 +377,27 @@ class Control : public BusObserver {
     //! Stop every registered clock (runtime shutdown)
     void stopClocks();
 
+    // ---- Reboots (Boot.hpp, docs/user-guide/reboots.md) ----
+    //
+    // The `reboot` action ends this process, uncleanly, once the tick it falls in is finished;
+    // whoever started the deployment starts it again. In lockstep the conductor ends it, between
+    // two instants (the bridge's power_off): until then only the status says that it is asked for.
+
+    //! A later boot: go on from where the last one left the run (Boot::before()), at this tick.
+    //! First of all, before anything reads the time. `clockEpoch`: flight software's clock starts
+    //! again from the epoch
+    void resumeRun(std::uint64_t tick, bool clockEpoch);
+    //! Say that the computer has booted again
+    void booted();
+    //! ... then, once the models are there: the faults that were armed, what was set from outside,
+    //! and the scenario
+    void resumeWorld();
+    //! End the process as a power cut does: nothing is shut down, but what the simulation has
+    //! logged is written out
+    [[noreturn]] void powerOff();
+    //! Whoever asked for a reboot is told so before the process ends: held while true
+    void holdPowerOff(bool hold) { m_powerOffHeld += hold ? 1 : -1; }
+
     // ---- Actions ----
 
     //! Execute one action. Returns false and fills `error` on failure.
@@ -428,7 +453,7 @@ class Control : public BusObserver {
     bool faultSet(const JsonObj& action, std::string& error);
     bool injectBytes(const JsonObj& action, std::string& error);
     bool injectPacket(const JsonObj& action, std::string& error);
-    bool recordStart(const std::string& path, std::string& error);
+    bool recordStart(const std::string& path, std::uint64_t startTick, std::string& error);
     void recordStop();
     void recordLine(JsonObj line);
     bool scenarioLoad(const std::string& path, ReplayMode mode, std::string& error);
@@ -440,6 +465,16 @@ class Control : public BusObserver {
     //! Stepped time: apply the scenario's actions that are due before the next tick, between
     //! two ticks as an action from outside is (the caller holds an ActionGate)
     void scenarioBetween();
+    //! Responses mode: hand the bus the recorded answers, from this step on (m_scenarioMutex held)
+    void queueResponses(std::size_t from);
+    //! Go on with the scenario the last boot was playing
+    void scenarioResume();
+    //! Let the next boot know how the run is driven, what an action has set, which faults are armed
+    void saveRun();
+    void keepAction(const JsonObj& action);
+    void keepFaults();
+    void restoreFault(const JsonObj& kept);
+    void recordAction(const JsonObj& action);
     void notifyListeners(bool paused);
     void grantClocks();
     bool waitFinished(Clock::time_point limit);
@@ -499,6 +534,11 @@ class Control : public BusObserver {
     std::vector<PendingCycle> m_cycles;  //!< stepped time: granted by this tick, to issue (tick thread only)
 
     std::atomic<std::uint64_t> m_tick{0};
+    std::atomic<bool> m_reboot{false};  //!< asked for: at the end of the tick
+    std::atomic<int> m_powerOffHeld{0};
+    std::mutex m_rebootMutex;           //!< the cause
+    std::string m_rebootCause;
+    std::set<std::uint32_t> m_keptFaults;  //!< those the next boot arms again (m_rebootMutex)
     std::atomic<bool> m_paused{false};
     std::atomic<bool> m_stepped{false};
     std::atomic<bool> m_lockstep{false};

@@ -217,6 +217,17 @@ void LinkInbox::put(const LinkStamp& stamp, Bytes data) {
     m_arrived.notify_all();
 }
 
+void LinkInbox::add(const LinkStamp& stamp, Bytes data) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_messages.push_back(Message{stamp, std::move(data)});
+}
+
+void LinkInbox::restart() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_received = 0;
+    m_expected = 0;
+}
+
 std::uint64_t LinkInbox::received() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_received;

@@ -72,6 +72,7 @@ class LinkGpio : public Model, public GpioDevice, public Inbound, public LinkEnd
     //! LinkEnd: how the bridge and the conductor see this link
     bool isUp() const override { return m_up.load(); }
     const std::string& name() const override { return m_name; }
+    bool peerDown(bool down, std::chrono::milliseconds limit) override;
 
   private:
     //! Hand a level that has arrived to flight software
@@ -98,6 +99,7 @@ class LinkGpio : public Model, public GpioDevice, public Inbound, public LinkEnd
 
     std::thread m_thread;
     std::atomic<bool> m_running{false};
+    std::atomic<bool> m_peerDown{false};  //!< the other computer is down: what is sent is lost
     std::atomic<bool> m_up{false};
     std::atomic<std::uint64_t> m_dropped{0};
     std::atomic<std::uint64_t> m_sent{0};
@@ -105,6 +107,8 @@ class LinkGpio : public Model, public GpioDevice, public Inbound, public LinkEnd
     int m_fd = -1;
     std::deque<Message> m_outbox;  //!< lockstep: sent before the peer was connected
 
+    std::atomic<bool> m_level{false};     //!< what this end drives the wire to
+    std::atomic<bool> m_received{false};  //!< the last level that came from the other end
     LinkInbox m_inbox;  //!< arrived, not yet delivered: one level byte each
     LinkTimer m_timer;  //!< a wire has a latency only
 };

@@ -132,6 +132,9 @@ void SimControl::drainEvents() {
             case SimEvent::RATE_SET:
                 this->log_ACTIVITY_HI_SimRateSet(text);
                 break;
+            case SimEvent::BOOTED:
+                this->log_WARNING_HI_SimBooted(event.a, text);
+                break;
             case SimEvent::FAULT_ARMED:
                 this->log_ACTIVITY_HI_FaultArmed(event.a, endpoint, text, event.b);
                 break;
@@ -218,6 +221,11 @@ void SimControl::SIM_STEP_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, U32 ticks)
 void SimControl::SIM_SET_STEPPED_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, bool stepped) {
     JsonObj action;
     this->run(opCode, cmdSeq, action.set("op", "set_stepped").setBool("stepped", stepped));
+}
+
+void SimControl::SIM_REBOOT_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
+    JsonObj action;
+    this->run(opCode, cmdSeq, action.set("op", "reboot").set("cause", "ground command"));
 }
 
 void SimControl::FAULT_SET_cmdHandler(FwOpcodeType opCode,
