@@ -158,6 +158,7 @@ class RegisterFile : public Model, public RegisterDevice {
     bool save(JsonObj& state) override;
     void restore(const JsonObj& state) override;
     void onPower(bool on) override;
+    bool watches() override;
     void onBoot(BootKind kind) override;
     //! Store every signal's value at `ns` of simulated time (onTick does it at the tick's time)
     void update(std::uint64_t ns);

@@ -734,6 +734,14 @@
             "high"
           ],
           "description": "Which number is the most urgent task priority on the target, for tasks slowed by a fault in stepped time. low: 0 is the highest, as on VxWorks (the default for a deployment with fprime-vxworks components or the vxworks shim). high: as on Linux (the default otherwise)"
+        },
+        "hung_task": {
+          "enum": [
+            "watchdog",
+            "stop",
+            "go_on"
+          ],
+          "description": "What becomes of a tick in stepped time that a task never finishes, in a deadlock or a loop without end. watchdog (default): simulated time goes on without the task when a watchdog that is on is there to catch it. stop: the simulation pauses and says which task. go_on: simulated time goes on, for flight software that watches its tasks itself"
         }
       }
     },

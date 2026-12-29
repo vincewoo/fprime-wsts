@@ -56,6 +56,17 @@ bool staysSet(const std::string& op) {
 
 //! The tick thread is applying scenario steps inside a tick (Control::scenarioRun)
 thread_local bool t_insideTick = false;
+//! What this thread applies was set before the computer booted, and is kept for it (Boot::takeKept)
+thread_local bool t_kept = false;
+//! Actions this thread has recorded under the ActionGate it holds; -1: it holds none
+thread_local int t_gateActions = -1;
+//! Delays that are cut short in one tick, for it to finish (Control::watch)
+constexpr std::uint32_t MOST_CUTS = 50;
+//! How long a deployment that stops may take while a task hangs, which its tear-down waits for in vain
+constexpr std::int64_t STOP_LIMIT_MS = 2000;
+//! In a recorded action: applied under the same gate as the one before it (a batch), so that what
+//! those before it caused had not been finished
+const char* const TOGETHER = "together";
 
 }  // namespace
 
@@ -80,6 +91,9 @@ JsonObj SimStatus::toJson() const {
     if (!stuck.empty()) {
         obj.set("stuck", stuck);
     }
+    if (!hung.empty()) {
+        obj.set("hung", hung);
+    }
     if (!turnPassedOn.empty()) {
         obj.set("turn_passed_on", turnPassedOn);
     }
@@ -93,6 +107,9 @@ JsonObj SimStatus::toJson() const {
     obj.setNum("active_faults", activeFaults);
     obj.set("scenario_state", SCENARIO_STATE_NAMES[static_cast<std::uint8_t>(scenarioState)]);
     obj.setNum("scenario_step", scenarioStep).setNum("scenario_steps", scenarioSteps);
+    if (scenarioDue) {
+        obj.setBool("scenario_due", true);
+    }
     obj.setBool("recording", recording);
     obj.setNum("transactions", static_cast<std::int64_t>(counters.transactions));
     obj.setNum("bytes", static_cast<std::int64_t>(counters.bytes));
@@ -146,6 +163,7 @@ Control& Control::get() {
 Control::Control() {
     Bus::get().setObserver(this);
     Activity::get().setWatcher([this](bool stalled) { this->watch(stalled); });
+    Activity::get().setReturned([this](const void* thread) { this->cameBack(thread); });
 }
 
 void Control::reset() {
@@ -174,6 +192,7 @@ void Control::reset() {
     }
     m_tick.store(0);
     m_reboot.store(false);
+    m_held.store(false);
     m_powerOffHeld.store(0);
     m_devicesSaved.store(false);
     {
@@ -209,8 +228,15 @@ void Control::reset() {
         m_granted = 0;
         m_stuck.clear();
     }
-    while (this->wakeSleeper()) {
+    {
+        std::lock_guard<std::mutex> lock(m_sleepMutex);
+        m_hung.clear();
     }
+    m_hungTask.store(HungTask::WATCHDOG);
+    m_cuts.store(0);
+    while (this->wakeSleeper(true)) {
+    }
+    m_jobs.store(0);
     m_instantNs.store(0);
     m_processorNs = 0;
     m_lowestFirst.store(false);
@@ -264,6 +290,7 @@ void Control::onTick() {
     // The tick is work itself, from here until its source has cycled the rate groups
     Activity::Scope tickWork;
     const std::uint64_t tick = ++m_tick;
+    m_cuts.store(0);
     m_grantTaken.store(false);
     Boot::get().page().tick.store(tick);
     Bus::get().setTick(tick);
@@ -451,6 +478,7 @@ void Control::booted() {
 }
 
 void Control::resumeWorld() {
+    t_kept = true;  // a journal that replays has them from the boot that set them
     for (const JsonObj& kept : Boot::get().takeKept()) {
         if (kept.str("op") == "fault_set") {
             this->restoreFault(kept);
@@ -464,6 +492,7 @@ void Control::resumeWorld() {
                          static_cast<unsigned long long>(Boot::get().number()), action.str("op").c_str(), error.c_str());
         }
     }
+    t_kept = false;
     this->keepFaults();
     Boot::get().settleKept();
     Storage::get().rollBack();   // what flight software finds in its files, before it starts
@@ -734,7 +763,7 @@ void Control::runProcessorLocked() {
     while (passed > 0) {
         Sleeper* running = nullptr;
         for (Sleeper* sleeper : m_sleepers) {
-            if (sleeper->job && sleeper->remainingNs > 0 &&
+            if (sleeper->job && sleeper->remainingNs > 0 && !this->starvedLocked(sleeper->urgency) &&
                 (running == nullptr || sleeper->urgency < running->urgency ||
                  (sleeper->urgency == running->urgency && sleeper->order < running->order))) {
                 running = sleeper;
@@ -749,11 +778,14 @@ void Control::runProcessorLocked() {
     }
 }
 
-Control::Sleeper* Control::firstSleeperLocked() {
+Control::Sleeper* Control::firstSleeperLocked(bool any) {
     this->runProcessorLocked();
     Sleeper* delayed = nullptr;
     Sleeper* running = nullptr;
     for (Sleeper* sleeper : m_sleepers) {
+        if (sleeper->job && !any && this->starvedLocked(sleeper->urgency)) {
+            continue;  // a task in a loop without end has the processor
+        }
         Sleeper*& best = sleeper->job ? running : delayed;
         const std::uint64_t rank = sleeper->job ? sleeper->urgency : sleeper->dueNs;
         const std::uint64_t bestRank = best == nullptr ? 0 : (sleeper->job ? best->urgency : best->dueNs);
@@ -780,10 +812,10 @@ bool Control::nextSleeper(std::uint64_t beforeNs, std::uint64_t& dueNs) {
     return true;
 }
 
-bool Control::wakeSleeper() {
+bool Control::wakeSleeper(bool any) {
     {
         std::lock_guard<std::mutex> lock(m_sleepMutex);
-        Sleeper* sleeper = this->firstSleeperLocked();
+        Sleeper* sleeper = this->firstSleeperLocked(any);
         if (sleeper == nullptr) {
             return false;
         }
@@ -842,13 +874,12 @@ void Control::spendTaskTime(const std::string& name) {
     Sleeper self;
     self.job = true;
     self.remainingNs = cost;
-    const std::uint64_t priority = activity.taskPriority();
-    self.urgency = (priority == Activity::NO_PRIORITY || m_lowestFirst.load()) ? priority
-                                                                             : Activity::NO_PRIORITY - 1 - priority;
+    self.urgency = this->urgencyOf(activity.taskPriority());
     if (cost == 0) {
         // Nothing to spend: it waits only for a task at least as urgent that has the processor
         std::lock_guard<std::mutex> lock(m_sleepMutex);
-        if (std::none_of(m_sleepers.begin(), m_sleepers.end(), [&self](const Sleeper* sleeper) {
+        if (!this->starvedLocked(self.urgency) &&
+            std::none_of(m_sleepers.begin(), m_sleepers.end(), [&self](const Sleeper* sleeper) {
                 return sleeper->job && sleeper->urgency <= self.urgency;
             })) {
             return;
@@ -857,17 +888,155 @@ void Control::spendTaskTime(const std::string& name) {
     this->sleep(self, [this]() { this->runProcessorLocked(); });  // up to now, without this one
 }
 
+std::uint64_t Control::urgencyOf(std::uint64_t priority) const {
+    return (priority == Activity::NO_PRIORITY || m_lowestFirst.load()) ? priority
+                                                                      : Activity::NO_PRIORITY - 1 - priority;
+}
+
+// ----------------------------------------------------------------------
+// Tasks that hang
+// ----------------------------------------------------------------------
+
+bool Control::parseHungTask(const std::string& text, HungTask& what) {
+    if (text == "watchdog") {
+        what = HungTask::WATCHDOG;
+    } else if (text == "stop") {
+        what = HungTask::STOP;
+    } else if (text == "go_on") {
+        what = HungTask::GO_ON;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+std::string Control::hung() {
+    std::lock_guard<std::mutex> lock(m_sleepMutex);
+    std::map<std::string, std::uint64_t> named;  // by name, not by thread: the same in every run
+    for (const auto& entry : m_hung) {
+        named[entry.second.name] = entry.second.tick;
+    }
+    std::string text;
+    for (const auto& entry : named) {
+        text += (text.empty() ? "" : ", ") + entry.first + " since tick " + std::to_string(entry.second);
+    }
+    return text;
+}
+
+std::size_t Control::firstHung(std::string& name) {
+    std::lock_guard<std::mutex> lock(m_sleepMutex);
+    const HungTaskInfo* first = nullptr;
+    for (const auto& entry : m_hung) {
+        if (first == nullptr || entry.second.order < first->order) {
+            first = &entry.second;
+        }
+    }
+    name = first == nullptr ? "" : first->name;
+    return m_hung.empty() ? 0 : m_hung.size() - 1;
+}
+
+bool Control::starvedLocked(std::uint64_t urgency) const {
+    return std::any_of(m_hung.begin(), m_hung.end(), [urgency](const std::pair<const void* const, HungTaskInfo>& entry) {
+        return entry.second.running && entry.second.urgency <= urgency;
+    });
+}
+
+bool Control::giveUpHung() {
+    const HungTask what = m_hungTask.load();
+    if (!m_stepped.load() || m_stopping.load() || what == HungTask::STOP) {
+        return false;
+    }
+    if (what == HungTask::WATCHDOG) {
+        std::map<std::string, Model*> models;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            models = m_models;
+        }
+        if (std::none_of(models.begin(), models.end(), [](const std::pair<const std::string, Model*>& entry) {
+                return entry.second->watches();
+            })) {
+            return false;
+        }
+    }
+    const std::vector<Activity::Hung> tasks = Activity::get().giveUp();
+    if (tasks.empty()) {
+        return false;
+    }
+    for (const Activity::Hung& task : tasks) {
+        // One without a priority shares the processor with the others, as on Linux
+        HungTaskInfo info;
+        info.name = task.name;
+        info.tick = m_tick.load();
+        info.order = m_givenUp++;
+        info.running = task.running && task.priority != Activity::NO_PRIORITY;
+        info.urgency = this->urgencyOf(task.priority);
+        {
+            std::lock_guard<std::mutex> lock(m_sleepMutex);
+            m_jobs += info.running ? 1 : 0;
+            m_hung[task.thread] = info;
+        }
+        const std::string said = "stepped time: " + task.name + " hangs: it " + task.doing +
+                                 ". Simulated time goes on without it";
+        std::fprintf(stderr, "[WSTS] %s from tick %llu on\n", said.c_str(), static_cast<unsigned long long>(info.tick));
+        this->post(SimEvent::LOG, "", said);
+    }
+    return true;
+}
+
+void Control::cameBack(const void* thread) {
+    std::string name;
+    {
+        std::lock_guard<std::mutex> lock(m_sleepMutex);
+        const auto found = m_hung.find(thread);
+        if (found == m_hung.end()) {
+            return;
+        }
+        name = found->second.name;
+        m_jobs -= found->second.running ? 1 : 0;
+        m_hung.erase(found);
+    }
+    std::fprintf(stderr, "[WSTS] stepped time: %s, which hung, has come back in tick %llu. When it did depends on the "
+                         "host: two runs may differ\n",
+                 name.c_str(), static_cast<unsigned long long>(m_tick.load()));
+    this->post(SimEvent::LOG, "", "stepped time: " + name + ", which hung, has come back");
+}
+
+bool Control::finishWork(Clock::time_point& limit) {
+    bool finished = this->waitFinished(limit);
+    while (!finished && this->giveUpHung()) {
+        limit = this->stepLimit();
+        finished = this->waitFinished(limit);
+    }
+    return finished;
+}
+
 void Control::watch(bool stalled) {
     if (!m_stepped.load()) {
         return;
     }
     if (!this->stepperPresent()) {
         // The tick source has been stopped, or the deployment stops: no tick will end a delay
-        while (this->wakeSleeper()) {
+        while (this->wakeSleeper(true)) {
+        }
+        std::string name;
+        (void)this->firstHung(name);
+        const auto now = Clock::now();
+        if (name.empty() || !m_left) {
+            m_left = !name.empty();
+            m_leftSince = now;
+        } else if (now - m_leftSince >= std::chrono::milliseconds(STOP_LIMIT_MS)) {
+            // Its tear-down joins every task, and this one never ends
+            std::fprintf(stderr, "[WSTS] the deployment cannot stop in good order, since %s hangs: it ends here\n",
+                         name.c_str());
+            this->recordStop();
+            std::_Exit(0);
         }
         return;
     }
-    if (stalled && this->wakeSleeper() && !m_cutSaid.exchange(true)) {
+    m_left = false;
+    // Not without end: when that does not help, a task hangs, and the others are to go on as if they
+    // had not been woken early all that time
+    if (stalled && m_cuts.load() < MOST_CUTS && this->wakeSleeper() && ++m_cuts > 0 && !m_cutSaid.exchange(true)) {
         // What is to be finished waits for something a sleeping task has (a lock it holds, room
         // in its queue), and simulated time stands until it is finished: the task goes on now
         std::fprintf(stderr, "[WSTS] stepped time: tick %llu waits for a task that is in a delay; the delay is cut "
@@ -1070,6 +1239,11 @@ bool Control::awaitTickOpen(std::uint64_t periodUs, Clock::time_point& next, con
         this->powerOff();  // between two ticks. In lockstep the conductor does it, between two instants
     }
     if (!m_stepped.load()) {
+        if (m_held.load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            next = Clock::now();
+            return false;
+        }
         // Real time: simulated time advances `rate` times faster than the wall clock
         const double rate = std::max(0.001, m_rate.load());
         next += std::chrono::microseconds(static_cast<std::int64_t>(static_cast<double>(periodUs) / rate));
@@ -1108,6 +1282,11 @@ bool Control::awaitTickOpen(std::uint64_t periodUs, Clock::time_point& next, con
         }
         m_settled = true;
     }
+    if (m_held.load()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        next = Clock::now();
+        return false;
+    }
     if (this->scenarioDue()) {
         // A scenario's actions due before the next tick go in between two ticks, as they did
         // when they came from outside and were recorded: a step after a pause takes the same
@@ -1116,6 +1295,14 @@ bool Control::awaitTickOpen(std::uint64_t periodUs, Clock::time_point& next, con
         // (docs/snapshots.md)
         ActionGate gate;
         this->scenarioBetween();
+    }
+    while (m_scenarioMode == ReplayMode::JOURNAL && this->scenarioDue()) {
+        ActionGate gate;  // one for each that had its own when it was recorded
+        this->scenarioBetween();
+    }
+    if (m_reboot.load() && !m_lockstep.load()) {
+        next = Clock::now();
+        return false;  // it goes down before this tick, whoever asked for it
     }
     if (m_lockstep.load()) {
         // Lockstep: the conductor decides when, not the pause. A granted tick waits for
@@ -1155,7 +1342,7 @@ bool Control::awaitTickOpen(std::uint64_t periodUs, Clock::time_point& next, con
         std::unique_lock<std::mutex> lock(m_gateMutex);
         const bool free = m_gate.wait_for(lock, std::chrono::milliseconds(50),
                                           [this]() { return !m_actionOpen && m_actionsWaiting == 0; });
-        if (!free || quit.load() || m_paused.load() || !m_stepped.load()) {
+        if (!free || quit.load() || m_paused.load() || !m_stepped.load() || m_reboot.load()) {
             return false;
         }
         m_tickOpen = true;
@@ -1163,8 +1350,8 @@ bool Control::awaitTickOpen(std::uint64_t periodUs, Clock::time_point& next, con
     // What was done between two ticks is finished before the next one starts, like the
     // work of the last tick (an action waits for its own work, but whatever else reached
     // flight software meanwhile, the ground link's commands for one, is waited for here)
-    const auto limit = Clock::now() + std::chrono::milliseconds(m_stepLimitMs.load());
-    bool finished = this->waitFinished(limit);
+    auto limit = this->stepLimit();
+    bool finished = this->finishWork(limit);
     // Delays asked for since the last tick was finished (as the tasks began, or in what an
     // action caused) may end before this one's instant
     const std::uint64_t instant = this->elapsedNs() + this->tickPeriodNs();
@@ -1172,7 +1359,7 @@ bool Control::awaitTickOpen(std::uint64_t periodUs, Clock::time_point& next, con
     while (finished && m_stepped.load() && !m_stopping.load() && this->nextSleeper(instant, due)) {
         m_instantNs.store(std::max(m_instantNs.load(), due));
         (void)this->wakeSleeper();
-        finished = this->waitFinished(limit);
+        finished = this->finishWork(limit);
     }
     const double rate = m_steppedRate.load();
     if (rate > 0.0) {
@@ -1202,9 +1389,9 @@ void Control::finishTick() {
     }
     // The tick is finished when nothing it caused is outstanding. This thread's own scopes
     // are not waited for.
-    const auto limit = Clock::now() + std::chrono::milliseconds(m_stepLimitMs.load());
+    auto limit = this->stepLimit();
     Activity& activity = Activity::get();
-    bool finished = this->waitFinished(limit);
+    bool finished = this->finishWork(limit);
     // Then what lies within this tick, one by one in the order of the instants: the cycles of
     // the simulation's own clocks, and the ends of the delays flight software's tasks are in
     // (which may ask for the next one, still within this tick)
@@ -1219,7 +1406,7 @@ void Control::finishTick() {
         if (sleeper && (nextCycle >= cycles.size() || due < start + cycles[nextCycle].offsetNs)) {
             m_instantNs.store(std::max(m_instantNs.load(), due));
             (void)this->wakeSleeper();
-            finished = this->waitFinished(limit);
+            finished = this->finishWork(limit);
             continue;
         }
         if (nextCycle >= cycles.size()) {
@@ -1234,7 +1421,7 @@ void Control::finishTick() {
         }
         if (registered) {
             cycle.clock->issue();
-            finished = this->waitFinished(limit);
+            finished = this->finishWork(limit);
         }
     }
     std::string stuck;
@@ -1299,13 +1486,19 @@ void Control::settleDelivery() {
     if (!activity.exclusive()) {
         return;
     }
-    const auto limit = Clock::now() + std::chrono::milliseconds(m_stepLimitMs.load());
+    auto limit = this->stepLimit();
     const bool hadTurn = activity.hasTurn();
     const std::uint64_t rank = hadTurn ? activity.rank() : 0;
     if (hadTurn) {
         activity.abandon();  // however often this thread took it: it takes it back once
     }
-    while (activity.pendingElsewhere() > 0 && Clock::now() < limit && !m_stopping.load()) {
+    while (activity.pendingElsewhere() > 0 && !m_stopping.load()) {
+        if (Clock::now() >= limit) {
+            if (!this->giveUpHung()) {
+                break;
+            }
+            limit = this->stepLimit();
+        }
         (void)activity.waitQuiescent(std::chrono::milliseconds(1));
     }
     if (hadTurn) {
@@ -1330,15 +1523,20 @@ Control::ActionGate::ActionGate() : m_held(false) {
     control.m_actionsWaiting++;
     // Bounded: a tick that cannot finish is reported by its own limit; an action is not
     // held up for ever behind it
-    (void)control.m_gate.wait_for(lock, std::chrono::milliseconds(control.m_stepLimitMs.load() + 1000),
-                                  [&control]() {
-                                      return (!control.m_tickOpen && !control.m_actionOpen) || control.m_stopping.load();
-                                  });
+    const auto free = [&control]() {
+        return (!control.m_tickOpen && !control.m_actionOpen) || control.m_stopping.load();
+    };
+    std::uint32_t givenUp = control.m_givenUp.load();
+    while (!control.m_gate.wait_for(lock, std::chrono::milliseconds(control.m_stepLimitMs.load() + 1000), free) &&
+           control.m_givenUp.load() != givenUp) {
+        givenUp = control.m_givenUp.load();  // the tick goes on without a task that hangs: it has its limit again
+    }
     control.m_actionsWaiting--;
     if (!control.m_tickOpen && !control.m_actionOpen && !control.m_stopping.load()) {
         control.m_actionOpen = true;
         control.m_actionHeld.store(true);
         m_held = true;
+        t_gateActions = 0;
     }
     lock.unlock();
     if (m_held) {
@@ -1362,12 +1560,19 @@ Control::ActionGate::~ActionGate() {
         return;
     }
     Control& control = Control::get();
+    t_gateActions = -1;
     // What the action caused (injected bytes being handled, an interrupt) is part of it,
     // and so is what the simulation has to say about it (SimPaused, FaultArmed): listeners
     // are told now, so that it is said before the next tick and not at some moment after
     control.notifyListeners(true);
-    const auto limit = Clock::now() + std::chrono::milliseconds(control.m_stepLimitMs.load());
-    while (Activity::get().pendingElsewhere() > 0 && Clock::now() < limit && !control.m_stopping.load()) {
+    auto limit = control.stepLimit();
+    while (Activity::get().pendingElsewhere() > 0 && !control.m_stopping.load()) {
+        if (Clock::now() >= limit) {
+            if (!control.giveUpHung()) {
+                break;
+            }
+            limit = control.stepLimit();
+        }
         (void)Activity::get().waitQuiescent(std::chrono::milliseconds(1));
     }
     {
@@ -1632,6 +1837,7 @@ SimStatus Control::status() {
     status.simSeconds = static_cast<double>(status.tick) * static_cast<double>(status.tickPeriodNs) / 1e9;
     status.clockOffsetNs = m_clockOffsetNs.load();
     status.stuck = this->stuck();
+    status.hung = this->hung();
     status.rate = m_rate.load();
     if (m_stepped.load()) {
         status.rate = m_steppedRate.load();  // a limit in stepped time; 0: none
@@ -1647,6 +1853,8 @@ SimStatus Control::status() {
     status.scenarioState = m_scenarioState.load();
     status.scenarioStep = m_scenarioNext.load();
     status.scenarioSteps = m_scenarioSize.load();
+    // In this order: its steps are taken off the scenario before they are applied
+    status.scenarioDue = this->scenarioDue() || m_actionHeld.load();
     status.recording = m_recording.load();
     status.counters = Bus::get().counters();
     return status;
@@ -1749,6 +1957,13 @@ void Control::recordAction(const JsonObj& action) {
         // tick; an action from outside, between two ticks, at the next one, where a scenario
         // applies it again (before that tick is taken, in stepped time)
         line.setNum("tick", static_cast<std::int64_t>(m_tick.load() + (t_insideTick ? 0 : 1)));
+        if (t_kept) {
+            line.set("src", "kept");
+        }
+        line.remove(TOGETHER);
+        if (t_gateActions >= 0 && t_gateActions++ > 0) {
+            line.setBool(TOGETHER, true);
+        }
         RecordTap tap;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
@@ -1923,6 +2138,9 @@ bool Control::dispatch(const JsonObj& action, std::string& error) {
     if (op == "scenario_load") {
         ReplayMode mode = ReplayMode::STIMULUS;
         const std::string modeName = action.str("mode", "stimulus");
+        if (modeName == "journal") {
+            return this->scenarioLoad(resolvePath(action.str("path")), ReplayMode::JOURNAL, error);
+        }
         if (modeName == "responses" || modeName == "RESPONSES" || modeName == "1") {
             mode = ReplayMode::RESPONSES;
         } else if (modeName != "stimulus" && modeName != "STIMULUS" && modeName != "0") {
@@ -2171,6 +2389,8 @@ bool Control::scenarioLoad(const std::string& path, ReplayMode mode, std::string
         this->post(SimEvent::SCENARIO_ERROR, "", error);
         return false;
     }
+    const bool journal = mode == ReplayMode::JOURNAL;
+    std::uint64_t boot = journal ? 1 : 0;
     std::vector<Step> steps;
     std::string line;
     std::uint32_t lineNumber = 0;
@@ -2187,6 +2407,15 @@ bool Control::scenarioLoad(const std::string& path, ReplayMode mode, std::string
             this->post(SimEvent::SCENARIO_ERROR, "", error);
             return false;
         }
+        if (action.str("op") == "boot") {
+            boot = action.unum("boot", boot);  // what follows was recorded in this one
+            continue;
+        }
+        if (journal ? action.str("src") == "kept" : action.str("op") == "link_peer") {
+            // Set in an earlier boot, which has left it to this one. And only the replay of a whole
+            // system's journals has someone who says how the peers are
+            continue;
+        }
         const bool isOp = action.has("op");
         const bool isRec = action.has("rec");
         if (!isOp && !isRec) {
@@ -2200,9 +2429,12 @@ bool Control::scenarioLoad(const std::string& path, ReplayMode mode, std::string
         if (isRec && (mode != ReplayMode::RESPONSES || action.str("src") == "inject" || action.str("src") == "ground")) {
             continue;
         }
-        steps.push_back(Step{static_cast<std::uint64_t>(std::max<std::int64_t>(0, action.num("tick", 0))), action});
+        steps.push_back(Step{static_cast<std::uint64_t>(std::max<std::int64_t>(0, action.num("tick", 0))), action,
+                             journal ? boot : 0});
     }
-    std::stable_sort(steps.begin(), steps.end(), [](const Step& a, const Step& b) { return a.tick < b.tick; });
+    std::stable_sort(steps.begin(), steps.end(), [](const Step& a, const Step& b) {
+        return a.boot != b.boot ? a.boot < b.boot : a.tick < b.tick;
+    });
 
     std::lock_guard<std::mutex> lock(m_scenarioMutex);
     if (m_scenarioState.load() == ScenarioState::RUNNING) {
@@ -2253,7 +2485,7 @@ void Control::scenarioResume() {
         return;
     }
     std::string error;
-    const auto mode = before.scenarioResponses.load() != 0 ? ReplayMode::RESPONSES : ReplayMode::STIMULUS;
+    const auto mode = static_cast<ReplayMode>(before.scenarioMode.load());
     if (!this->scenarioLoad(before.scenarioPath, mode, error)) {
         std::fprintf(stderr, "[WSTS] the scenario that was running does not go on: %s\n", error.c_str());
         return;
@@ -2266,7 +2498,12 @@ void Control::scenarioResume() {
         m_scenarioStartTick = before.scenarioStartTick.load();
         const std::uint64_t reached = m_tick.load() - m_scenarioStartTick;
         auto next = static_cast<std::uint32_t>(std::min<std::uint64_t>(before.scenarioNext.load(), m_steps.size()));
-        while (next < m_steps.size() && m_steps[next].tick <= reached) {
+        const std::uint64_t boot = Boot::get().number();
+        while (next < m_steps.size() && m_steps[next].boot != 0 && m_steps[next].boot < boot) {
+            next++;  // the last boot ended without it: it did in the run that is replayed too, or differs
+        }
+        while (next < m_steps.size() && m_steps[next].tick <= reached &&
+               (m_steps[next].boot == 0 || m_steps[next].boot == boot)) {
             const JsonObj& action = m_steps[next].action;
             const std::string op = action.str("op");
             if (staysSet(op) || op == "fault_set" || op == "fault_clear") {
@@ -2284,12 +2521,14 @@ void Control::scenarioResume() {
         m_scenarioState.store(ScenarioState::RUNNING);
         BootPage& page = Boot::get().page();
         Boot::get().scenarioPath(m_scenarioPath);
-        page.scenarioResponses.store(before.scenarioResponses.load());
+        page.scenarioMode.store(before.scenarioMode.load());
         page.scenarioStartTick.store(m_scenarioStartTick);
         page.scenarioNext.store(next);
         page.scenarioRunning.store(1);
         m_scenarioFinishing = next >= m_steps.size();  // nothing left: completed with the first tick
     }
+    // In a recording they are at the tick the computer boots at, where a replay finds them as this did
+    t_insideTick = true;
     for (const JsonObj& action : missed) {
         if (action.str("op") == "fault_set") {
             this->restoreFault(action);  // on a task too, and those have not started yet
@@ -2297,6 +2536,7 @@ void Control::scenarioResume() {
             this->post(SimEvent::SCENARIO_ERROR, action.str("endpoint"), action.str("op") + ": " + error);
         }
     }
+    t_insideTick = false;
 }
 
 bool Control::scenarioStart(std::string& error) {
@@ -2316,7 +2556,7 @@ bool Control::scenarioStart(std::string& error) {
     m_scenarioState.store(ScenarioState::RUNNING);
     BootPage& page = Boot::get().page();
     Boot::get().scenarioPath(m_scenarioPath);
-    page.scenarioResponses.store(m_scenarioMode == ReplayMode::RESPONSES ? 1 : 0);
+    page.scenarioMode.store(static_cast<std::uint64_t>(m_scenarioMode));
     page.scenarioStartTick.store(m_scenarioStartTick);
     page.scenarioNext.store(0);
     page.scenarioRunning.store(1);
@@ -2341,8 +2581,42 @@ bool Control::scenarioDue() {
         return false;
     }
     std::lock_guard<std::mutex> lock(m_scenarioMutex);
-    const std::uint32_t next = m_scenarioNext.load();
-    return next < m_steps.size() && m_steps[next].tick <= m_tick.load() + 1 - m_scenarioStartTick;
+    return this->stepDueLocked(m_scenarioNext.load(), m_tick.load() + 1 - m_scenarioStartTick);
+}
+
+bool Control::stepDueLocked(std::uint32_t next, std::uint64_t coming) const {
+    if (next >= m_steps.size() || m_steps[next].tick > coming) {
+        return false;
+    }
+    // A journal: what a later boot was given waits for that boot, and what came after the conductor
+    // had told of a link's peer, for the conductor
+    const Step& step = m_steps[next];
+    return step.boot == 0 || (step.boot <= Boot::get().number() && step.action.str("op") != "link_peer");
+}
+
+void Control::linkPeer(const std::string& link, const std::string& state) {
+    JsonObj told;
+    told.set("op", "link_peer").set("link", link).set("state", state);
+    this->recordAction(told);
+    if (m_scenarioState.load() != ScenarioState::RUNNING) {
+        return;
+    }
+    bool finished = false;
+    {
+        std::lock_guard<std::mutex> lock(m_scenarioMutex);
+        const std::uint32_t next = m_scenarioNext.load();
+        if (m_scenarioMode != ReplayMode::JOURNAL || next >= m_steps.size() ||
+            m_steps[next].boot != Boot::get().number() || m_steps[next].action.str("op") != "link_peer" ||
+            m_steps[next].action.str("link") != link || m_steps[next].action.str("state") != state) {
+            return;
+        }
+        m_scenarioNext.store(next + 1);
+        Boot::get().page().scenarioNext.store(next + 1);
+        finished = next + 1 >= m_steps.size();
+    }
+    if (finished) {
+        this->scenarioStop(true);
+    }
 }
 
 void Control::scenarioBetween() {
@@ -2356,7 +2630,8 @@ void Control::scenarioBetween() {
         std::lock_guard<std::mutex> lock(m_scenarioMutex);
         const std::uint64_t coming = m_tick.load() + 1 - m_scenarioStartTick;
         std::uint32_t next = m_scenarioNext.load();
-        while (next < m_steps.size() && m_steps[next].tick <= coming) {
+        while (this->stepDueLocked(next, coming) &&
+               (due.empty() || m_scenarioMode != ReplayMode::JOURNAL || m_steps[next].action.flag(TOGETHER))) {
             due.push_back(m_steps[next].action);
             next++;
         }

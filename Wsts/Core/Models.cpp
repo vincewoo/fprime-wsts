@@ -305,6 +305,11 @@ bool RegisterFile::get(const std::string& key, std::string& value) {
     return true;
 }
 
+bool RegisterFile::watches() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_watchdog.limitMs() > 0;
+}
+
 bool RegisterFile::save(JsonObj& state) {
     std::lock_guard<std::mutex> lock(m_mutex);
     for (const auto& entry : m_registers) {

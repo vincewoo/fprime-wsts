@@ -81,6 +81,43 @@ in a processor or an FPGA, `Wsts::RegisterFile` has the parameters `watchdog.tim
 `watchdog.first_ms`, `watchdog.service` (the offset of the register that services it) and
 `watchdog.key` (the value that has to be written; any without it).
 
+### A task that hangs
+
+A deadlock, a loop without end, a driver that waits for a device that never answers: that is what a
+watchdog is for. Two ways to see what yours does:
+
+```python
+# A task takes one message, and is at it for an hour of simulated time
+wsts.fault_set("task:Payload.rateGroup10Hz", "slow", arg=3_600_000_000, count=1)
+```
+
+That costs no time on your machine, and repeats to the byte. While the task is at it, tasks that are less
+urgent than it do not run, as on one processor. Tasks that are more urgent do, so a watchdog that such a task
+services does not expire: a finding about your design, not about the simulation.
+
+Or it hangs in flight code. The model of a device can hold a bus for ever (`model_set imu holds_bus 1` in the
+example), or your code has a real deadlock. In real time the watchdog expires like any other. **In stepped time**,
+which waits for every task to finish, the simulation waits ten seconds of your time (`WSTS_STEP_LIMIT_MS`), then
+gives the task up and goes on without it. Everything that waits for that task hangs too, and is given up as
+well. The watchdog expires if nothing else services it, and the cause names the task:
+`watchdog on watchdogPin not serviced for 3000 ms: Payload.rateGroup10Hz hangs, and 1 more`.
+
+A task that spins, rather than being blocked, keeps the simulated processor from less urgent tasks. This needs task
+priorities; tasks without one share the processor.
+
+`time.hung_task` in the manifest says when simulated time goes on:
+
+| `hung_task` | |
+|---|---|
+| `watchdog` (default) | When a model is a watchdog that is switched on. Without one the run pauses and says which task it waits for (`stuck`): usually code that waits on the host, and [needs a surrogate](control.md#stepped-time-experimental) |
+| `go_on` | Always. For flight software that watches its tasks itself, as `Svc.Health` does with its pings |
+| `stop` | Never |
+
+`status()["hung"]` names the tasks that hang. A run that ends while one still does has exit status 1: nothing had
+caught it.
+
+A model of your own that is a watchdog says so with `bool watches() override`, true while it is on.
+
 To make a watchdog expire in a test, stop the service on its way:
 
 ```python
@@ -212,12 +249,13 @@ In stepped time and in lockstep a run with reboots gives the same recordings eve
 other: the computer goes down between two ticks and joins again at a tick that follows from
 `boot_ms`. Crashes included, as long as what flight software does up to them repeats.
 
+A run that has rebooted can be [snapshotted](snapshots.md), also while a computer is down.
+
 ## Limits
 
-- **A task that hangs stops stepped time**, which waits for it, so no watchdog expires: the run is
-  reported as stuck. In real time a watchdog catches it.
-- **A run that has rebooted cannot be [snapshotted](snapshots.md).** Take the snapshot before the
-  first reboot.
+- **Only a task can hang alone.** If a thread of the simulation runs the flight code that hangs (the tick
+  source calling a passive rate group, or bytes you inject being handled in the driver's callback), stepped
+  time stops there, and no watchdog expires. In real time one does.
 - **In lockstep, the process that started the run reboots it.** `fprime-wsts run --stepped` does
   while it runs. A second process that has paused such a run and steps it gets an error: resume
   the run instead.

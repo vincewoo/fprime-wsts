@@ -34,7 +34,7 @@ void copyPage(const BootPage& from, BootPage& to) {
     to.scenarioRunning.store(from.scenarioRunning.load());
     to.scenarioStartTick.store(from.scenarioStartTick.load());
     to.scenarioNext.store(from.scenarioNext.load());
-    to.scenarioResponses.store(from.scenarioResponses.load());
+    to.scenarioMode.store(from.scenarioMode.load());
     to.rebootKind.store(from.rebootKind.load());
     (void)std::memcpy(to.scenarioPath, from.scenarioPath, BootPage::PATH);
     to.scenarioPath[BootPage::PATH - 1] = '\0';

@@ -98,6 +98,10 @@ class Model {
     //! back, at the start of the tick from which it answers. A device without power is not
     //! called otherwise: no transactions, no onTick()
     virtual void onPower(bool on) { (void)on; }
+    //! Whether it resets the computer when flight software does not service it, now: a watchdog
+    //! that is on. In stepped time a task that hangs is then left behind, for simulated time to go
+    //! on until the watchdog's is up (Control::giveUpHung); without one the simulation stops there
+    virtual bool watches() { return false; }
 };
 
 //! What arrives from another element of a system (the far end of a link). In lockstep it is
@@ -115,6 +119,7 @@ enum class ScenarioState : std::uint8_t { IDLE = 0, LOADED = 1, RUNNING = 2, COM
 enum class ReplayMode : std::uint8_t {
     STIMULUS = 0,   //!< Re-apply recorded actions against live models
     RESPONSES = 1,  //!< Also replay recorded device responses, with models bypassed
+    JOURNAL = 2,    //!< STIMULUS, from the journal of a whole run that a snapshot holds: all of its boots
 };
 
 //! Something that happened in the simulation, surfaced as WSTS events
@@ -166,11 +171,13 @@ struct SimStatus {
     double simSeconds = 0.0;     //!< simulated time: ticks times the tick period
     std::int64_t clockOffsetNs = 0; //!< how far flight software has set its wall clock from where it would be
     std::string stuck;           //!< stepped time: where the work of a tick that did not finish is
+    std::string hung;            //!< stepped time: tasks that hang, which simulated time goes on without
     double rate = 1.0;
     std::uint32_t activeFaults = 0;
     ScenarioState scenarioState = ScenarioState::IDLE;
     std::uint32_t scenarioStep = 0;
     std::uint32_t scenarioSteps = 0;
+    bool scenarioDue = false;    //!< the scenario has steps to apply before the next tick, or an action is being applied
     bool recording = false;
     std::uint64_t boot = 1;      //!< which boot of the computer this is
     BootKind bootKind = BootKind::POWER_ON;
@@ -325,6 +332,21 @@ class Control : public BusObserver {
     //! Longest a tick may take to finish in stepped time before it is reported and the
     //! simulation pauses (wall-clock milliseconds)
     void setStepLimit(std::uint32_t milliseconds);
+    //! What becomes of a tick that a task keeps from being finished, one that never comes back from
+    //! what it handles (a deadlock, a loop without end)
+    enum class HungTask : std::uint8_t {
+        WATCHDOG,  //!< simulated time goes on without the task if a model is a watchdog that is on
+                   //!< (Model::watches()): that resets the computer if it is not serviced any more
+        STOP,      //!< the tick is reported as stuck, and the simulation pauses
+        GO_ON,     //!< simulated time goes on: for flight software that watches its tasks itself
+    };
+    void setHungTask(HungTask what) { m_hungTask.store(what); }
+    //! "watchdog", "stop" or "go_on". False for anything else
+    static bool parseHungTask(const std::string& text, HungTask& what);
+    //! The tasks that hang now, as "<task> since tick <n>, ..."; empty: none
+    std::string hung();
+    //! The name of the one that has hung for longest, or an empty string. Returns how many others hang
+    std::size_t firstHung(std::string& name);
     //! Where the work of a tick that did not finish is; empty when none has been stuck
     std::string stuck();
     //! Wait until flight software has finished what it was given and, in stepped time, the
@@ -437,6 +459,14 @@ class Control : public BusObserver {
     void saveDevices();
     //! Tell every model that the computer boots, and why
     void bootModels();
+    //! Take no tick, and nothing of a scenario, until go(): what a later boot needs from outside
+    //! (device models in Python) is not in its place yet
+    void hold() { m_held.store(true); }
+    void go() { m_held.store(false); }
+    //! The conductor has told a link of this computer that its peer went down or is up again
+    //! (LinkEnd::peerDown). Recorded, so that a journal says what came before it and what after:
+    //! a journal that replays waits here until the conductor says it again
+    void linkPeer(const std::string& link, const std::string& state);
     //! Whoever asked for a reboot is told so before the process ends: held while true
     void holdPowerOff(bool hold) { m_powerOffHeld += hold ? 1 : -1; }
 
@@ -488,6 +518,7 @@ class Control : public BusObserver {
     struct Step {
         std::uint64_t tick;
         JsonObj action;
+        std::uint64_t boot;  //!< a journal: the boot it was recorded in; otherwise 0
     };
 
     Control();
@@ -522,6 +553,9 @@ class Control : public BusObserver {
     void keepFaults();
     void restoreFault(const JsonObj& kept);
     void recordAction(const JsonObj& action);
+    //! Whether the scenario's step `next` is to be applied before tick `coming` (counted from its
+    //! start) is taken (m_scenarioMutex held)
+    bool stepDueLocked(std::uint32_t next, std::uint64_t coming) const;
     void notifyListeners(bool paused);
     void grantClocks();
     bool waitFinished(Clock::time_point limit);
@@ -544,17 +578,43 @@ class Control : public BusObserver {
     //! Charge the time since the last call to the messages that had the processor (m_sleepMutex held)
     void runProcessorLocked();
     //! The sleeper to wake first, its `dueNs` set; nullptr: none (m_sleepMutex held)
-    Sleeper* firstSleeperLocked();
+    Sleeper* firstSleeperLocked(bool any = false);
+    //! Whether a hung task keeps the processor from one of this urgency (m_sleepMutex held)
+    bool starvedLocked(std::uint64_t urgency) const;
+    std::uint64_t urgencyOf(std::uint64_t priority) const;
+    //! Work was not finished within the step limit: go on without the tasks that hang, if that is
+    //! wanted. False: there are none, or it is not
+    bool giveUpHung();
+    void cameBack(const void* thread);
+    //! waitFinished(), and each time the limit is reached giveUpHung(): the limit then starts again
+    bool finishWork(Clock::time_point& limit);
+    Clock::time_point stepLimit() const {
+        return Clock::now() + std::chrono::milliseconds(m_stepLimitMs.load());
+    }
     //! The delay that ends first, if it ends before `beforeNs`
     bool nextSleeper(std::uint64_t beforeNs, std::uint64_t& dueNs);
     //! Wake the task whose delay ends first. False when none is waiting.
-    bool wakeSleeper();
+    //! `any`: also one that a hung task keeps from the processor for ever
+    bool wakeSleeper(bool any = false);
     //! Whether a tick source that brackets its ticks is there to end a delay
     bool stepperPresent() const;
     void watch(bool stalled);
     bool awaitTickOpen(std::uint64_t periodUs, Clock::time_point& next, const std::atomic<bool>& quit);
     std::mutex m_sleepMutex;
     std::vector<Sleeper*> m_sleepers;
+    struct HungTaskInfo {
+        std::string name;
+        std::uint64_t tick = 0;
+        std::uint32_t order = 0;    //!< among all that were given up
+        bool running = false;       //!< in a loop: it keeps the processor from less urgent tasks
+        std::uint64_t urgency = 0;
+    };
+    std::map<const void*, HungTaskInfo> m_hung;    //!< tasks given up, by thread (m_sleepMutex)
+    std::atomic<HungTask> m_hungTask{HungTask::WATCHDOG};
+    std::atomic<std::uint32_t> m_givenUp{0};       //!< how many have been
+    Clock::time_point m_leftSince;                 //!< the tick source has gone, and a task hangs (watch thread)
+    bool m_left = false;
+    std::atomic<std::uint32_t> m_cuts{0};          //!< delays cut short in this tick
     std::uint64_t m_sleeps = 0;
     std::uint64_t m_processorNs = 0;               //!< simulated time the processor has been charged up to
     std::atomic<std::uint32_t> m_jobs{0};          //!< sleepers that wait for the processor
@@ -582,6 +642,7 @@ class Control : public BusObserver {
 
     std::atomic<std::uint64_t> m_tick{0};
     std::atomic<bool> m_reboot{false};  //!< asked for: at the end of the tick
+    std::atomic<bool> m_held{false};    //!< hold()
     std::atomic<int> m_powerOffHeld{0};
     std::mutex m_rebootMutex;           //!< the cause
     std::string m_rebootCause;

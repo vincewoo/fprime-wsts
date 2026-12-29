@@ -4998,6 +4998,142 @@ TEST_F(CoreTest, AScenarioGoesOnAfterAReboot) {
     std::remove(path.c_str());
 }
 
+TEST_F(CoreTest, OnlyAWatchdogThatIsOnWatches) {
+    Wsts::Watchdog pin;
+    EXPECT_TRUE(pin.watches()) << "a second unless it is told otherwise";
+    ASSERT_TRUE(pin.set("timeout_ms", "0"));
+    EXPECT_FALSE(pin.watches());
+    ASSERT_TRUE(pin.set("timeout_ms", "500"));
+    ASSERT_TRUE(pin.set("first_ms", "0"));
+    EXPECT_FALSE(pin.watches()) << "it starts with the first service";
+    pin.onWrite(true);
+    EXPECT_TRUE(pin.watches());
+    Wsts::RegisterFile fpga;
+    EXPECT_FALSE(fpga.watches());
+    ASSERT_TRUE(fpga.set("watchdog.timeout_ms", "500"));
+    EXPECT_TRUE(fpga.watches());
+    EXPECT_FALSE(Wsts::RegisterMapI2c().watches());
+
+    Control::HungTask what = Control::HungTask::WATCHDOG;
+    EXPECT_TRUE(Control::parseHungTask("go_on", what));
+    EXPECT_EQ(what, Control::HungTask::GO_ON);
+    EXPECT_FALSE(Control::parseHungTask("kill", what));
+}
+
+TEST_F(CoreTest, AJournalGivesEachBootWhatItWasGiven) {
+    // The recordings of a run's boots, one after the other (docs/snapshots.md)
+    BootFiles files;
+    const std::string path = tempFile("journal-boots.jsonl");
+    {
+        std::ofstream file(path);
+        file << R"({"tick": 2, "op": "inject_bytes", "endpoint": "uart", "text": "one"})" << "\n"
+             << R"({"tick": 4, "op": "gpio_force", "endpoint": "pin", "level": true})" << "\n"
+             << R"({"tick": 5, "op": "inject_bytes", "endpoint": "uart", "text": "too late"})" << "\n"
+             << R"({"op": "boot", "boot": 2})" << "\n"
+             << R"({"tick": 3, "op": "gpio_force", "endpoint": "pin", "level": true, "src": "kept"})" << "\n"
+             << R"({"tick": 5, "op": "inject_bytes", "endpoint": "uart", "text": "two"})" << "\n";
+    }
+    Control& control = Control::get();
+    control.setStepped(true);
+    ASSERT_TRUE(Boot::get().open(files.path, 1, ""));
+    ASSERT_TRUE(run(R"({"op": "scenario_load", "path": ")" + path + R"(", "mode": "journal"})"));
+    EXPECT_EQ(control.status().scenarioSteps, 4u) << "what is kept for a boot comes from the boot before it";
+    ASSERT_TRUE(run(R"({"op": "scenario_start"})"));
+    {
+        Ticker ticker(10);
+        ASSERT_TRUE(eventually([&control]() { return control.tick() >= 4; }));
+    }
+    EXPECT_EQ(received.front(), text("one"));
+
+    received.clear();
+    edges.clear();
+    control.reset();
+    Bus::get().bindByteStream("uart", [this](const Bytes& data) { received.push_back(data); });
+    Bus::get().bindGpio("pin", [this](bool level) { edges.push_back(level); });
+    ASSERT_TRUE(Boot::get().open(files.path, 2, "test"));
+    control.resumeRun(3, false);
+    control.resumeWorld();
+    EXPECT_EQ(edges, std::vector<bool>{true}) << "kept, and given once";
+    EXPECT_TRUE(control.status().scenarioState == Wsts::ScenarioState::RUNNING);
+    {
+        Ticker ticker(10);
+        ASSERT_TRUE(eventually([&control]() { return control.status().scenarioState == Wsts::ScenarioState::COMPLETED; }));
+    }
+    EXPECT_EQ(received, std::vector<Bytes>{text("two")}) << "not what the last boot did not get to";
+    control.setStepped(false);
+    std::remove(path.c_str());
+}
+
+TEST_F(CoreTest, AJournalWaitsForTheConductorToTellOfAPeer) {
+    const std::string path = tempFile("journal-peer.jsonl");
+    {
+        std::ofstream file(path);
+        file << R"({"tick": 2, "op": "inject_bytes", "endpoint": "uart", "text": "before"})" << "\n"
+             << R"({"tick": 2, "op": "link_peer", "link": "hub", "state": "down"})" << "\n"
+             << R"({"tick": 2, "op": "inject_bytes", "endpoint": "uart", "text": "after"})" << "\n";
+    }
+    Control& control = Control::get();
+    ASSERT_TRUE(run(R"({"op": "set_stepped", "stepped": true, "lockstep": true})"));
+    // In any other scenario nobody would tell
+    ASSERT_TRUE(run(R"({"op": "scenario_load", "path": ")" + path + R"("})"));
+    EXPECT_EQ(control.status().scenarioSteps, 2u);
+    ASSERT_TRUE(run(R"({"op": "scenario_load", "path": ")" + path + R"(", "mode": "journal"})"));
+    EXPECT_EQ(control.status().scenarioSteps, 3u);
+    ASSERT_TRUE(run(R"({"op": "scenario_start"})"));
+    Ticker ticker(10);
+    ASSERT_TRUE(control.grant(1));
+    ASSERT_TRUE(control.awaitGranted(std::chrono::milliseconds(2000)));
+    ASSERT_TRUE(eventually([this]() { return received.size() == 1; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    EXPECT_EQ(received, std::vector<Bytes>{text("before")});
+    EXPECT_EQ(control.status().scenarioStep, 1u);
+    EXPECT_FALSE(control.status().scenarioDue) << "it waits, and the conductor may go on";
+    control.linkPeer("hub", "up");  // not what it waits for
+    control.linkPeer("other", "down");
+    EXPECT_EQ(control.status().scenarioStep, 1u);
+    control.linkPeer("hub", "down");
+    ASSERT_TRUE(eventually([&control]() { return control.status().scenarioState == Wsts::ScenarioState::COMPLETED; }));
+    EXPECT_EQ(received, (std::vector<Bytes>{text("before"), text("after")}));
+    EXPECT_EQ(control.tick(), 1u);
+    ASSERT_TRUE(run(R"({"op": "set_stepped", "stepped": false})"));
+    std::remove(path.c_str());
+}
+
+TEST_F(CoreTest, ActionsUnderOneGateAreRecordedTogether) {
+    const std::string path = tempFile("together.jsonl");
+    ASSERT_TRUE(run(R"({"op": "record_start", "path": ")" + path + R"("})"));
+    Control::get().setStepped(true);
+    for (int i = 0; i < 2; i++) {
+        Control::ActionGate gate;
+        ASSERT_TRUE(run(R"({"op": "gpio_force", "endpoint": "pin", "level": true})"));
+        // One replayed from a recording says how it is applied now
+        ASSERT_TRUE(run(R"({"op": "gpio_force", "endpoint": "pin", "level": false, "together": true})"));
+    }
+    ASSERT_TRUE(run(R"({"op": "record_stop"})"));
+    Control::get().setStepped(false);
+    std::vector<bool> together;
+    std::ifstream file(path);
+    for (std::string line; std::getline(file, line);) {
+        if (line.find("gpio_force") != std::string::npos) {
+            together.push_back(line.find(R"("together":true)") != std::string::npos);
+        }
+    }
+    EXPECT_EQ(together, (std::vector<bool>{false, true, false, true}));
+    std::remove(path.c_str());
+}
+
+TEST_F(CoreTest, ABootThatIsHeldTakesNoTickUntilItIsLetGo) {
+    Control& control = Control::get();
+    control.setStepped(true);
+    control.hold();
+    Ticker ticker(10);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    EXPECT_EQ(control.tick(), 0u);
+    control.go();
+    EXPECT_TRUE(eventually([&control]() { return control.tick() > 2; }));
+    control.setStepped(false);
+}
+
 TEST_F(CoreTest, FlightClockKeepsGoingOverARebootOrStartsAgain) {
     BootFiles files;
     Control& control = Control::get();

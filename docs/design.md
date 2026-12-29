@@ -937,7 +937,6 @@ Built:
 Not built:
 
 - **Big-endian builds.**
-- **Snapshots of a run that has rebooted.**
 - **DARTS coupling**, drafted in [darts.md](darts.md). The draft also covers what it needs that
   other simulations could use: batched samples, images, link latency and Monte Carlo
   campaigns.

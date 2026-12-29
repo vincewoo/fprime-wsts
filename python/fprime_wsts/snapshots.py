@@ -18,6 +18,12 @@ the same build, started on the same files and given the same inputs, reaches the
   the tick and endpoint. A restored run keeps a journal of its own, so it can be
   snapshotted again.
 
+A run may have rebooted (docs/user-guide/reboots.md). Every boot records in a file of its own, and
+a snapshot holds them one after the other, each begun by a `boot` line: the replay ends each boot
+where the run did, by the same inputs, and whoever started it starts the next. In lockstep it is
+the conductor that ends and starts them, at an instant that depends on when it was asked: it notes
+what it does (`reboots.jsonl` in the element's log directory), and does the same in a restore.
+
 A system in lockstep is snapshotted as a whole: every element's journal up to the instant
 the system was held at, restored together under the conductor.
 
@@ -30,6 +36,7 @@ restored run goes on coupled from where the snapshotted one was.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import shutil
 import time
@@ -37,13 +44,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from . import boots
 from .fpp import WstsError
 
 FORMAT = 1
+#: Of a snapshot of a run that has rebooted, which an older toolkit cannot replay
+FORMAT_REBOOTED = 2
 #: In the log directory of a run (of each element, in a system)
 JOURNAL = "journal.jsonl"
 JOURNAL_META = "journal.json"
 JOURNAL_FILES = "journal-files"
+#: What the conductor of a system did as this element went down and booted (lockstep.Conductor)
+REBOOTS = "reboots.jsonl"
 #: The sandbox of a journaled or restored run's flight software, in its log directory
 SANDBOX = "files"
 #: In a snapshot (of each element, in a system)
@@ -100,6 +112,18 @@ def bus_records(path: Path) -> List[str]:
         return [line.rstrip("\n") for line in file if '"rec"' in line]
 
 
+def journal_boots(path: Path) -> List[List[str]]:
+    """The lines of a snapshot's journal, by boot"""
+    found: List[List[str]] = [[]]
+    with open(path) as file:
+        for line in file:
+            if '"op":"boot"' in line:
+                found.append([])
+            else:
+                found[-1].append(line.rstrip("\n"))
+    return found
+
+
 def compare(element: str, expected: List[str], found: List[str]) -> None:
     """Raise RestoreMismatch at the first record that differs"""
     for index in range(max(len(expected), len(found))):
@@ -131,7 +155,24 @@ def prepare_journal(simulation, sandbox: Optional[Path]) -> Path:
     shutil.copytree(own, copy)
     if simulation.record is None:
         simulation.record = str(log_dir / JOURNAL)
+    (log_dir / REBOOTS).unlink(missing_ok=True)
     return own
+
+
+#: One order for what is noted of all the elements of a system: one process runs them
+_order = itertools.count(1)
+
+
+def note_reboot(log_dir: Path, event: dict) -> None:
+    with open(log_dir / REBOOTS, "a") as file:
+        file.write(json.dumps({"seq": next(_order), **event}, separators=(",", ":")) + "\n")
+
+
+def reboots(elements: Dict[str, "Snapshot"]) -> List[dict]:
+    """What the conductor did to the elements of a snapshotted run, in order, each with its `element`"""
+    noted = [{**event, "element": name} for name, snapshot in elements.items()
+             for event in snapshot.meta.get("reboots", [])]
+    return sorted(noted, key=lambda event: event["seq"])
 
 
 def write_journal_meta(simulation, start_paused: bool, env: Dict[str, str]) -> None:
@@ -144,6 +185,9 @@ def write_journal_meta(simulation, start_paused: bool, env: Dict[str, str]) -> N
         "files": str((simulation.log_dir / JOURNAL_FILES).resolve()),
         "start_paused": start_paused,
         "env": env,
+        "reboot": simulation.reboot_settings,
+        # Started with a GDS, or as if with one (restored without one)
+        "gds": bool(simulation.gds or (simulation.restore is not None and simulation.restore.meta.get("gds"))),
         "restored_from": str(simulation.restore.path) if simulation.restore is not None else None,
     }
     (simulation.log_dir / JOURNAL_META).write_text(json.dumps(meta, indent=2) + "\n")
@@ -215,6 +259,16 @@ class Snapshot:
         return int(self.meta["tick"])
 
     @property
+    def boots(self) -> int:
+        """How often the computer had booted"""
+        return int(self.meta.get("boots", 1))
+
+    @property
+    def down(self) -> bool:
+        """The computer was down: rebooting, or without power"""
+        return bool(self.meta.get("down"))
+
+    @property
     def journal(self) -> Path:
         return self.path / JOURNAL
 
@@ -240,8 +294,9 @@ def load(path) -> Snapshot:
         meta = json.loads((path / SNAPSHOT_META).read_text())
     except (OSError, ValueError):
         raise SnapshotError(f"{path} is not a snapshot (no {SNAPSHOT_META})") from None
-    if meta.get("format") != FORMAT:
-        raise SnapshotError(f"{path}: a snapshot of format {meta.get('format')}; this toolkit reads format {FORMAT}")
+    if meta.get("format") not in (FORMAT, FORMAT_REBOOTED):
+        raise SnapshotError(f"{path}: a snapshot of format {meta.get('format')}; this toolkit reads formats {FORMAT} "
+                            f"and {FORMAT_REBOOTED}")
     snapshot = Snapshot(path, meta)
     if snapshot.is_system:
         snapshot.elements = {name: load(path / name) for name in meta["elements"]}
@@ -265,10 +320,22 @@ def find(directory) -> List[Snapshot]:
 def _copy_element(log_dir: Path, target: Path, tick: int, status: dict, kind: str) -> dict:
     meta = read_journal_meta(log_dir)
     target.mkdir(parents=True)
-    shutil.copyfile(meta["journal"], target / JOURNAL)
+    # Every boot has recorded in a file of its own
+    recorded = boots.by_boot(meta["journal"])
+    with open(target / JOURNAL, "w") as journal:
+        for boot, path in recorded:
+            if boot > 1:
+                journal.write(json.dumps({"op": "boot", "boot": boot}, separators=(",", ":")) + "\n")
+            journal.write(path.read_text())
     shutil.copytree(meta["files"], target / SANDBOX)
+    booted = recorded[-1][0]
+    if not status.get("down") and booted != int(status.get("boot", 1)):
+        raise SnapshotError(f"{log_dir} has recordings of {booted} boot(s), and the computer is in its boot "
+                            f"{status.get('boot')}")
+    noted = [json.loads(line) for line in (log_dir / REBOOTS).read_text().splitlines()] \
+        if (log_dir / REBOOTS).is_file() else []
     snapshot = {
-        "format": FORMAT,
+        "format": FORMAT_REBOOTED if booted > 1 or status.get("down") else FORMAT,
         "kind": kind,
         "deployment": meta["deployment"],
         "directory": meta["directory"],
@@ -278,6 +345,11 @@ def _copy_element(log_dir: Path, target: Path, tick: int, status: dict, kind: st
         "sim_seconds": float(status.get("sim_seconds", 0.0)),
         "start_paused": meta["start_paused"],
         "env": meta.get("env", {}),
+        "reboot": meta.get("reboot", {}),
+        "gds": meta.get("gds", False),
+        **({"boots": booted} if booted > 1 else {}),
+        **({"down": True} if status.get("down") else {}),
+        **({"reboots": noted} if noted else {}),
         "records": len(bus_records(target / JOURNAL)),
         "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "taken_from": str(log_dir),
@@ -286,13 +358,29 @@ def _copy_element(log_dir: Path, target: Path, tick: int, status: dict, kind: st
     return snapshot
 
 
-def _refuse_rebooted(statuses: Dict[str, dict]) -> None:
-    """A journal is replayed by one process from its first tick on: it cannot go through a reboot"""
-    rebooted = [name for name, status in statuses.items()
-                if status.get("down") or status.get("reboot") or int(status.get("boot", 1)) > 1]
-    if rebooted:
-        raise SnapshotError(f"{', '.join(rebooted)} has rebooted in this run, or is about to: a run can be snapshotted "
-                            "up to its first reboot only (docs/user-guide/reboots.md)")
+def _hold(sim, timeout: float) -> dict:
+    """Pause a deployment that steps itself, and leave flight software to finish. One that goes down
+    meanwhile, or is down, boots first, which takes no simulated time of its own: it then is paused as it was"""
+    from .bridge import BridgeError, ConnectionLost
+
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            if sim.lost:
+                sim.reconnect(timeout=0.1)
+            sim.pause()
+            sim.wait_quiescent(timeout=timeout)
+            status = sim.status()
+            if not status.get("reboot"):
+                return status
+        except ConnectionLost:
+            pass
+        except BridgeError:
+            if not sim.lost:
+                raise
+        if time.monotonic() >= deadline:
+            raise SnapshotError(f"the deployment did not come to rest within {timeout:g} s of being paused")
+        time.sleep(0.02)
 
 
 def take(target, path, resume: Optional[bool] = None, timeout: float = 30.0) -> Snapshot:
@@ -315,18 +403,16 @@ def take(target, path, resume: Optional[bool] = None, timeout: float = 30.0) -> 
     conducted = bool(run.get("conducted"))  # a deployment with plants, in lockstep as a system of one
     with WstsBridge(run["bridge"], request_timeout=timeout) as sim:
         before = sim.status()
-        _refuse_rebooted({"the deployment": before})
         if not before.get("stepped") or (before.get("lockstep") and not conducted):
             raise SnapshotError("a snapshot needs a run in stepped time (fprime-wsts run --stepped --journal); "
                                 "an element of a system in lockstep is snapshotted with its system")
         read_journal_meta(log_dir)  # before the run is touched
-        sim.pause()
         if conducted:
             # Its conductor takes the instant it is in, sees the pause and holds
+            sim.pause()
             status = _wait_held({"deployment": sim}, timeout)["deployment"]
         else:
-            sim.wait_quiescent(timeout=timeout)
-            status = sim.status()
+            status = _hold(sim, timeout)
         try:
             meta = _copy_element(log_dir, path, int(status["tick"]), status, "deployment")
             if conducted:
@@ -352,10 +438,10 @@ def _take_system(target: Path, log_dir: Path, run: dict, path: Path, resume: Opt
         raise SnapshotError(f"{generated} is not the generated directory of a system (no wsts-system.json)") from None
     for element in description["elements"]:
         element["bridge"] = run["elements"][element["name"]]
+    description["log_dir"] = str(log_dir)  # where the run says which computers are down
     with WstsSystem(description) as system:
         before = system.status()
-        _refuse_rebooted(before)
-        if not all(status.get("lockstep") for status in before.values()):
+        if not all(status.get("lockstep") or status.get("down") for status in before.values()):
             raise SnapshotError("a snapshot of a system needs it in lockstep (fprime-wsts run <system> --stepped "
                                 "--journal)")
         for name in before:
@@ -365,14 +451,17 @@ def _take_system(target: Path, log_dir: Path, run: dict, path: Path, resume: Opt
         # The conductor takes the instant it is in, sees the pause and holds: wait until every
         # element stays where it is, with nothing outstanding
         settled = _wait_held(system, timeout)
-        _refuse_rebooted(settled)
         path.mkdir(parents=True)
         try:
             elements = {}
             for name, status in settled.items():
+                if status.get("down"):
+                    left = boots.read_state(log_dir / name / boots.STATE_FILE)
+                    status = {"down": True, "tick": left["tick"], "tick_period_ns": left["period_ns"],
+                              "sim_seconds": left["tick"] * left["period_ns"] / 1e9}
                 elements[name] = _copy_element(log_dir / name, path / name, int(status["tick"]), status, "element")
             meta = {
-                "format": FORMAT,
+                "format": max(element["format"] for element in elements.values()),
                 "kind": "system",
                 "system": description["system"],
                 "directory": str(generated),
@@ -395,14 +484,26 @@ def _take_system(target: Path, log_dir: Path, run: dict, path: Path, resume: Opt
 def _wait_held(system, timeout: float) -> Dict[str, dict]:
     """Wait until every element (a WstsSystem, or bridges by name) is paused, quiescent and stays
     at its tick: its conductor holds"""
-    deadline = time.monotonic() + timeout
+    began = time.monotonic()
+    deadline = began + timeout
     last: Optional[Dict[str, int]] = None
     since = time.monotonic()
     while time.monotonic() < deadline:
         statuses = {name: bridge.status() for name, bridge in system.items()} if isinstance(system, dict) \
             else system.status()
-        ticks = {name: int(status["tick"]) for name, status in statuses.items()}
-        quiet = all(status.get("paused") and not status.get("activity") for status in statuses.values())
+        ticks = {name: -1 if status.get("down") else int(status["tick"]) for name, status in statuses.items()}
+        if all(status.get("down") for status in statuses.values()):
+            # Nobody to pause, and nobody to tell the time. In a run that goes on, one boots
+            if time.monotonic() >= min(deadline, began + 5):
+                raise SnapshotError("every computer of the system is down: take the snapshot once one has booted")
+            last = None
+            time.sleep(0.02)
+            continue
+        for name, status in statuses.items():
+            if not status.get("down") and not status.get("paused"):
+                system[name].pause()  # it was booting as the others were paused
+        quiet = all(status.get("down") or (status.get("paused") and not status.get("activity"))
+                    for status in statuses.values())
         if quiet and ticks == last and time.monotonic() - since >= 0.3:
             return statuses
         if ticks != last or not quiet:
@@ -442,42 +543,64 @@ def start_replay(simulation, snapshot: Snapshot) -> None:
     from .bridge import WstsBridge
 
     with WstsBridge(simulation.bridge, request_timeout=30) as sim:
-        sim.request("scenario_load", path=str(snapshot.journal), mode="stimulus")
+        sim.request("scenario_load", path=str(snapshot.journal), mode="journal")
         sim.request("scenario_start")
         if not snapshot.meta.get("start_paused"):
             sim.resume()
 
 
 def replay_done(status: dict, snapshot: Snapshot) -> bool:
-    return (status.get("paused") and status.get("scenario_state") == "completed"
+    if snapshot.down:
+        return bool(status.get("down"))
+    return (int(status.get("boot", 1)) == snapshot.boots and status.get("paused") and status.get("scenario_state") == "completed"
             and int(status.get("tick", -1)) == snapshot.tick)
 
 
 def check_replay(simulation, snapshot: Snapshot, element: str) -> None:
-    """Compare every bus record of the replay with the journal's"""
-    compare(element, bus_records(snapshot.journal), bus_records(Path(simulation.record)))
+    """Compare every bus record of the replay with the journal's, boot by boot"""
+    expected = [[line for line in lines if '"rec"' in line] for lines in journal_boots(snapshot.journal)]
+    found = [bus_records(path) for path in boots.files(simulation.record)]
+    before = 0
+    for boot in range(max(len(expected), len(found))):
+        a = expected[boot] if boot < len(expected) else []
+        try:
+            compare(element, a, found[boot] if boot < len(found) else [])
+        except RestoreMismatch as mismatch:
+            raise RestoreMismatch(element, before + mismatch.index, mismatch.expected, mismatch.found) from None
+        before += len(a)
 
 
 def complete_restore(simulation, snapshot: Snapshot) -> dict:
     """Wait until a restored deployment has replayed its journal to the snapshot's tick, then
     check it. Returns its status there."""
-    from .bridge import WstsBridge
+    from .bridge import BridgeError, WstsBridge
+
+    def differs(tick: int) -> RestoreMismatch:
+        return RestoreMismatch(snapshot.meta["deployment"], -1, f'{{"tick": {snapshot.tick}}}', f'{{"tick": {tick}}}')
 
     with WstsBridge(simulation.bridge, request_timeout=30) as sim:
         last_tick, since = -1, time.monotonic()
         while True:
-            if simulation.sim is not None and simulation.sim.poll() is not None:
-                raise WstsError(f"the restored run exited (code {simulation.sim.poll()}) at tick {last_tick}; see "
-                                f"{simulation.log_dir / 'sim.log'}")
-            status = sim.status()
+            if simulation.gone():
+                raise WstsError(simulation.boot_error or f"the restored run exited (code {simulation.sim.poll()}) at tick "
+                                                         f"{last_tick}; see {simulation.sim_log}")
+            try:
+                if sim.lost:
+                    sim.reconnect(timeout=0.1)  # it reboots, as the snapshotted run did
+                status = sim.status()
+            except BridgeError:
+                if not sim.lost:
+                    raise
+                status = {"tick": last_tick}
             if status.get("stuck"):
                 raise WstsError(f"the restored run did not finish tick {status.get('tick')}: {status['stuck']}")
             tick = int(status.get("tick", 0))
             if replay_done(status, snapshot):
                 break
-            if status.get("paused") and status.get("scenario_state") == "completed":
-                raise RestoreMismatch(snapshot.meta["deployment"], -1,
-                                      f'{{"tick": {snapshot.tick}}}', f'{{"tick": {tick}}}')
+            if (status.get("paused") and status.get("scenario_state") == "completed") or tick > snapshot.tick:
+                # Its journal ends with a pause at the snapshot's tick, in the same boot
+                check_replay(simulation, snapshot, snapshot.meta["deployment"])
+                raise differs(tick)
             if tick != last_tick:
                 last_tick, since = tick, time.monotonic()
             elif time.monotonic() - since > STALL_LIMIT:

@@ -13,9 +13,9 @@ from pathlib import Path
 
 import pytest
 
-from fprime_wsts import snapshots
+from fprime_wsts import boots, snapshots
 from fprime_wsts.bridge import WstsBridge, WstsSystem
-from fprime_wsts.runner import read_run_file
+from fprime_wsts.runner import Simulation, SystemSimulation, read_run_file
 
 T = 60
 
@@ -139,3 +139,101 @@ def test_a_system_is_restored_at_one_instant(request, wsts_restore, tmp_path):
         statuses = system.status()
         assert {name: s["tick"] for name, s in statuses.items()} == ticks
         assert all(s["paused"] for s in statuses.values())
+
+
+# ---- Runs that have rebooted (docs/user-guide/reboots.md) ----
+
+
+def bus_records(log_dir):
+    """What went over the buses of a journaled run so far, by boot"""
+    return [snapshots.bus_records(path) for path in boots.files(snapshots.read_journal_meta(log_dir)["journal"])]
+
+
+def test_a_deployment_that_has_rebooted_is_restored(payload_dir, tmp_path):
+    """A reset, a missed watchdog and a power cycle, asked for while it runs freely and while it is stepped.
+    Both runs then go on alike"""
+    original = Simulation(payload_dir, auto_ports=True, log_dir=tmp_path / "original", stepped=True, journal=True)
+    restored = None
+    try:
+        with original.start().connect() as sim:
+            sim.fault_set("spw", "drop", direction="to_flight", count=2)
+            sim.gpio_force("switchPin", True)
+            time.sleep(0.1)
+            sim.reboot("one", reset=True)
+            sim.pause()
+            sim.step(30)
+            sim.inject_text("sensorUart", "$TEMP,95.5\n")
+            sim.fault_set("watchdogPin", "drop", ticks=80)
+            sim.resume()
+            deadline = time.monotonic() + T
+            while original.boot < 3:
+                assert time.monotonic() < deadline, "the watchdog did not reset it"
+                time.sleep(0.01)
+            sim.reconnect(timeout=T)
+            sim.reboot("three")
+            sim.pause()
+            sim.step(30)
+            snapshot = snapshots.take(tmp_path / "original", tmp_path / "snapshot")
+            assert snapshot.boots == 4 and [boot.get("cause") for boot in original.boots] == [
+                None, "one", "watchdog on watchdogPin not serviced for 3000 ms", "three"]
+            sim.step(100)
+            restored = Simulation(snapshot.directory, auto_ports=True, log_dir=tmp_path / "restored", restore=snapshot)
+            with restored.start().connect() as again:
+                assert again.status()["tick"] == snapshot.tick and again.status()["boot"] == 4
+                assert restored.boots == original.boots
+                again.step(100)
+                assert bus_records(tmp_path / "original") == bus_records(tmp_path / "restored")
+    finally:
+        for simulation in (restored, original):
+            if simulation is not None:
+                assert simulation.stop() == 0
+
+
+@pytest.mark.parametrize("ends", ["up", "down", "about to reboot"])
+def test_a_system_whose_computers_have_rebooted_is_restored(request, tmp_path, monkeypatch, ends):
+    """Each computer reboots, one cuts the other's power, and a task hangs until the watchdog catches it. The
+    snapshot is taken with both up, with one down, or with one that was just asked to reboot"""
+    monkeypatch.setenv("WSTS_STEP_LIMIT_MS", "1000")
+    system_dir = Path(request.config.getoption("--wsts-system")).resolve()
+    original = SystemSimulation(system_dir, auto_ports=True, log_dir=tmp_path / "original", stepped=True, journal=True)
+    restored = None
+    try:
+        with original.start().connect() as client:
+            client.step(seconds=1)
+            client["payload"].gpio_force("switchPin", True)
+            client.reboot("payload", reset=True)
+            client.step(seconds=1)  # up to the instant it boots at
+            client["payload"].inject_text("sensorUart", "$TEMP,95.5\n")
+            client.reboot("cdh")
+            client["payload"].inject_text("sensorUart", "$TEMP,9.5\n")
+            client.step(seconds=2)
+            client["payload"].model_set("imu", "holds_bus", "1")  # in every boot from here on
+            client.step(seconds=2)
+            assert "Payload.rateGroup10Hz since tick" in client["payload"].status()["hung"]
+            client["cdh"].request("power_set", supply="payload", state="off")
+            client.step(seconds=0.4)
+            assert client.down() == ["payload"]
+            if ends != "down":
+                client["cdh"].request("power_set", supply="payload", state="auto")
+                client.step(seconds=3)
+                assert client.down() == [] and client["payload"].status()["boot"] == 3
+            if ends == "about to reboot":
+                client.reboot("cdh")
+            snapshot = snapshots.take(tmp_path / "original", tmp_path / "snapshot")
+            assert [name for name, element in snapshot.elements.items() if element.down] == client.down()
+            client.step(seconds=3)
+            restored = SystemSimulation(snapshot.directory, auto_ports=True, log_dir=tmp_path / "restored",
+                                        restore=snapshot).start()
+            with WstsSystem(restored.description) as again:
+                conductor = again.conductor()
+                conductor.wait_ready(T)
+                restored.complete_restore(conductor)
+                assert again.time() == pytest.approx(snapshot.meta["sim_seconds"])
+                again.step(seconds=3)
+                for name in snapshot.elements:
+                    assert bus_records(tmp_path / "original" / name) == bus_records(tmp_path / "restored" / name)
+                    assert restored.elements[name].boots == original.elements[name].boots
+    finally:
+        for system in (restored, original):
+            if system is not None:
+                assert set(system.stop().values()) == {0}

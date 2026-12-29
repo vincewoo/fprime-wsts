@@ -151,5 +151,3 @@ between two instants of the run.
 - **In real time a computer that is switched goes down about 20 ms after the pin changes**, since the
   process that runs the system looks at the pins that often. An off and on that is shorter is not
   missed: the computer is power-cycled.
-- **A run in which a computer was switched off cannot be [snapshotted](snapshots.md) afterwards**, as
-  after any reboot. Switching devices is no obstacle.

@@ -514,13 +514,16 @@ class Simulation:
         self._processes: List[subprocess.Popen] = []
         self.sim: Optional[subprocess.Popen] = None
         self.started = 0.0
-        # Reboots (boots.py). `reboot` overrides the manifest's section, by key
-        self.reboot_settings = boots.settings(self.report, reboot)
+        # Reboots (boots.py). `reboot` overrides the manifest's section, by key; a restored run reboots
+        # as the one that was snapshotted did
+        self.reboot_settings = boots.settings(self.report, {**(restore.meta.get("reboot", {}) if restore is not None
+                                                               else {}), **(reboot or {})})
         self.boot = 1
         self.boots: List[dict] = [{"boot": 1, "tick": 0}]  # of every boot: its number, the tick it began at, why
         self.boot_kind = "power on"  # why it booted last (boots.KINDS)
         self.crashes = 0  # reboots nobody asked for
         self.down = False  # it has ended, and is about to be started again
+        self._ready = False  # started, and restored
         self.boot_error: Optional[str] = None  # a later boot did not come up
         self.on_down: Callable[[], None] = lambda: None  # tell the rest of the system
         self.on_up: Callable[[], None] = lambda: None
@@ -537,7 +540,7 @@ class Simulation:
         self._model_process: Optional[subprocess.Popen] = None
 
     def _write_run_file(self) -> None:
-        if self.owns_run_file and not self._stopping.is_set():
+        if self.owns_run_file and self._ready and not self._stopping.is_set():
             write_run_file(self.log_dir, self.addresses())
 
     def _start_gds(self, command: List[str], log) -> None:
@@ -685,7 +688,6 @@ class Simulation:
 
     def boot_again(self, tick: int, cause: str) -> None:
         """Start the next boot, which joins the run at `tick`, and wait until it can be talked to"""
-        before = boots.read_state(self.log_dir / boots.STATE_FILE)
         self.boot += 1
         env = {key: value for key, value in self._env.items()
                if key not in ("WSTS_SCENARIO", "WSTS_SCENARIO_MODE", "WSTS_GROUND_HOLD_TICK", "WSTS_START_PAUSED")}
@@ -694,18 +696,17 @@ class Simulation:
             env["WSTS_BOOT_CLOCK"] = "epoch"
         if self.record:
             env["WSTS_RECORD"] = str(boots.numbered(Path(self.record).resolve(), self.boot))
+        if self.restore is not None and "WSTS_GROUND_HOLD_TICK" in self._env:
+            env["WSTS_GROUND_HOLD_TICK"] = self._env["WSTS_GROUND_HOLD_TICK"]  # the replay may still be under way
         if self._models:
-            env["WSTS_START_PAUSED"] = "1"  # until they are on their endpoints
+            env["WSTS_BOOT_HOLD"] = "1"  # until they are on their endpoints
         self.boots.append({"boot": self.boot, "tick": tick, "kind": self.boot_kind, "cause": cause})
         self._launch(env)
         self._wait_for_bridge()
         if self._models:
             self._start_models(self._models, resume=False)
-            with self.connect() as bridge:  # and then as it was driven before
-                if before["step_until"] > tick:
-                    bridge.request("step", ticks=before["step_until"] - tick)
-                elif not before["paused"] and not before["step_until"]:
-                    bridge.resume()
+            with self.connect() as bridge:
+                bridge.request("go")  # driven as it was before
         if self.gds:
             # The GDS stayed up, and takes the ground link of the new boot
             deadline = time.monotonic() + 15
@@ -714,6 +715,13 @@ class Simulation:
                     raise self._start_error(f"the deployment did not connect to the GDS again on port {self.gds_port}",
                                             self.sim.poll(), self.log_dir)
                 time.sleep(0.02)
+
+    def note_reboot(self, event: dict) -> None:
+        """What the conductor did to this element as it went down or booted: kept with a journal (snapshots.py)"""
+        if self.journal:
+            from .snapshots import note_reboot
+
+            note_reboot(self.log_dir, event)
 
     def end_reboots(self) -> None:
         """The run is being stopped: what ends from here on is not started again"""
@@ -800,6 +808,10 @@ class Simulation:
             arguments += ["-a", "127.0.0.1", "-p", str(self.gds_port)]
             if not self.gds_is_client:
                 self._start_gds(command, gds_log)
+        elif self.restore is not None and self.restore.meta.get("gds") and "ground_relay" in self.report:
+            # Flight software that had a ground system downlinks over the relay's endpoint, which is in the
+            # records a restore compares: it is started as it was. The relay drops what it sends
+            arguments += ["-a", "127.0.0.1", "-p", str(self.gds_port)]
         env = dict(os.environ)
         # Defaults from the manifest (`run.env`), then what this run was given
         defaults = self.report.get("run", {})
@@ -894,6 +906,10 @@ class Simulation:
                 # Best effort: the URL only means something once the HTML app answers, and
                 # that app is a child of the GDS, so a failure shows in the GDS log
                 _wait_for_port(self.gds_gui, 15)
+        if self.bridge != "none":
+            _supervised[self.bridge] = self
+        self._watcher = threading.Thread(target=self._watch, name="wsts-reboots", daemon=True)
+        self._watcher.start()
         if self.restore is not None:
             from . import snapshots
 
@@ -901,10 +917,7 @@ class Simulation:
             # An element of a system in lockstep replays under the system's conductor
             if env.get("WSTS_LOCKSTEP") != "1":
                 self.restored_status = snapshots.complete_restore(self, self.restore)
-        if self.bridge != "none":
-            _supervised[self.bridge] = self
-        self._watcher = threading.Thread(target=self._watch, name="wsts-reboots", daemon=True)
-        self._watcher.start()
+        self._ready = True
         self._write_run_file()
         return self
 
@@ -1510,11 +1523,11 @@ class SystemSimulation:
         checked, record by record"""
         from . import snapshots
 
-        targets = {name: element.tick for name, element in self.restore.elements.items()}
+        targets = {name: element.tick for name, element in self.restore.elements.items() if not element.down}
         if conductor.couplings:
             # Plants (docs/dynamics.md) re-driven along their traces, compared, not written
             conductor.shadow_plants(snapshots.load_traces(self.restore))
-        conductor.advance_to(targets, keep_going)
+        conductor.advance_to(targets, keep_going, snapshots.reboots(self.restore.elements))
         # The journals end with the pauses of the snapshot: applied before each element's next tick
         deadline = time.monotonic() + 30
         while keep_going():
@@ -1527,8 +1540,9 @@ class SystemSimulation:
                 raise WstsError(f"the restored system did not come to rest at its snapshot ({states})")
             time.sleep(0.02)
         for name, simulation in self.elements.items():
-            with simulation.connect() as bridge:
-                bridge.wait_quiescent(timeout=30)
+            if name in targets:
+                with simulation.connect() as bridge:
+                    bridge.wait_quiescent(timeout=30)
             snapshots.check_replay(simulation, self.restore.elements[name], name)
         conductor.end_shadow()
 
@@ -1878,8 +1892,9 @@ def _run_system_cli(args) -> int:
                               "was taken; paused there" + ("" if args.duration else
                                                            " (resume it through the bridges or the GDS)"))
                     if args.duration:
-                        for bridge in conductor.bridges.values():
-                            bridge.resume()
+                        for name, bridge in conductor.bridges.items():
+                            if name in conductor.state:  # one that is down boots running
+                                bridge.resume()
                 # Simulated seconds; without a duration, until interrupted. A pause of any
                 # element (the GDS, a client) holds the whole system. After a restore, the
                 # duration counts from the snapshot.
@@ -1923,6 +1938,7 @@ def _run_system_cli(args) -> int:
                   **({"dynamics": [spec["name"] for spec in system.description["dynamics"]]}
                      if system.description.get("dynamics") else {}),
                   **({"stuck": stuck} if stuck else {}), **({"error": lockstep_error} if lockstep_error else {})}
+    hung = {name: status["hung"] for name, status in statuses.items() if status.get("hung")}
     summary = {
         "system": system.name,
         **({"restored": {"snapshot": str(system.restore.path), "elements": system.restore.meta["elements"]}}
@@ -1935,6 +1951,7 @@ def _run_system_cli(args) -> int:
         "gds_gui": system.gds_gui_url,
         "gds_port": system.elements[system.ground].gds_port if gds else None,
         **timing,
+        **({"hung": hung} if hung else {}),
         "elements": {
             name: {
                 "deployment": simulation.binary.name,
@@ -1989,7 +2006,14 @@ def _run_system_cli(args) -> int:
                   + (f": {asserts[name]['message']}" if asserts.get(name) else "") + _boot_note(rebooted[name])
                   + f"; see {system.elements[name].sim_log}", file=sys.stderr)
         return 1
-    return 0 if all(code in (0, None) for code in codes.values()) else 1
+    for name, tasks in hung.items():
+        _print_hung(tasks, system.elements[name].sim_log, f"element '{name}': ")
+    return 0 if all(code in (0, None) for code in codes.values()) and not hung else 1
+
+
+def _print_hung(tasks: str, log: Path, where: str = "") -> None:
+    print(f"{where}a task hung, and nothing had reset the computer when the run ended: {tasks}; see {log}",
+          file=sys.stderr)
 
 
 def _boot_note(summary: dict) -> str:
@@ -2213,6 +2237,7 @@ def _run_cli(args) -> int:
         timing = {"stepped": True, "sim_seconds": simulated, "speed": round(simulated / wall, 1) if wall > 0 else None,
                   **({"lockstep": True, "dynamics": [spec["name"] for spec in plants]} if conducted else {}),
                   **({"stuck": stuck} if stuck else {}),
+                  **({"hung": status["hung"]} if status.get("hung") else {}),
                   **({"error": lockstep_error} if lockstep_error else {}),
                   **({"tick_times": status["tick_times"]} if status.get("tick_times") else {})}
     summary = {
@@ -2257,6 +2282,9 @@ def _run_cli(args) -> int:
         print("the simulation exited on its own" + (f": {assertion['message']}" if assertion else "")
               + _boot_note(rebooted) + f"; see {simulation.sim_log}", file=sys.stderr)
         return 1
+    if timing.get("hung"):
+        _print_hung(timing["hung"], simulation.sim_log)
+        return 1
     return 0 if code in (0, None) else 1
 
 
@@ -2275,7 +2303,7 @@ def restore_deployment(simulation: "Simulation", conductor, keep_going: Callable
 
     snapshot = simulation.restore
     conductor.shadow_plants(snapshots.load_traces(snapshot))
-    conductor.advance_to({"deployment": snapshot.tick}, keep_going)
+    conductor.advance_to({"deployment": snapshot.tick}, keep_going, snapshots.reboots({"deployment": snapshot}))
     deadline = time.monotonic() + 30
     with simulation.connect() as bridge:
         while not snapshots.replay_done(bridge.status(), snapshot):  # its journal ends with the pause

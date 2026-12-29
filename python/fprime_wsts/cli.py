@@ -427,6 +427,8 @@ def cmd_status(args: argparse.Namespace) -> int:
             print(f"  about to reboot ({status['reboot']})")
         if status.get("stuck"):
             print(f"  stuck: {status['stuck']}")
+        if status.get("hung"):
+            print(f"  hangs: {status['hung']}")
         if status.get("turn_passed_on"):
             print(f"  blocked in the host, outside the fixed order: {status['turn_passed_on']}")
         print(f"  bus: {status.get('transactions')} transaction(s), {status.get('bytes')} byte(s), "
