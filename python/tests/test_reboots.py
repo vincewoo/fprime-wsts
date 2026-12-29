@@ -4,6 +4,7 @@ for the deployment, a small program that speaks the bridge's protocol and keeps 
 
 import json
 import re
+import socket
 import struct
 import sys
 import time
@@ -11,9 +12,10 @@ import time
 import pytest
 
 from fprime_wsts import boots, lockstep, runner
-from fprime_wsts.bridge import BridgeError, ConnectionLost, WstsSystem
+from fprime_wsts.bridge import BridgeError, ConnectionLost, WstsSystem, connect_tcp
 from fprime_wsts.fpp import WstsError
 from fprime_wsts.manifest import TOOLKIT_ROOT, load_manifest
+from fprime_wsts.plant_socket import free_port
 from fprime_wsts.runner import Simulation
 
 STAND_IN = """#!{python}
@@ -237,6 +239,61 @@ def test_a_run_stopped_while_the_computer_is_down(tmp_path):
     began = time.monotonic()
     assert simulation.stop() is None, "it has no exit code: it was down"
     assert time.monotonic() - began < 5
+
+
+def test_a_system_is_asked_at_any_moment_of_a_reboot(tmp_path):
+    """The computer goes down between any two requests, or under one: it is down then, not an error"""
+    directory = tmp_path / "payload"
+    directory.mkdir()
+    simulation = Simulation(make_stand_in(directory), auto_ports=True, reboot={"boot_ms": 100}, log_dir=tmp_path / "logs")
+
+    def write_run_file():  # as SystemSimulation does, some time after the connection was lost
+        time.sleep(0.05)
+        runner.write_run_file(tmp_path / "logs", {"elements": {"payload": simulation.bridge},
+                                             "boots": {"payload": simulation.boot},
+                                             "down": ["payload"] if simulation.down else []})
+
+    simulation.on_change = write_run_file
+    with simulation:
+        with WstsSystem({"system": "Demo", "ground": "payload", "links": [], "log_dir": str(tmp_path / "logs"),
+                         "elements": [{"name": "payload", "bridge": simulation.bridge}]}) as client:
+            for boot in (2, 3, 4):
+                client["payload"].request("reboot")  # returns before the process ends
+                seen = []
+                while not seen or seen[-1].get("boot") != boot:
+                    seen.append(client.status()["payload"])
+                    client.pause()
+                assert {"down": True} in seen
+            with pytest.raises(ConnectionLost):  # a computer that ends for good is an error still
+                client["payload"].request("crash")
+            eventually(simulation.gone)
+            with pytest.raises(BridgeError):
+                client.status()
+
+
+def test_a_bridge_that_cannot_open_says_why_at_once(tmp_path):
+    make_stand_in(tmp_path)
+    program = tmp_path / "build-artifacts" / "Linux" / "sim" / "bin" / "Mission"
+    program.write_text(f"#!{sys.executable}\nimport time\n"
+                       "print('[WSTS] bridge: cannot bind tcp:50100: Address already in use', flush=True)\ntime.sleep(60)\n")
+    started = time.monotonic()
+    with pytest.raises(WstsError, match="did not open its bridge.*cannot bind.*already in use: --auto-ports"):
+        Simulation(tmp_path, bridge=f"tcp:{free_port()}").start()
+    assert time.monotonic() - started < 10
+
+
+def test_waiting_for_a_port_never_takes_it():
+    """A client that tries a port nobody listens on, as while a computer is down, could get a connection
+    to itself, and its closed sockets could hold the port for a minute"""
+    port = free_port()
+    for _ in range(40000):  # more than the ports the system picks a local one from
+        with pytest.raises(OSError):
+            connect_tcp("127.0.0.1", port, timeout=1)
+    with socket.socket() as server:
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind(("127.0.0.1", port))
+        server.listen()
+        connect_tcp("127.0.0.1", port, timeout=1).close()
 
 
 # ---- A system in lockstep ----

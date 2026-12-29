@@ -108,8 +108,21 @@ bool ElementClient::connectLocked(std::string& error) {
     int fd = -1;
     for (addrinfo* candidate = found; candidate != nullptr; candidate = candidate->ai_next) {
         fd = ::socket(candidate->ai_family, candidate->ai_socktype, candidate->ai_protocol);
+        // While the element is down nothing listens there. This side must not take the port from its next
+        // boot: neither by a connection to itself, which TCP makes when the local port the system picks is
+        // that one, nor by holding its local port for a minute after it is closed
+        const int one = 1;
+        if (fd >= 0) {
+            (void)::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        }
         if (fd >= 0 && ::connect(fd, candidate->ai_addr, candidate->ai_addrlen) == 0) {
-            break;
+            sockaddr_storage here{};
+            socklen_t length = sizeof here;
+            if (::getsockname(fd, reinterpret_cast<sockaddr*>(&here), &length) != 0 ||
+                length != candidate->ai_addrlen || std::memcmp(&here, candidate->ai_addr, length) != 0) {
+                break;
+            }
+            errno = ECONNREFUSED;
         }
         if (fd >= 0) {
             ::close(fd);

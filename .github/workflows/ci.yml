@@ -106,7 +106,7 @@ jobs:
             id: mission
             tests: tests/e2e
             directory: examples/mission-sim/wsts/Mission
-            options: --wsts-system examples/mission-sim/wsts/Mission
+            options: --wsts-system examples/mission-sim/wsts/Mission --wsts-auto-ports
             dictionary: wsts-logs/MissionDictionary.json
           # Cdh with a radio-like ground link
           - name: ground relay
@@ -179,7 +179,7 @@ jobs:
             manifest: examples/mission-sim/wsts-system.yaml
             tests: tests/e2e
             directory: examples/mission-sim/wsts/Mission
-            options: --wsts-system examples/mission-sim/wsts/Mission
+            options: --wsts-system examples/mission-sim/wsts/Mission --wsts-auto-ports
             dictionary: wsts-logs/MissionDictionary.json
           - name: ground relay
             id: radio
