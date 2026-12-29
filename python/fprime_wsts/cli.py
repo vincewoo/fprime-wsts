@@ -703,7 +703,7 @@ def main(argv=None) -> int:
         description="Send one action to a running simulation through its bridge and print the answer. The actions "
                     "and their fields are those of scenario files (docs/reference.md, 'Actions'): pause, resume, "
                     "set_rate, fault_set, fault_clear, inject_bytes, gpio_force, gpio_get, i2c_reg_set, reg_set, "
-                    "irq_raise, model_set, record_start, record_stop, scenario_load, scenario_start, scenario_stop, "
+                    "irq_raise, model_set, file_corrupt, file_truncate, record_start, record_stop, scenario_load, scenario_start, scenario_stop, "
                     "log, status.")
     ctl.add_argument("directory", help="generated simulation deployment or system directory")
     ctl.add_argument("op", help="the action, e.g. fault_set")

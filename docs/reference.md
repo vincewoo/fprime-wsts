@@ -951,6 +951,8 @@ Used identically by the bridge, scenario files and (through its commands) `Wsts.
 | `reg_set` | `endpoint`, `offset`, `value` | Set a register of the register block on an endpoint, without a flight write (no write mask, no hook). 64-bit values may be given as `"0x…"` strings |
 | `irq_raise` | `endpoint`, `number`=0 | Raise an interrupt of the register block on an endpoint |
 | `model_set` | `model`, `key`, `value` | Set a model parameter |
+| `file_corrupt` | `path`, `offset`=0, `count`=1, `mask`=255 | XOR `count` bytes of a file of flight software from `offset` (negative: from the end) with `mask`, as it is stored. `path` is as flight software names it. See [Storage faults](user-guide/storage.md) |
+| `file_truncate` | `path`, `size`=0 | Cut a file of flight software off after `size` bytes |
 | `power_set` | `supply`, `state`: `on`, `off` or `auto` | Switch a supply of the manifest's `power`, or another computer this one powers, whatever its pin and a plant say; `auto` gives it back to them. See [Switched power](user-guide/power.md) |
 | `power_feed` | `supply`, `on` | A plant's: whether there is anything to switch on. Off, the supply is off whatever its pin says |
 | `record_start` / `record_stop` | `path` | Record bus traffic and actions |
@@ -980,6 +982,16 @@ to the log directory, or `--files-dir`).
 task of flight software. Each message the task takes costs `arg` microseconds of processor time (at
 least 1) before it is handled; `count` counts messages, and `dir` means nothing
 ([Slow tasks](user-guide/control.md#slow-tasks)).
+
+Files of flight software are the targets `file:<path>` (`*` in it stands for any characters) and, for opening them,
+`file:<path>:open`, which takes `error` and `delay`. On `file:<path>`, `to_device` is writing and `to_flight` reading:
+
+| `kind` on `file:<path>` | Effect | `arg` |
+|---|---|---|
+| `drop`, `corrupt`, `delay`, `error`, `stuck`, `bit_errors`, `burst_errors` | On what is written or read ([Storage faults](user-guide/storage.md#what-can-go-wrong)); `duplicate` is refused | As above; for `error` a status of `Os::File`, 1 to 11, or 0 for `OTHER_ERROR` |
+| `full` | That many more bytes fit; removing and truncating give room back. `count` counts writes that did not fit | bytes. `arg` of the armed fault is what fits now |
+| `cut_off` | The computer is reset when that many more bytes are written, once | bytes |
+| `unsynced` | At the next boot each file has what it had when it was last synced. `count` counts files that lost data | |
 
 `bit_errors` and `burst_errors` act on byte streams and packets: the errors fall where the
 count of bits or bytes since the last one says, across sends, as on a serial line, and a
@@ -1294,7 +1306,7 @@ Without `wstsControl` (`control: false`) there is no `wstsTlm`. The report's
 ## `Wsts.SimControl`
 
 Commands mirror the actions (see the README); `SIM_STEP` (`ticks`) is `step`,
-`SIM_SET_STEPPED` (`stepped`) is `set_stepped` and `SIM_REBOOT` (`kind`: `POWER_CYCLE` or `RESET`) is `reboot`; `POWER_SET` (`supply`, `state`: `AUTO`, `ON` or `OFF`) is `power_set`; `REG_SET` (`endpoint`, `offset`, `value`,
+`SIM_SET_STEPPED` (`stepped`) is `set_stepped` and `SIM_REBOOT` (`kind`: `POWER_CYCLE` or `RESET`) is `reboot`; `POWER_SET` (`supply`, `state`: `AUTO`, `ON` or `OFF`) is `power_set`; `FILE_CORRUPT` (`path`, `offset`, `count`, `mask`) and `FILE_TRUNCATE` (`path`, `size`) are `file_corrupt` and `file_truncate`; `REG_SET` (`endpoint`, `offset`, `value`,
 both 64 bits) and `IRQ_RAISE` (`endpoint`, `number`) are those of the register kind. Events: `SimPaused`, `SimResumed`,
 `SimRateSet`, `FaultArmed`, `FaultTriggered` (first application of a fault only),
 `FaultExpired`, `FaultsCleared`, `Injected`, `ScenarioLoaded`, `ScenarioStarted`,

@@ -581,7 +581,7 @@ def test_flight_root_is_carried_into_the_generated_project(default):
     # wstsControl alone: the deployment would assert at start-up
     table, endpoints = default.report["warnings"]
     assert endpoints.startswith("wstsEndpoints ")
-    assert "registers 44 opcodes" in table and "table holds 36" in table and "control: false" in table
+    assert "registers 46 opcodes" in table and "table holds 36" in table and "control: false" in table
 
 
 @needs_fpp

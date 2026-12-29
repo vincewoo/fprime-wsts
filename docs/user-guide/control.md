@@ -38,6 +38,7 @@ flowchart LR
 | `irq_raise` | `IRQ_RAISE` | `raise_irq(endpoint, number)` | Raise an interrupt of a register block |
 | `model_set` | `MODEL_SET`, and `wstsModels.MODEL_SET` with the model from a list | `model_set(model, key, value)` | Set a model parameter |
 | `power_set` | `POWER_SET`, and `wstsEndpoints.POWER_SET` with the supply from a list | `power_set(supply, state)` | Switch a supply on or off, whatever its pin says ([Switched power](power.md)) |
+| `file_corrupt`, `file_truncate` | `FILE_CORRUPT`, `FILE_TRUNCATE` | `file_corrupt(path, offset, count, mask)`, `file_truncate(path, size)` | Damage a file of flight software, as it is stored ([Storage faults](storage.md)) |
 | `record_start`, `record_stop` | `RECORD_START`, `RECORD_STOP` | `record_start(path)`, `record_stop()` | Record bus traffic and actions |
 | `scenario_load`, `_start`, `_stop` | `SCENARIO_LOAD`, … | `scenario_load()`, `run_scenario()` | Play a scenario or recording |
 | `log` | | | A marker event (`SimLog`) |
@@ -207,6 +208,15 @@ I2C status values are those of `Drv.I2cStatus` (1 address, 2 write, 3 read, 5 ot
 register block's interrupts are a fault target of their own, `<endpoint>:irq`. A fault's
 first application raises `FaultTriggered`, and its end `FaultExpired`, so a test can see
 exactly when the fault was felt.
+
+### Files
+
+Files of flight software are fault targets too, by their path: a full storage, writes that fail, a reset in
+the middle of a save. They have a page of their own, [Storage faults](storage.md).
+
+```python
+sim.fault_set("file:/ram0/*", "full", arg=1000)     # 1000 more bytes fit
+```
 
 ### Slow tasks
 

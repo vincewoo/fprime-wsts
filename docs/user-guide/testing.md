@@ -45,7 +45,8 @@ branches do not have ([several flight branches](manifest.md#one-manifest-for-sev
 
 Both `wsts.reboot()` and `wsts_system.reboot("payload")` power-cycle a computer in a test,
 and with `reset=True` reset it, its devices powered ([Reboots](reboots.md)).
-`wsts.power_set("imuRail", "off")` takes the power of single devices ([Switched power](power.md)).
+`wsts.power_set("imuRail", "off")` takes the power of single devices ([Switched power](power.md)),
+and `wsts.fault_set("file:/ram0/*", "full")` fills flight software's storage ([Storage faults](storage.md)).
 
 ## A closed-loop test
 

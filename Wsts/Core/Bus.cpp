@@ -5,6 +5,7 @@
 #include <Wsts/Core/Bus.hpp>
 
 #include <Wsts/Core/Activity.hpp>
+#include <Wsts/Core/Storage.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -17,7 +18,7 @@ namespace Wsts {
 namespace {
 
 const char* const KIND_NAMES[] = {"drop", "corrupt", "delay", "duplicate", "error", "stuck", "bit_errors", "burst_errors",
-                                 "slow"};
+                                 "slow", "full", "cut_off", "unsynced"};
 const char* const DIR_NAMES[] = {"both", "to_device", "to_flight"};
 
 std::string lower(const std::string& in) {
@@ -69,6 +70,23 @@ std::uint64_t widthMask(unsigned width) {
 //! it, and not by a test or a recording
 bool fromDevice(const std::string& src) {
     return src != "inject" && src != "replay";
+}
+
+bool isFileTarget(const std::string& target) {
+    return target.compare(0, 5, "file:") == 0;
+}
+
+//! Whether a fault armed on `armed` acts on `target`: the same name, or files that it names
+bool aimedAt(const std::string& armed, const std::string& target) {
+    if (armed == target) {
+        return true;
+    }
+    std::string pattern;
+    std::string path;
+    bool opening = false;
+    bool opened = false;
+    return isFileTarget(target) && Storage::isTarget(armed, pattern, opening) &&
+           Storage::isTarget(target, path, opened) && opening == opened && Storage::matches(pattern, path);
 }
 
 void delay(std::uint32_t ms) {
@@ -380,7 +398,7 @@ std::uint32_t Bus::addFault(const Fault& fault) {
         copy.untilNext = nextGap(copy.rng, copy.arg);
     }
     m_faults.push_back(copy);
-    this->noteSlowFaults();
+    this->noteFaults();
     return copy.id;
 }
 
@@ -395,21 +413,40 @@ std::uint32_t Bus::clearFaults(const std::string& endpoint) {
             ++it;
         }
     }
-    this->noteSlowFaults();
+    this->noteFaults();
     return removed;
 }
 
-void Bus::noteSlowFaults() {
+void Bus::noteFaults() {
     m_tasksSlowed.store(std::any_of(m_faults.begin(), m_faults.end(),
                                     [](const Fault& fault) { return fault.kind == FaultKind::SLOW; }));
+    m_filesFaulted.store(std::any_of(m_faults.begin(), m_faults.end(),
+                                     [](const Fault& fault) { return isFileTarget(fault.endpoint); }));
+}
+
+std::vector<Fault>::iterator Bus::hitLocked(std::vector<Fault>::iterator it, std::vector<Hit>& hits, bool last) {
+    Fault& fault = *it;
+    fault.hits++;
+    bool expired = last;
+    if (fault.count > 0) {
+        fault.count--;
+        expired = expired || (fault.count == 0);
+    }
+    hits.push_back(Hit{fault, fault.hits == 1, expired});
+    return expired ? m_faults.erase(it) : it + 1;
+}
+
+void Bus::reportHits(const std::vector<Hit>& hits) {
+    m_faultHits += hits.size();
+    BusObserver* observer = m_observer.load();
+    if (observer != nullptr) {
+        for (const Hit& hit : hits) {
+            observer->onFaultHit(hit.fault, hit.first, hit.expired);
+        }
+    }
 }
 
 std::uint64_t Bus::slowTask(const std::string& task) {
-    struct Hit {
-        Fault fault;
-        bool first;
-        bool expired;
-    };
     std::vector<Hit> hits;
     std::uint64_t microseconds = 0;
     {
@@ -423,24 +460,11 @@ std::uint64_t Bus::slowTask(const std::string& task) {
                 continue;
             }
             microseconds += fault.arg;
-            fault.hits++;
-            bool expired = false;
-            if (fault.count > 0) {
-                fault.count--;
-                expired = (fault.count == 0);
-            }
-            hits.push_back(Hit{fault, fault.hits == 1, expired});
-            it = expired ? m_faults.erase(it) : it + 1;
+            it = this->hitLocked(it, hits);
         }
-        this->noteSlowFaults();
+        this->noteFaults();
     }
-    m_faultHits += hits.size();
-    BusObserver* observer = m_observer.load();
-    if (observer != nullptr) {
-        for (const Hit& hit : hits) {
-            observer->onFaultHit(hit.fault, hit.first, hit.expired);
-        }
-    }
+    this->reportHits(hits);
     return microseconds;
 }
 
@@ -464,24 +488,21 @@ void Bus::expireFaults(std::uint64_t tick, std::vector<Fault>& expired) {
             ++it;
         }
     }
-    this->noteSlowFaults();
+    this->noteFaults();
 }
 
-Bus::Effects Bus::applyFaults(const std::string& endpoint, FaultDir dir) {
+Bus::Effects Bus::applyFaults(const std::string& endpoint, FaultDir dir, const std::string& also, bool accessOnly) {
     Effects effects;
-    struct Hit {
-        Fault fault;
-        bool first;
-        bool expired;
-    };
     std::vector<Hit> hits;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         for (auto it = m_faults.begin(); it != m_faults.end();) {
             Fault& fault = *it;
             const bool dirMatch = (fault.dir == FaultDir::BOTH) || (fault.dir == dir);
-            if (fault.endpoint != endpoint || !dirMatch || isErrorFault(fault.kind)) {
-                ++it;  // error faults act on the data, in applyErrors
+            if (!(aimedAt(fault.endpoint, endpoint) || (!also.empty() && aimedAt(fault.endpoint, also))) || !dirMatch ||
+                isErrorFault(fault.kind) || isStorageFault(fault.kind) ||
+                (accessOnly && fault.kind != FaultKind::ERROR && fault.kind != FaultKind::DELAY)) {
+                ++it;  // error faults act on the data, in applyErrors; those of storage in file...()
                 continue;
             }
             switch (fault.kind) {
@@ -501,7 +522,7 @@ Bus::Effects Bus::applyFaults(const std::string& endpoint, FaultDir dir) {
                     break;
                 case FaultKind::ERROR:
                     effects.error = true;
-                    effects.status = (fault.arg == 0) ? 1 : static_cast<int>(fault.arg);
+                    effects.status = (fault.arg == 0 && !isFileTarget(endpoint)) ? 1 : static_cast<int>(fault.arg);
                     break;
                 case FaultKind::STUCK:
                     effects.stuck = true;
@@ -510,37 +531,24 @@ Bus::Effects Bus::applyFaults(const std::string& endpoint, FaultDir dir) {
                 case FaultKind::BIT_ERRORS:
                 case FaultKind::BURST_ERRORS:
                 case FaultKind::SLOW:
+                case FaultKind::FULL:
+                case FaultKind::CUT_OFF:
+                case FaultKind::UNSYNCED:
                     break;
             }
-            fault.hits++;
-            bool expired = false;
-            if (fault.count > 0) {
-                fault.count--;
-                expired = (fault.count == 0);
-            }
-            hits.push_back(Hit{fault, fault.hits == 1, expired});
-            if (expired) {
-                it = m_faults.erase(it);
-            } else {
-                ++it;
-            }
+            it = this->hitLocked(it, hits);
         }
+        this->noteFaults();
     }
     if (!hits.empty()) {
-        m_faultHits += hits.size();
-        {
+        if (!isFileTarget(endpoint)) {
             // An endpoint's interrupts ("<endpoint>:irq") count with the endpoint
             const std::size_t irq = endpoint.rfind(":irq");
             const std::string name = (irq != std::string::npos && irq + 4 == endpoint.size()) ? endpoint.substr(0, irq) : endpoint;
             std::lock_guard<std::mutex> lock(m_trafficMutex);
             m_traffic[name].faultHits += hits.size();
         }
-        BusObserver* observer = m_observer.load();
-        if (observer != nullptr) {
-            for (const Hit& hit : hits) {
-                observer->onFaultHit(hit.fault, hit.first, hit.expired);
-            }
-        }
+        this->reportHits(hits);
     }
     return effects;
 }
@@ -549,18 +557,13 @@ void Bus::applyErrors(const std::string& endpoint, FaultDir dir, Bytes& data) {
     if (data.empty()) {
         return;
     }
-    struct Hit {
-        Fault fault;
-        bool first;
-        bool expired;
-    };
     std::vector<Hit> hits;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         for (auto it = m_faults.begin(); it != m_faults.end();) {
             Fault& fault = *it;
             const bool dirMatch = (fault.dir == FaultDir::BOTH) || (fault.dir == dir);
-            if (fault.endpoint != endpoint || !dirMatch || !isErrorFault(fault.kind)) {
+            if (!aimedAt(fault.endpoint, endpoint) || !dirMatch || !isErrorFault(fault.kind)) {
                 ++it;
                 continue;
             }
@@ -597,20 +600,184 @@ void Bus::applyErrors(const std::string& endpoint, FaultDir dir, Bytes& data) {
                 ++it;
             }
         }
+        this->noteFaults();
     }
     if (!hits.empty()) {
-        m_faultHits += hits.size();
-        {
+        if (!isFileTarget(endpoint)) {
             std::lock_guard<std::mutex> lock(m_trafficMutex);
             m_traffic[endpoint].faultHits += hits.size();
         }
-        BusObserver* observer = m_observer.load();
-        if (observer != nullptr) {
-            for (const Hit& hit : hits) {
-                observer->onFaultHit(hit.fault, hit.first, hit.expired);
+        this->reportHits(hits);
+    }
+}
+
+// ----------------------------------------------------------------------
+// Files (Storage.hpp)
+// ----------------------------------------------------------------------
+
+Bus::FileOutcome Bus::fileAccess(const std::string& target, FaultDir dir, const std::string& also) {
+    const Effects effects = this->applyFaults(target, dir, also, true);
+    delay(effects.delayMs);
+    FileOutcome outcome;
+    outcome.error = effects.error;
+    outcome.status = effects.status;
+    return outcome;
+}
+
+Bus::FileOutcome Bus::fileData(const std::string& path, FaultDir dir, Bytes& data) {
+    const std::string target = Storage::target(path);
+    const Effects effects = this->applyFaults(target, dir);
+    delay(effects.delayMs);
+    FileOutcome outcome;
+    outcome.error = effects.error;
+    outcome.status = effects.status;
+    outcome.lost = effects.drop || (effects.stuck && dir == FaultDir::TO_DEVICE);
+    if (outcome.error || outcome.lost) {
+        return outcome;
+    }
+    if (effects.stuck) {
+        std::fill(data.begin(), data.end(), static_cast<std::uint8_t>(effects.stuckValue));
+    }
+    if (effects.corrupt) {
+        corrupt(data, effects.mask);
+    }
+    this->applyErrors(target, dir, data);
+    return outcome;
+}
+
+std::uint64_t Bus::fileGrow(const std::string& path, std::uint64_t bytes, bool whole) {
+    if (bytes == 0) {
+        return 0;
+    }
+    const std::string target = Storage::target(path);
+    std::uint64_t fits = bytes;
+    bool changed = false;
+    std::vector<Hit> hits;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (const Fault& fault : m_faults) {
+            if (fault.kind == FaultKind::FULL && aimedAt(fault.endpoint, target)) {
+                fits = std::min<std::uint64_t>(fits, fault.arg);
+            }
+        }
+        if (whole && fits < bytes) {
+            fits = 0;
+        }
+        for (auto it = m_faults.begin(); it != m_faults.end();) {
+            if (it->kind != FaultKind::FULL || !aimedAt(it->endpoint, target)) {
+                ++it;
+                continue;
+            }
+            const bool refused = it->arg < bytes;
+            it->arg -= static_cast<std::uint32_t>(fits);
+            changed = changed || fits > 0;
+            it = refused ? this->hitLocked(it, hits) : it + 1;
+        }
+        this->noteFaults();
+    }
+    this->reportHits(hits);
+    BusObserver* observer = m_observer.load();
+    if (changed && observer != nullptr) {
+        observer->onFaultChanged();
+    }
+    return fits;
+}
+
+void Bus::fileFreed(const std::string& path, std::uint64_t bytes) {
+    if (bytes == 0 || !m_filesFaulted.load()) {
+        return;
+    }
+    const std::string target = Storage::target(path);
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (Fault& fault : m_faults) {
+            if (fault.kind == FaultKind::FULL && aimedAt(fault.endpoint, target)) {
+                fault.arg = static_cast<std::uint32_t>(std::min<std::uint64_t>(0xFFFFFFFFull, fault.arg + bytes));
+                changed = true;
             }
         }
     }
+    BusObserver* observer = m_observer.load();
+    if (changed && observer != nullptr) {
+        observer->onFaultChanged();
+    }
+}
+
+bool Bus::fileRoom(const std::string& path, std::uint64_t& bytes) {
+    // A directory is on the storage that a fault on what is in it is about
+    const std::string target = Storage::target(path);
+    const std::string inside = target + (path.empty() || path.back() != '/' ? "/" : "");
+    bool found = false;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const Fault& fault : m_faults) {
+        if (fault.kind == FaultKind::FULL && (aimedAt(fault.endpoint, target) || aimedAt(fault.endpoint, inside))) {
+            bytes = found ? std::min<std::uint64_t>(bytes, fault.arg) : fault.arg;
+            found = true;
+        }
+    }
+    return found;
+}
+
+std::uint64_t Bus::fileCut(const std::string& path, std::uint64_t bytes, bool& cut) {
+    cut = false;
+    if (bytes == 0) {
+        return 0;
+    }
+    const std::string target = Storage::target(path);
+    std::uint64_t until = bytes;
+    bool changed = false;
+    std::vector<Hit> hits;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (const Fault& fault : m_faults) {
+            if (fault.kind == FaultKind::CUT_OFF && aimedAt(fault.endpoint, target) && fault.arg <= until) {
+                until = fault.arg;
+                cut = true;
+            }
+        }
+        for (auto it = m_faults.begin(); it != m_faults.end();) {
+            if (it->kind != FaultKind::CUT_OFF || !aimedAt(it->endpoint, target)) {
+                ++it;
+                continue;
+            }
+            it->arg -= static_cast<std::uint32_t>(until);
+            changed = true;
+            it = (cut && it->arg == 0) ? this->hitLocked(it, hits, true) : it + 1;
+        }
+        this->noteFaults();
+    }
+    this->reportHits(hits);
+    BusObserver* observer = m_observer.load();
+    if (changed && observer != nullptr) {
+        observer->onFaultChanged();
+    }
+    return until;
+}
+
+bool Bus::fileUnsynced(const std::string& path) {
+    if (!m_filesFaulted.load()) {
+        return false;
+    }
+    const std::string target = Storage::target(path);
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return std::any_of(m_faults.begin(), m_faults.end(), [&](const Fault& fault) {
+        return fault.kind == FaultKind::UNSYNCED && aimedAt(fault.endpoint, target);
+    });
+}
+
+void Bus::fileLost(const std::string& path) {
+    const std::string target = Storage::target(path);
+    std::vector<Hit> hits;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (auto it = m_faults.begin(); it != m_faults.end();) {
+            const bool lost = it->kind == FaultKind::UNSYNCED && aimedAt(it->endpoint, target);
+            it = lost ? this->hitLocked(it, hits) : it + 1;
+        }
+        this->noteFaults();
+    }
+    this->reportHits(hits);
 }
 
 void Bus::emit(Record& record) {

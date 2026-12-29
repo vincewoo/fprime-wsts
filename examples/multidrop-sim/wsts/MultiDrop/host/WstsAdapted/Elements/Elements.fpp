@@ -64,6 +64,20 @@ module WstsAdapted {
       kind: Wsts.SimRebootKind
     ) opcode 0x0d
 
+    @ Damage a file of the element's flight software: XOR count bytes from offset with mask
+    sync command FILE_CORRUPT(
+      path: string size 200
+      offset: I32
+      count: U32
+      mask: U8
+    ) opcode 0x0f
+
+    @ Cut a file of the element's flight software off after size bytes
+    sync command FILE_TRUNCATE(
+      path: string size 200
+      $size: U32
+    ) opcode 0x10
+
     @ A command was applied on element nodeA
     event Applied(commandName: string size 40) \
       severity activity low \
@@ -160,6 +174,20 @@ module WstsAdapted {
       kind: Wsts.SimRebootKind
     ) opcode 0x0d
 
+    @ Damage a file of the element's flight software: XOR count bytes from offset with mask
+    sync command FILE_CORRUPT(
+      path: string size 200
+      offset: I32
+      count: U32
+      mask: U8
+    ) opcode 0x0f
+
+    @ Cut a file of the element's flight software off after size bytes
+    sync command FILE_TRUNCATE(
+      path: string size 200
+      $size: U32
+    ) opcode 0x10
+
     @ A command was applied on element nodeB
     event Applied(commandName: string size 40) \
       severity activity low \
@@ -255,6 +283,20 @@ module WstsAdapted {
     sync command SIM_REBOOT(
       kind: Wsts.SimRebootKind
     ) opcode 0x0d
+
+    @ Damage a file of the element's flight software: XOR count bytes from offset with mask
+    sync command FILE_CORRUPT(
+      path: string size 200
+      offset: I32
+      count: U32
+      mask: U8
+    ) opcode 0x0f
+
+    @ Cut a file of the element's flight software off after size bytes
+    sync command FILE_TRUNCATE(
+      path: string size 200
+      $size: U32
+    ) opcode 0x10
 
     @ A command was applied on element nodeC
     event Applied(commandName: string size 40) \

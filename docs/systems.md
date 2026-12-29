@@ -531,6 +531,7 @@ The endpoint is an enumeration of the element's endpoints of the kind the comman
 commands](reference.md#endpoint-commands)), so the GDS offers only those, and a command is there
 only where the element has such an endpoint.
 | `SIM_PAUSE`, `SIM_RESUME`, `SIM_REBOOT` | `pause`, `resume`, `reboot` of that element |
+| `FILE_CORRUPT`, `FILE_TRUNCATE` | `file_corrupt`, `file_truncate`: damage to a file of its flight software |
 | `POWER_SET` | `power_set` of that element, the supply from a list; where it has [supplies](user-guide/power.md) |
 
 ```text

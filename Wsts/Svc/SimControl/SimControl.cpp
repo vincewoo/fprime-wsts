@@ -334,6 +334,23 @@ void SimControl::MODEL_SET_cmdHandler(FwOpcodeType opCode,
     this->run(opCode, cmdSeq, action.set("value", value.toChar()));
 }
 
+void SimControl::FILE_CORRUPT_cmdHandler(FwOpcodeType opCode,
+                                         U32 cmdSeq,
+                                         const Fw::CmdStringArg& path,
+                                         I32 offset,
+                                         U32 count,
+                                         U8 mask) {
+    JsonObj action;
+    action.set("op", "file_corrupt").set("path", path.toChar());
+    this->run(opCode, cmdSeq, action.setNum("offset", offset).setNum("count", count).setNum("mask", mask));
+}
+
+void SimControl::FILE_TRUNCATE_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, const Fw::CmdStringArg& path, U32 size) {
+    JsonObj action;
+    action.set("op", "file_truncate").set("path", path.toChar());
+    this->run(opCode, cmdSeq, action.setNum("size", size));
+}
+
 void SimControl::POWER_SET_cmdHandler(FwOpcodeType opCode,
                                       U32 cmdSeq,
                                       const Fw::CmdStringArg& supply,

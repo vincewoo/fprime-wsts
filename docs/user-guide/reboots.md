@@ -221,7 +221,9 @@ other: the computer goes down between two ticks and joins again at a tick that f
 - **In lockstep, the process that started the run reboots it.** `fprime-wsts run --stepped` does
   while it runs. A second process that has paused such a run and steps it gets an error: resume
   the run instead.
-- **A file is as the host has it.** Everything flight software wrote is there after the reboot,
-  also what a real file system would have lost in its buffers.
+- **A file is as the host has it**, unless you ask for more. Everything flight software wrote is there
+  after the reboot, also what a real file system would have lost in its buffers. The faults
+  `unsynced` and `cut_off` lose it, and reset the computer in the middle of a write ([Storage
+  faults](storage.md#a-reset-in-the-middle-of-a-write)).
 - A deployment's start-up is not slowed down to its real duration: `boot_ms` is the time before
   it begins, so give the time your computer takes from power-on to the first cycle.

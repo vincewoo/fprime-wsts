@@ -45,9 +45,20 @@ enum class FaultKind : std::uint8_t {
                       //!< replaces 1 to 16 consecutive bytes with random ones. `count` counts bursts
     SLOW = 8,       //!< A task of flight software (taskTarget()): each message it takes costs arg
                     //!< microseconds of processor time before it is handled. `count` counts messages
+    // Faults of storage (Storage.hpp), on files only. DROP, CORRUPT, DELAY, ERROR, STUCK, BIT_ERRORS
+    // and BURST_ERRORS act on them too: TO_DEVICE is what is written, TO_FLIGHT what is read
+    FULL = 9,       //!< arg more bytes fit; what flight software deletes makes room again. The arg of
+                    //!< an armed fault is what fits now. `count` counts writes that did not fit
+    CUT_OFF = 10,   //!< The computer is reset when arg more bytes are written, in the middle of
+                    //!< a write if they end there. Once
+    UNSYNCED = 11,  //!< A reset loses what was written and not synced. `count` counts files that lost some
 };
 //! Number of fault kinds
-constexpr std::uint8_t FAULT_KINDS = 9;
+constexpr std::uint8_t FAULT_KINDS = 12;
+//! Whether a fault is one of storage alone
+inline bool isStorageFault(FaultKind kind) {
+    return kind == FaultKind::FULL || kind == FaultKind::CUT_OFF || kind == FaultKind::UNSYNCED;
+}
 
 enum class FaultDir : std::uint8_t {
     BOTH = 0,
@@ -242,6 +253,8 @@ class BusObserver {
         (void)endpoint;
         (void)level;
     }
+    //! What is left of an armed fault has changed, without an application of it (FULL, CUT_OFF)
+    virtual void onFaultChanged() {}
 };
 
 struct BusCounters {
@@ -431,6 +444,33 @@ class Bus {
     bool tasksSlowed() const { return m_tasksSlowed.load(); }
     //! What the SLOW faults on `task` make the message it has just taken cost, in microseconds
     std::uint64_t slowTask(const std::string& task);
+    // ---- Files of flight software (Storage.hpp) ----
+
+    //! What faults do to an operation on a file
+    struct FileOutcome {
+        bool error = false;  //!< it fails, with this Os::File status (0: the general one)
+        int status = 0;
+        bool lost = false;   //!< a write goes nowhere and says it went well; a read finds the end of the file
+    };
+    //! Whether any fault is armed on files: asked on every operation
+    bool filesFaulted() const { return m_filesFaulted.load(); }
+    //! Something other than reading or writing is done to `target` (Storage::target, openTarget),
+    //! and to `also` in the same operation: it may fail, or take its time
+    FileOutcome fileAccess(const std::string& target, FaultDir dir, const std::string& also = "");
+    //! `data` is written to a file, or was read from it: it is changed as it would arrive
+    FileOutcome fileData(const std::string& path, FaultDir dir, Bytes& data);
+    //! A file is to grow by `bytes`: how many of them fit, which are taken. With `whole` all or none
+    std::uint64_t fileGrow(const std::string& path, std::uint64_t bytes, bool whole = false);
+    //! ... and shrank, or is gone
+    void fileFreed(const std::string& path, std::uint64_t bytes);
+    //! What fits on the storage a file or directory is on. False: no fault says
+    bool fileRoom(const std::string& path, std::uint64_t& bytes);
+    //! `bytes` are to be written: how many until the computer is reset, if it is (`cut`)
+    std::uint64_t fileCut(const std::string& path, std::uint64_t bytes, bool& cut);
+    //! Whether a reset loses what was written to a file and not synced, and that it did
+    bool fileUnsynced(const std::string& path);
+    void fileLost(const std::string& path);
+
     //! Remove faults whose expiry tick has passed, reporting each to `expired`
     void expireFaults(std::uint64_t tick, std::vector<Fault>& expired);
 
@@ -511,7 +551,17 @@ class Bus {
     bool dead(const std::string& endpoint, std::uint32_t addr = WHOLE_ENDPOINT);
     //! What an input pin reads (m_mutex held)
     bool inputLocked(const Endpoint& ep) const;
-    Effects applyFaults(const std::string& endpoint, FaultDir dir);
+    struct Hit {
+        Fault fault;
+        bool first;
+        bool expired;
+    };
+    //! A fault is applied: count it, and remove it after its last. Returns the next one (m_mutex held)
+    std::vector<Fault>::iterator hitLocked(std::vector<Fault>::iterator it, std::vector<Hit>& hits, bool last = false);
+    //! Tell the observer (m_mutex not held)
+    void reportHits(const std::vector<Hit>& hits);
+    //! `accessOnly`: only the faults that act on an operation without data (ERROR, DELAY)
+    Effects applyFaults(const std::string& endpoint, FaultDir dir, const std::string& also = "", bool accessOnly = false);
     //! The error faults (BIT_ERRORS, BURST_ERRORS) on `data` travelling in `dir`
     void applyErrors(const std::string& endpoint, FaultDir dir, Bytes& data);
     void emit(Record& record);
@@ -520,9 +570,10 @@ class Bus {
 
     std::mutex m_mutex;
     std::map<std::string, Endpoint> m_endpoints;
-    void noteSlowFaults();  //!< m_tasksSlowed again, after a change of m_faults (m_mutex held)
+    void noteFaults();  //!< m_tasksSlowed and m_filesFaulted again, after a change of m_faults (m_mutex held)
     std::vector<Fault> m_faults;
     std::atomic<bool> m_tasksSlowed{false};
+    std::atomic<bool> m_filesFaulted{false};
     std::uint32_t m_nextFaultId = 1;
     std::atomic<BusObserver*> m_observer{nullptr};
     std::atomic<std::uint64_t> m_tick{0};

@@ -9,6 +9,7 @@
 #include <Wsts/Core/Clock.hpp>
 #include <Wsts/Core/LastCall.hpp>
 #include <Wsts/Core/Power.hpp>
+#include <Wsts/Core/Storage.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -240,6 +241,7 @@ void Control::reset() {
     m_measuredPeriodNs.store(0);
     m_lastTickValid = false;
     Power::get().reset();
+    Storage::get().reset();
     Bus::get().reset();
     Bus::get().setObserver(this);
 }
@@ -369,6 +371,7 @@ void Control::keepAction(const JsonObj& action) {
 }
 
 void Control::keepFaults() {
+    Storage::get().faultsChanged();
     if (!Boot::get().supervised()) {
         return;
     }
@@ -463,6 +466,7 @@ void Control::resumeWorld() {
     }
     this->keepFaults();
     Boot::get().settleKept();
+    Storage::get().rollBack();   // what flight software finds in its files, before it starts
     this->restoreDevices();  // over the parameters, and under what a scenario set meanwhile
     this->scenarioResume();
 }
@@ -1939,6 +1943,25 @@ bool Control::dispatch(const JsonObj& action, std::string& error) {
                             action.str("cause", "requested"));
         return true;
     }
+    if (op == "file_corrupt" || op == "file_truncate") {
+        const std::string path = action.str("path");
+        const bool cut = op == "file_truncate";
+        const std::int64_t at = cut ? action.num("size", 0) : action.num("offset", 0);
+        const std::int64_t count = action.num("count", 1);
+        const std::int64_t mask = action.num("mask", 0xFF);
+        if (cut ? at < 0 : (count < 1 || mask < 1 || mask > 0xFF)) {
+            error = cut ? "size must not be negative" : "count must be at least 1, and mask 1 to 255";
+            return false;
+        }
+        if (cut ? !Storage::get().truncate(path, static_cast<std::uint64_t>(at), error)
+                : !Storage::get().corrupt(path, at, static_cast<std::uint64_t>(count), static_cast<std::uint8_t>(mask),
+                                          error)) {
+            return false;
+        }
+        this->post(SimEvent::INJECTED, Storage::target(path), cut ? "file truncated" : "file corrupted",
+                   static_cast<std::uint32_t>(at), cut ? 0 : static_cast<std::uint32_t>(count));
+        return true;
+    }
     if (op == "power_set") {
         return Power::get().set(action.str("supply"), action.str("state"), error);
     }
@@ -1973,6 +1996,15 @@ bool Control::faultSet(const JsonObj& action, std::string& error) {
                      : "'slow' is a fault of a task: the endpoint is task:<name>, or task:* for every flight task";
         return false;
     }
+    // Files of flight software: "file:<path>", and "file:<path>:open" for opening them
+    std::string pattern;
+    bool opening = false;
+    const bool file = Storage::isTarget(fault.endpoint, pattern, opening);
+    if (isStorageFault(fault.kind) && !file) {
+        error = std::string("'") + faultKindName(fault.kind) + "' is a fault of files: the endpoint is file:<path>, in "
+                "which * stands for any characters";
+        return false;
+    }
     if (task) {
         const std::string name = fault.endpoint.substr(prefix.size());
         std::lock_guard<std::mutex> lock(m_taskMutex);
@@ -1981,6 +2013,26 @@ bool Control::faultSet(const JsonObj& action, std::string& error) {
             for (const std::string& known : m_tasks) {
                 error += m_simulationTasks.count(known) == 0 ? " " + known : "";
             }
+            return false;
+        }
+    } else if (file) {
+        if (!Storage::get().available()) {
+            error = "flight software here has no files of the simulation";
+            return false;
+        }
+        if (pattern.empty() || (pattern[0] != '/' && pattern[0] != '*')) {
+            error = "'" + fault.endpoint + "': the path of a file starts with / (or *), as in file:/PrmDb.dat for a file "
+                    "that flight software names PrmDb.dat in its first working directory";
+            return false;
+        }
+        const bool access = fault.kind == FaultKind::ERROR || fault.kind == FaultKind::DELAY;
+        if (fault.kind == FaultKind::DUPLICATE || (opening && !access)) {
+            error = std::string("'") + faultKindName(fault.kind) + "' is no fault of " +
+                    (opening ? "opening a file: that takes error and delay" : "a file");
+            return false;
+        }
+        if (fault.kind == FaultKind::ERROR && action.num("arg", 0) > 11) {
+            error = "error: arg is a status of Os::File, 1 to 11 (2: no space, 3: no permission, 11: other), or 0 for other";
             return false;
         }
     } else if (!Bus::get().known(endpoint)) {

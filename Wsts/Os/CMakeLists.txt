@@ -94,6 +94,7 @@ register_fprime_module(
         Fw_Types
         Os
         Os_File_Posix_Implementation
+        Wsts_Core
 )
 register_fprime_implementation(
         Wsts_Os_File
@@ -234,6 +235,20 @@ register_fprime_ut(
     DEPENDS
         Fw_Types
         STest
+        Wsts_Os_SimFile
+    CHOOSES_IMPLEMENTATIONS
+        Wsts_Os_File
+)
+
+# The faults of storage, as flight software meets them (Wsts/Core/Storage.hpp)
+register_fprime_ut(
+        Wsts_Os_Storage_ut
+    SOURCES
+        "${CMAKE_CURRENT_LIST_DIR}/test/ut/StorageTests.cpp"
+    DEPENDS
+        Fw_Types
+        STest
+        Wsts_Core
         Wsts_Os_SimFile
     CHOOSES_IMPLEMENTATIONS
         Wsts_Os_File

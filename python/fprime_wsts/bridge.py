@@ -612,7 +612,13 @@ class WstsBridge:
     def fault_set(self, endpoint: str, kind: str, arg: int = 0, count: int = 0, ticks: int = 0, direction: str = "both") -> None:
         """Arm a fault. kind: drop, corrupt, delay, duplicate, error, stuck, bit_errors (arg: mean bits between
         errors), burst_errors (arg: mean bytes between bursts), and slow, on a task: endpoint "task:<name>" (or "task:*"
-        for every flight task), arg: microseconds of processor time each message it takes costs."""
+        for every flight task), arg: microseconds of processor time each message it takes costs.
+
+        On files of flight software (docs/user-guide/storage.md) the endpoint is "file:<path>", in which * stands for
+        any characters, or "file:<path>:open" for opening them. direction: to_device is writing, to_flight reading. They
+        take drop, corrupt, delay, error (arg: an Os::File status), stuck, bit_errors, burst_errors, and of their own
+        full (arg: bytes that still fit), cut_off (the computer is reset when arg more bytes are written) and unsynced
+        (a reset loses what was written and not synced)."""
         self.request("fault_set", endpoint=endpoint, kind=kind, arg=arg, count=count, ticks=ticks, dir=direction)
 
     def fault_clear(self, endpoint: str = "*") -> None:
@@ -663,6 +669,15 @@ class WstsBridge:
         """A register of the block on an endpoint, read without a flight read: no read hook,
         nothing cleared, not on the bus"""
         return _number(self.request("reg_get", endpoint=endpoint, offset=hex(offset))["value"])
+
+    def file_corrupt(self, path: str, offset: int = 0, count: int = 1, mask: int = 0xFF) -> None:
+        """Damage a file of flight software as it is stored, named as flight software names it: XOR `count` bytes
+        from `offset` (negative: from the end) with `mask`"""
+        self.request("file_corrupt", path=path, offset=offset, count=count, mask=mask)
+
+    def file_truncate(self, path: str, size: int = 0) -> None:
+        """Cut a file of flight software off after `size` bytes"""
+        self.request("file_truncate", path=path, size=size)
 
     def power_set(self, supply: str, state) -> None:
         """Switch a supply of the manifest's `power` section, or another computer that this one powers:
