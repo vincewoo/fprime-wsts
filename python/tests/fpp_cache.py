@@ -5,7 +5,7 @@ had analysed already: the example's flight topology, or an overlay that differs 
 temporary directory it is in. The four functions of `fprime_wsts.fpp` that run a tool are
 wrapped here for the tests, and only for them. An answer is found by everything it depends on:
 
-- the function and the FPP tools (their files' sizes and times),
+- the function and the FPP tools (their files' content: every CI run installs them anew),
 - the names of the files given, in their order,
 - the content of these files, of what they include, and for `depend` of every file in the
   location file, since it follows definitions into them,
@@ -51,8 +51,11 @@ def tools_identity():
     except ImportError:
         return None
     directory = Path(fprime_fpp.__file__).parent
-    parts = [(f.name, f.stat().st_size, f.stat().st_mtime_ns) for f in sorted(directory.iterdir()) if f.is_file()]
-    return repr((str(launcher), parts))
+    parts = []
+    for file in sorted(directory.iterdir()):
+        if file.is_file():
+            parts.append((file.name, hashlib.sha256(file.read_bytes()).hexdigest()))
+    return repr(parts)
 
 
 def read_with_includes(path: Path, found: dict) -> None:
