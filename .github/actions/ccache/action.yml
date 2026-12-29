@@ -1,7 +1,8 @@
 name: Set up ccache
 description: >
   Compiler output kept between runs, by the content of what is compiled. A run starts with what the last
-  one of the same name left, of this branch or of main. For jobs with CMAKE_CXX_COMPILER_LAUNCHER=ccache
+  one of the same name left, of this branch or of main. Paths below the checkout are taken out, so that
+  two computers of a system that compile the same framework file do it once
 
 inputs:
   name:
@@ -15,6 +16,8 @@ runs:
       run: |
         sudo apt-get install -y -q ccache || { sudo apt-get update -q && sudo apt-get install -y -q ccache; }
         {
+          echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
           echo "CCACHE_DIR=$HOME/ccache"
           echo "CCACHE_BASEDIR=$(dirname "$GITHUB_WORKSPACE")"
           echo "CCACHE_NOHASHDIR=1"

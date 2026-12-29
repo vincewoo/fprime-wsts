@@ -11,11 +11,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Compilations are kept between runs (ccache, set up by .github/actions/ccache): CMake takes the
-  # launcher from here. Paths below the checkout are taken out, so that two computers of a system
-  # that compile the same framework file do it once
-  CMAKE_C_COMPILER_LAUNCHER: ccache
-  CMAKE_CXX_COMPILER_LAUNCHER: ccache
   # The FPP tools are short runs of a JVM, started hundreds of times. Without the optimizing
   # compiler and the parallel collector each takes as long but half the CPU, so that as many
   # can run at once as there are cores.
