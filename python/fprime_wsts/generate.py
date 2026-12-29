@@ -2298,6 +2298,8 @@ def render_setup(plan: Plan, manifest: Manifest, topology_header: str) -> str:
           if manifest.time_epoch else []),
         *(["    config.stepped = true;  // time.mode in the manifest; WSTS_STEPPED=0 runs it in real time"]
           if manifest.time_mode == "stepped" else []),
+        *([f"    config.hungTask = {_cpp_string(manifest.hung_task)};  // time.hung_task in the manifest"]
+          if manifest.hung_task else []),
         "    Wsts::Runtime::start(config);",
         *[f"    link_{_identifier(link.end.link)}.start();" for link in plan.links],
         # Once the runtime is up: what the ground uplinks is an action, recorded and journaled
@@ -2541,6 +2543,7 @@ def build_report(plan: Plan, model: fpp.Model, manifest: Manifest, libraries: Di
         "time": {"mode": manifest.time_mode, **({"epoch": manifest.time_epoch} if manifest.time_epoch else {}),
                  **({"journal": True} if manifest.time_journal else {}),
                  **({"highest_priority": "low"} if lowest_priority_first(plan, manifest) else {}),
+                 **({"hung_task": manifest.hung_task} if manifest.hung_task else {}),
                  "tick_source": next(
             (s.instance.name for s in plan.substitutions if s.surrogate.name == "Wsts.SimTick"), "internal ticker"),
                  **({"time_source": time_source} if time_source else {})},
@@ -2739,6 +2742,8 @@ def render_time(time: dict) -> List[str]:
              f"- Tick source: `{time['tick_source']}`",
              *(["- Task priorities: 0 is the most urgent, for tasks a `slow` fault slows (`time.highest_priority`)"]
                if time.get("highest_priority") == "low" else []),
+             *([f"- A task that hangs in stepped time: `{time['hung_task']}` (`time.hung_task`)"]
+               if time.get("hung_task") else []),
              "- Epoch of simulated time: " + (f"`{time['epoch']}`" if time.get("epoch") else "2000-01-01T00:00:00Z")]
     source = time.get("time_source")
     if source:

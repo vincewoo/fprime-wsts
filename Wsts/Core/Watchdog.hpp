@@ -6,8 +6,9 @@
 // as a watchdog circuit does it: flight software starts again, the devices around it stay powered
 // and keep what they hold (docs/user-guide/reboots.md).
 //
-// A thread of flight software that hangs also stops stepped time, which waits for it: there the
-// run is reported as stuck, and no watchdog expires. In real time it does.
+// A task that hangs keeps a tick of stepped time from finishing. With a watchdog that is on, simulated
+// time goes on without the task after a while, and the time of the watchdog runs out if nothing else
+// services it (Control::HungTask).
 // ======================================================================
 #ifndef WSTS_CORE_WATCHDOG_HPP
 #define WSTS_CORE_WATCHDOG_HPP
@@ -78,6 +79,7 @@ class Watchdog : public Model, public GpioDevice {
     void restore(const JsonObj& state) override;
     void onBoot(BootKind kind) override;
     void onPower(bool on) override;
+    bool watches() override;
 
   private:
     enum class Edge : std::uint8_t { ANY, RISING, FALLING };

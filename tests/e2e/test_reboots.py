@@ -3,6 +3,7 @@ of a run. Whole runs in lockstep are started here, on ports of their own; the se
 rebooted in real time, with the ground system connected."""
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -13,7 +14,6 @@ import pytest
 from conftest import T, events_seen
 from fprime_wsts.bridge import BridgeError
 from fprime_wsts.runner import Simulation, SystemSimulation
-from fprime_wsts.snapshots import SnapshotError, take
 
 ELEMENTS = ("cdh", "payload")
 #: Flight work slow enough to fill the queue of Payload's FPGA monitor, on whose overflow it asserts
@@ -210,14 +210,67 @@ def test_a_computer_that_keeps_crashing_is_a_boot_loop(start):
     assert simulation.assertion(), "the log of the last boot ends with its assert"
 
 
-def test_a_rebooted_run_is_not_snapshotted(start):
-    system = start(journal=True)
-    with system.connect() as client:
-        client.step(seconds=1)
-        client.reboot("cdh")
-        client.step(seconds=2)
-    with pytest.raises(SnapshotError, match="cdh has rebooted"):
-        take(system.log_dir, system.log_dir / "snapshot")
+def test_a_task_that_hangs_is_caught_by_the_watchdog_and_repeats_to_the_byte(start, tmp_path, monkeypatch):
+    """An IMU that holds its bus: the task that reads it never comes back, and what services the watchdog waits
+    for that task"""
+    monkeypatch.setenv("WSTS_STEP_LIMIT_MS", "1000")
+    runs = []
+    for name in ("first", "second"):
+        system = start(name)
+        with system.connect() as client:
+            payload = client["payload"]
+            client.step(seconds=2)
+            payload.model_set("imu", "holds_bus", "1")
+            client.step(seconds=2)
+            status = payload.status()
+            assert status["boot"] == 1 and "stuck" not in status and "Payload.rateGroup10Hz since tick 41" in status["hung"]
+            client.step(seconds=1.5)
+            assert client.down() == ["payload"]
+            client.step(seconds=2)  # it hangs again: a reset of the computer does not power-cycle the device
+            status = client["payload"].status()
+            assert status["boot"] == 2 and status["boot_kind"] == "watchdog" and status["hung"]
+            assert status["boot_cause"].startswith("watchdog on watchdogPin not serviced for 3000 ms: Payload.rateGroup10Hz "
+                                                   "hangs")
+            assert client["cdh"].status()["boot"] == 1
+        assert set(system.stop().values()) == {0}, "though its tasks cannot be joined"
+        runs.append(recordings(tmp_path / name))
+    assert runs[0] == runs[1]
+
+
+def test_a_task_that_is_at_one_message_for_an_hour_is_caught_too(mission, tmp_path):
+    """A hang in simulated time alone, with a fault: less urgent tasks do not run meanwhile"""
+    with Simulation(mission / "payload", auto_ports=True, log_dir=tmp_path / "logs", stepped=True) as simulation:
+        with simulation.connect() as sim:
+            sim.pause()
+            before = sim.step(40)
+            sim.fault_set("task:Payload.rateGroup10Hz", "slow", arg=3_600_000_000, count=1)
+            sim.request("step", ticks=120)
+            wait_for(lambda: simulation.boot == 2 and not simulation.down)
+            sim.reconnect(timeout=T)
+            wait_for(lambda: sim.status()["paused"])  # the rest of the step
+            status = sim.status()
+            assert status["tick"] == before + 120 and status["boot"] == 2
+            assert status["boot_cause"] == "watchdog on watchdogPin not serviced for 3000 ms"
+            assert status["active_faults"] == 0 and "hung" not in status and "turn_passed_on" not in status
+        assert simulation.stop() == 0
+
+
+@pytest.mark.parametrize("what", ["watchdog", "stop"])
+def test_the_run_command_says_which_task_hung(mission, tmp_path, what):
+    """At the end of a run that nothing had reset the computer in, or at once"""
+    scenario = tmp_path / "scenario.jsonl"
+    scenario.write_text('{"tick": 40, "op": "model_set", "model": "imu", "key": "holds_bus", "value": "1"}\n')
+    done = subprocess.run([sys.executable, "-m", "fprime_wsts.cli", "run", str(mission / "payload"), "--stepped",
+                           "--json", "--auto-ports", "--duration", "4", "--log-dir", str(tmp_path / "logs"),
+                           "--scenario", str(scenario)], capture_output=True, text=True, timeout=60,
+                          env={**os.environ, "WSTS_STEP_LIMIT_MS": "1000", "WSTS_HUNG_TASK": what})
+    summary = json.loads(done.stdout)
+    assert done.returncode == 1
+    if what == "stop":
+        assert "Payload.rateGroup10Hz is blocked in the host" in summary["stuck"] and "hung" not in summary
+    else:
+        assert summary["sim_seconds"] == 4 and summary["hung"].startswith("Payload.rateGroup10Hz since tick 41")
+        assert "a task hung" in done.stderr
 
 
 @pytest.mark.parametrize("stepped", [True, False])
@@ -249,7 +302,7 @@ def test_the_run_command_reboots_and_says_so(mission, tmp_path):
     assert done.returncode == 0, done.stderr
     assert summary["sim_seconds"] == 6 and summary["final_status"]["scenario_state"] == "completed"
     assert summary["final_status"]["active_faults"] == 1, "set while it was down"
-    assert summary["boots"] == [{"boot": 1, "tick": 0}, {"boot": 2, "tick": 60, "kind": "power cycle", "cause": "watchdog"}]
+    assert summary["boots"] == [{"boot": 1, "tick": 0}, {"boot": 2, "tick": 59, "kind": "power cycle", "cause": "watchdog"}]
 
 
 # ---- The session's system, with the ground system connected ----

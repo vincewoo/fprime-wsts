@@ -18,7 +18,8 @@
 //
 // The environment of a later boot: WSTS_BOOT (its number, from 1), WSTS_BOOT_CAUSE,
 // WSTS_START_TICK (the tick it joins the run at), WSTS_BOOT_CLOCK (`epoch`: flight software's
-// clock starts again; otherwise it has kept going). fprime_wsts/boots.py is the other side.
+// clock starts again; otherwise it has kept going), WSTS_BOOT_HOLD (`1`: it waits for the bridge's
+// `go` before it takes a tick, for what has to be in place first). fprime_wsts/boots.py is the other side.
 // ======================================================================
 #ifndef WSTS_CORE_BOOT_HPP
 #define WSTS_CORE_BOOT_HPP
@@ -65,7 +66,7 @@ struct BootPage {
     std::atomic<std::uint64_t> scenarioRunning;
     std::atomic<std::uint64_t> scenarioStartTick;
     std::atomic<std::uint64_t> scenarioNext;
-    std::atomic<std::uint64_t> scenarioResponses;
+    std::atomic<std::uint64_t> scenarioMode;        //!< ReplayMode
     std::atomic<std::uint64_t> rebootKind;  //!< BootKind of the reboot it ended with; 0: it ended by itself
     char scenarioPath[PATH];
     char rebootCause[CAUSE];  //!< asked to reboot, for this cause

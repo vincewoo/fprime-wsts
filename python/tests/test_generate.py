@@ -84,6 +84,20 @@ def test_the_manifest_settles_which_task_priority_is_the_highest(tmp_path):
 
 
 @needs_fpp
+def test_the_manifest_says_what_becomes_of_a_task_that_hangs(tmp_path):
+    def setup(name, **changes):
+        result = generate(MISSION, payload_manifest(**changes), tmp_path / name)
+        return result.report["time"], (result.output / "Payload" / "Top" / "WstsSetup.cpp").read_text()
+
+    time, code = setup("default")
+    assert "hung_task" not in time and "hungTask" not in code
+    time, code = setup("go_on", time={"hung_task": "go_on"})
+    assert time["hung_task"] == "go_on" and 'config.hungTask = "go_on";' in code
+    with pytest.raises(WstsError, match="time.hung_task must be 'watchdog'.*not 'kill'"):
+        payload_manifest(time={"hung_task": "kill"})
+
+
+@needs_fpp
 def test_control_none_adds_nothing_to_the_dictionary(tmp_path):
     result = generate(MISSION, payload_manifest(control="none"), tmp_path / "out")
     assert not any(result.report["dictionary"]["added"].values())

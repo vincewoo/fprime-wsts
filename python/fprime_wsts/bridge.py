@@ -246,7 +246,9 @@ class PendingRequest:
 class WstsBridge:
     """Connection to a running simulated deployment"""
 
-    def __init__(self, address: str = "tcp:50100", connect_timeout: float = 10.0, request_timeout: float = 5.0):
+    def __init__(self, address: str = "tcp:50100", connect_timeout: float = 10.0, request_timeout: float = 5.0,
+                 down: bool = False):
+        """`down`: the computer is down now, and nothing to connect to: `reconnect()` once it has booted"""
         self.address = address
         self.request_timeout = request_timeout
         self._send_lock = threading.Lock()
@@ -267,7 +269,15 @@ class WstsBridge:
         self._attached: List[dict] = []  # what this client serves and listens to: asked for again after a reboot
         self._subscribed = False
         self._left = False  # closed by this client
-        self._open(connect_timeout)
+        if down:
+            self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self._sock.close()
+            self._reader = threading.Thread(target=lambda: None, daemon=True)
+            self._reader.start()
+            self._closed = True
+            self.lost_at = time.monotonic()
+        else:
+            self._open(connect_timeout)
 
     # ---- Connection ----
 
@@ -889,11 +899,13 @@ class WstsSystem:
         self._request_timeout = request_timeout
         self._conductor = None
         self._boots: Dict[str, int] = {}  # the boot each bridge is connected to
+        down = self.down()
         try:
             for element in system["elements"]:
                 if element["bridge"] != "none":
                     self._boots[element["name"]] = self._boot(element["name"])
-                    self.elements[element["name"]] = WstsBridge(element["bridge"], connect_timeout, request_timeout)
+                    self.elements[element["name"]] = WstsBridge(element["bridge"], connect_timeout, request_timeout,
+                                                                down=element["name"] in down)
         except BridgeError:
             self.close()
             raise

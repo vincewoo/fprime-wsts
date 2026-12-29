@@ -34,6 +34,17 @@ bool ImuModel::set(const std::string& key, const std::string& value) {
         m_registers[REG_WHO_AM_I] = static_cast<std::uint8_t>(id);
         return true;
     }
+    if (key == "holds_bus") {
+        if (value != "0" && value != "1") {
+            return false;
+        }
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_holdsBus = value == "1";
+        }
+        m_released.notify_all();
+        return true;
+    }
     const int axis = key == "accel_x" ? 0 : key == "accel_y" ? 1 : key == "accel_z" ? 2 : -1;
     if (axis < 0) {
         return false;
@@ -60,7 +71,8 @@ bool ImuModel::get(const std::string& key, std::string& value) {
 
 int ImuModel::transact(std::uint32_t addr, const Wsts::Bytes& write, Wsts::Bytes& read) {
     (void)addr;
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::unique_lock<std::mutex> lock(m_mutex);
+    m_released.wait(lock, [this]() { return !m_holdsBus; });  // with the lock released: the rest of the model works
     if (!write.empty()) {
         m_pointer = write[0];  // register address, then data to write
         for (std::size_t i = 1; i < write.size(); i++) {

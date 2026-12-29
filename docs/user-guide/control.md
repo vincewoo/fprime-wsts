@@ -129,7 +129,8 @@ What to know:
   a later tick brings), the tick cannot finish. After ten seconds (`WSTS_STEP_LIMIT_MS`) the
   simulation pauses, and `status()["stuck"]` and the log name the queues that hold work, the
   task that is blocked and what it is blocked in. Such a component needs a surrogate, or the
-  run real time.
+  run real time. A deployment with a watchdog that is on goes on without the task instead, for
+  the watchdog to catch it ([A task that hangs](reboots.md#a-task-that-hangs)).
 - `set_rate(1)` paces stepped time for someone watching a GDS; `set_rate(0)` removes the
   limit.
 - **Two runs are the same, byte for byte.** Flight software is given simulated time

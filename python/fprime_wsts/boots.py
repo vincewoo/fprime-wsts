@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 import struct
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional, Tuple
 
 #: What a deployment that was asked to reboot exits with (Wsts::Boot::EXIT_CODE)
 EXIT_CODE = 86
@@ -35,7 +35,7 @@ POWER_CUT = "power switched off by {}"
 _MAGIC = 0x31544F4F42535457
 _FIELDS = ("magic", "tick", "period_ns", "step_until", "paused", "stepped", "lockstep", "rate_micro",
            "stepped_rate_micro", "clock_offset_ns", "scenario_running", "scenario_start_tick", "scenario_next",
-           "scenario_responses", "reboot_kind")
+           "scenario_mode", "reboot_kind")
 _PAGE = struct.Struct("<9Qq5Q1024s128s")
 
 
@@ -97,13 +97,18 @@ def numbered(path, boot: int) -> Path:
     return path if boot <= 1 else path.with_name(f"{path.stem}.boot{boot}{path.suffix}")
 
 
-def files(path) -> list:
-    """The files of every boot of a run, in order: the first one's name is `path`"""
+def by_boot(path) -> List[Tuple[int, Path]]:
+    """The files of every boot of a run, in order, each with the boot's number: the first one's name is `path`"""
     path = Path(path)
     pattern = re.compile(re.escape(path.stem) + r"\.boot(\d+)" + re.escape(path.suffix))
     later = sorted((int(match.group(1)), file) for file in path.parent.glob(f"{path.stem}.boot*{path.suffix}")
                    if (match := pattern.fullmatch(file.name)))
-    return ([path] if path.exists() else []) + [file for _, file in later]
+    return ([(1, path)] if path.exists() else []) + later
+
+
+def files(path) -> List[Path]:
+    """The files of every boot of a run, in order"""
+    return [file for _, file in by_boot(path)]
 
 
 def forget(path) -> None:

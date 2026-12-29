@@ -57,8 +57,13 @@ void WatchdogTimer::reset(const std::string& endpoint, std::uint64_t limitMs) {
     if (Control::get().rebootRequested()) {
         return;  // it is going down already, for another reason
     }
+    // The first that hung, and how many more: the room for a cause is short (BootPage::CAUSE)
+    std::string hung;
+    const std::size_t others = Control::get().firstHung(hung);
     Control::get().requestReboot(BootKind::WATCHDOG, "watchdog on " + endpoint + " not serviced for " +
-                                                         std::to_string(limitMs) + " ms");
+                                                         std::to_string(limitMs) + " ms" +
+                                                         (hung.empty() ? "" : ": " + hung + " hangs") +
+                                                         (others == 0 ? "" : ", and " + std::to_string(others) + " more"));
 }
 
 Watchdog::Watchdog() {
@@ -135,6 +140,11 @@ void Watchdog::onWrite(bool level) {
         m_timer.service(Control::get().elapsedNs());
         m_services++;
     }
+}
+
+bool Watchdog::watches() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_timer.limitMs() > 0;
 }
 
 bool Watchdog::save(JsonObj& state) {

@@ -89,11 +89,22 @@ void Runtime::start(const RuntimeConfig& config) {
     if (!limit.empty() && std::atol(limit.c_str()) > 0) {
         control.setStepLimit(static_cast<std::uint32_t>(std::atol(limit.c_str())));
     }
+    const std::string hungTask = env("WSTS_HUNG_TASK", config.hungTask);
+    Control::HungTask what = Control::HungTask::WATCHDOG;
+    if (Control::parseHungTask(hungTask, what)) {
+        control.setHungTask(what);
+    } else {
+        std::fprintf(stderr, "[WSTS] WSTS_HUNG_TASK is '%s', and has to be watchdog, stop or go_on: watchdog it is\n",
+                     hungTask.c_str());
+    }
     if (env("WSTS_START_PAUSED", "") == "1") {
         // Whoever asked (the launcher, for models that attach through the bridge) resumes
         JsonObj action;
         action.set("op", "pause");
         run(action);
+    }
+    if (again && env("WSTS_BOOT_HOLD", "") == "1") {
+        control.hold();  // until the bridge's `go`
     }
     (void)Bridge::get().start(env("WSTS_BRIDGE", config.bridge));
 

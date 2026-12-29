@@ -136,7 +136,8 @@ An F´ command takes 40 characters of text by default, so name a long path with 
 `file:*PrmDb.dat`.
 
 A fault that is armed stays so through a reboot, `full` with what still fits. Storage faults repeat in stepped time, as
-all others do, and `FaultTriggered` says when one was first met.
+all others do, and `FaultTriggered` says when one was first met. A [snapshot](snapshots.md#after-a-reboot) holds
+them too, with the files as they are.
 
 ## Limits
 

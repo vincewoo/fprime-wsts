@@ -86,6 +86,19 @@ run goes on coupled from the snapshot: the test's `sim.step()` steps the plants 
 they were. A single deployment with plants is handed over as a `WstsSystem` of one element,
 `deployment`, stepped with `sim.step(seconds=...)`.
 
+## After a reboot
+
+A run whose computers have [rebooted](reboots.md) is snapshotted like any other: after a reset, a power cycle, a
+crash that is a reboot, or [switched power](power.md#a-computer-on-a-supply), and also while one computer of a system is
+down. The restore reboots them again, at the same ticks and for the same reasons, and compares what went over the
+buses in every boot. Then it goes on in the boot it was taken in. `snapshot.json` says which that is (`boots`).
+
+[Storage faults](storage.md) come back the same way. Flight software writes its files again from those the run started
+with, so the restored run has the files, the armed faults, what still fits in a full storage, and the data that was
+never synced and a later reset would lose.
+
+Take a snapshot after a long set-up with a few resets in it, then try one fault after another from there.
+
 ## When a restore fails
 
 | Message | Why |
@@ -93,7 +106,7 @@ they were. A single deployment with plants is handed over as a `WstsSystem` of o
 | `... was taken of another build` | The executable is not the one the snapshot was taken of (their SHA-256 differ): rebuild from the state it was taken at, or take a new snapshot |
 | `the restored run differs from the snapshotted one at tick T on E, bus record N` | Flight software was given something the journal does not hold. The message shows both records |
 | `a snapshot needs a run in stepped time`, `... keeps no journal` | Start the run with `--stepped --journal` |
-| `E has rebooted in this run, or is about to` | A journal replays in one process, from its first tick: a run can be snapshotted up to its first [reboot](reboots.md) only |
+| `every computer of the system is down` | Nothing runs that could be paused: take the snapshot once one has booted |
 | `plant 'P': the restored run differs from the snapshotted one at exchange N` | The plant gave other values than it did when the run was snapshotted: another plant file, other parameters, a plant that reads the host's clock or random numbers it does not seed, or compiled code built differently. The message shows both lines of its trace |
 | `the snapshot holds no trace of plant 'P'` | The snapshot was taken of a run without that plant. Restore it without plants (`WstsSystem(..., dynamics=False)`), or snapshot it again with the plant |
 

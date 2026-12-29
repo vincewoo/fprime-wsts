@@ -132,6 +132,10 @@ std::string callName(long call) {
 #endif
     return "system call " + std::to_string(call);
 }
+
+std::string whatItDoes(const HostState& state) {
+    return state.known && !state.sleeping ? "is still running" : "is blocked in the host (" + callName(state.call) + ")";
+}
 }  // namespace
 
 // What the watch on the turn needs to know of a thread. Changed by the thread itself, except
@@ -148,6 +152,9 @@ struct Activity::ThreadInfo {
     std::atomic<bool> outside{false};        // the turn was taken away from it (lock of the turn)
     bool blockedBefore = false;              // ... at some time, because it blocked (lock of the turn)
     bool keptBefore = false;                 // ... because it kept it too long (lock of the turn)
+    void* handlingList = nullptr;            // the counting queue's (lock of the turn)
+    std::atomic<bool> hung{false};           // given up (lock of the turn)
+    Parked parked;                           // ... with this work (lock of the turn)
 
     bool working() const { return scopes.load() > 0 || handling.load() > 0; }
 };
@@ -180,6 +187,7 @@ Activity::ThreadGuard::~ThreadGuard() {
         return;
     }
     Activity& activity = Activity::get();
+    activity.comeBack();
     activity.releaseHeld();
     {
         std::lock_guard<std::mutex> lock(activity.m_turnMutex);
@@ -218,6 +226,7 @@ std::uint64_t Activity::taskPriority() const {
 }
 
 void Activity::releaseHeld() {
+    this->comeBack();
     for (std::uint64_t held = info().held.exchange(0); held > 0; held--) {
         this->end();
     }
@@ -237,6 +246,12 @@ void Activity::setThreadName(const std::string& name) {
     self.name = name;
 }
 
+void Activity::setHandlingList(void* list) {
+    ThreadInfo& self = info();
+    std::lock_guard<std::mutex> lock(m_turnMutex);
+    self.handlingList = list;
+}
+
 void Activity::handling(int change) {
     if (change > 0) {
         info().handling++;
@@ -246,6 +261,7 @@ void Activity::handling(int change) {
 }
 
 Activity::Parked Activity::park() {
+    this->comeBack();
     Parked parked;
     ThreadInfo& self = info();
     if (!self.task) {
@@ -253,7 +269,7 @@ Activity::Parked Activity::park() {
     }
     const ParkQueues queues = m_parkQueues.load();
     if (queues != nullptr) {
-        parked.queues = queues();
+        parked.queues = queues(self.handlingList);
     }
     parked.scopes = self.scopes.load();
     for (std::uint64_t i = 0; i < parked.scopes; i++) {
@@ -489,6 +505,7 @@ bool Activity::contendLocked(std::unique_lock<std::mutex>& lock, std::uint64_t r
 }
 
 bool Activity::enter(std::uint64_t rank) {
+    this->comeBack();
     const bool starting = rank >= TASK_START_RANK && rank < TASK_RANK;
     if (starting) {
         t_rank = rank;  // also when it does not take the turn: the mode may change while it runs
@@ -532,6 +549,7 @@ void Activity::abandon() {
 }
 
 bool Activity::awaitTurn(std::uint64_t rank, const Ready& ready) {
+    this->comeBack();
     std::unique_lock<std::mutex> lock(m_turnMutex);
     // Whatever this thread held, from the message it has just finished, is given up here,
     // in the same step in which it queues for the next one
@@ -595,12 +613,11 @@ std::string Activity::blockedThreads() {
     std::lock_guard<std::mutex> lock(m_turnMutex);
     std::string text;
     for (const ThreadInfo* thread : m_outside) {
-        if (!thread->working()) {
-            continue;  // a loop of its own: no tick waits for it
+        if (!thread->working() || thread->hung.load()) {
+            continue;  // a loop of its own, or given up: no tick waits for it
         }
-        const HostState state = hostState(thread->tid);
         text += (text.empty() ? "" : ", ") + (thread->name.empty() ? "a thread of the simulation" : thread->name) +
-                (state.known && !state.sleeping ? " is still running" : " is blocked in the host (" + callName(state.call) + ")");
+                " " + whatItDoes(hostState(thread->tid));
     }
     if (m_ownerInfo != nullptr && m_ownerInfo != t_info) {
         text += (text.empty() ? "" : ", ") +
@@ -636,7 +653,7 @@ bool Activity::stalledLocked() const {
         }
     }
     for (const ThreadInfo* thread : m_outside) {
-        if (thread->working()) {
+        if (thread->working() && !thread->hung.load()) {
             const HostState state = hostState(thread->tid);
             if (!state.sleeping || (state.call >= 0 && !waitsForThread(state.call))) {
                 return false;  // it runs, or it waits for the host and will come back
@@ -644,6 +661,75 @@ bool Activity::stalledLocked() const {
         }
     }
     return true;
+}
+
+// ----------------------------------------------------------------------
+// Tasks that hang
+// ----------------------------------------------------------------------
+
+std::vector<Activity::Hung> Activity::giveUp() {
+    std::vector<Hung> given;
+    std::uint64_t ended = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_turnMutex);
+        const auto hangs = [](const ThreadInfo& thread) {
+            return thread.task && !thread.hung.load() && thread.working() && thread.ownWaits.load() == 0;
+        };
+        if (m_ownerInfo != nullptr && m_ownerInfo != t_info && hangs(*m_ownerInfo)) {
+            this->passOnLocked(*m_ownerInfo, "does not come back from what it handles");
+        }
+        const ParkQueues queues = m_parkQueues.load();
+        for (ThreadInfo* thread : m_outside) {
+            if (!hangs(*thread)) {
+                continue;
+            }
+            const HostState state = hostState(thread->tid);
+            Hung hung;
+            hung.thread = thread;
+            hung.name = thread->name.empty() ? "a task" : thread->name;
+            hung.doing = whatItDoes(state);
+            hung.running = state.known && !state.sleeping;
+            hung.priority = thread->priority;
+            given.push_back(hung);
+            thread->hung.store(true);
+            thread->parked.scopes = thread->scopes.load();
+            thread->parked.queues =
+                queues != nullptr && thread->handlingList != nullptr ? queues(thread->handlingList) : nullptr;
+            // What it was handed (a semaphore) is over for good: it is not handed it again
+            ended += thread->parked.scopes + thread->held.exchange(0);
+        }
+        this->wakeNextLocked();
+    }
+    for (; ended > 0; ended--) {
+        this->end();
+    }
+    return given;
+}
+
+void Activity::comeBack() {
+    if (t_info == nullptr || !info().hung.load()) {
+        return;
+    }
+    ThreadInfo& self = info();
+    Parked parked;
+    Returned returned;
+    {
+        std::lock_guard<std::mutex> lock(m_turnMutex);
+        if (!self.hung.exchange(false)) {
+            return;
+        }
+        std::swap(parked, self.parked);
+        returned = m_returned;
+    }
+    this->unpark(parked);
+    if (returned) {
+        returned(&self);
+    }
+}
+
+void Activity::setReturned(Returned returned) {
+    std::lock_guard<std::mutex> lock(m_turnMutex);
+    m_returned = std::move(returned);
 }
 
 void Activity::watch() {
@@ -743,6 +829,7 @@ void Activity::reset() {
         m_depth = 0;
         for (ThreadInfo* thread : m_outside) {
             thread->outside.store(false);
+            thread->hung.store(false);
         }
         m_outside.clear();
         m_passedOn.clear();
@@ -771,6 +858,7 @@ Activity::Scope::Scope() : m_entered(false) {
 }
 
 Activity::Scope::~Scope() {
+    Activity::get().comeBack();
     if (m_entered) {
         Activity::get().leave();
     }

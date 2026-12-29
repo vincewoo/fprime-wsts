@@ -81,3 +81,24 @@ def test_a_snapshot_of_a_run_without_a_journal_says_how_to_keep_one(tmp_path):
     (tmp_path / "taken").mkdir()
     with pytest.raises(snapshots.SnapshotError, match="exists already"):
         snapshots.take(tmp_path, tmp_path / "taken")
+
+
+def test_a_journal_holds_every_boot_and_the_order_things_happened_in(tmp_path):
+    snap = write_snapshot(tmp_path / "snap", tmp_path / "dep", format=snapshots.FORMAT_REBOOTED, boots=2, down=True)
+    snap.joinpath(snapshots.JOURNAL).write_text(
+        '{"rec":"i2c","tick":1}\n{"op":"reboot","tick":2}\n{"op":"boot","boot":2}\n{"rec":"spi","tick":9}\n')
+    loaded = snapshots.load(snap)
+    assert loaded.boots == 2 and loaded.down
+    assert snapshots.journal_boots(loaded.journal) == [['{"rec":"i2c","tick":1}', '{"op":"reboot","tick":2}'],
+                                                       ['{"rec":"spi","tick":9}']]
+    # What the conductor did is noted for each element, in one order for all of them
+    elements = {}
+    for name in ("cdh", "payload"):
+        (tmp_path / name).mkdir()
+    for name, event in (("payload", "off"), ("cdh", "off"), ("payload", "boot")):
+        snapshots.note_reboot(tmp_path / name, {"time_ns": 5, "event": event})
+    for name in ("cdh", "payload"):
+        noted = [json.loads(line) for line in (tmp_path / name / snapshots.REBOOTS).read_text().splitlines()]
+        elements[name] = snapshots.Snapshot(tmp_path / name, {"tick": 1, "reboots": noted})
+    assert [(event["element"], event["event"]) for event in snapshots.reboots(elements)] == [
+        ("payload", "off"), ("cdh", "off"), ("payload", "boot")]
