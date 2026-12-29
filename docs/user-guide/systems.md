@@ -180,7 +180,7 @@ To develop one computer's flight software against released versions of the other
 
 **What has to agree:**
 
-- **F´ may differ, within what the toolkit builds with** (v4.4 and v4.3). See
+- **F´ may differ, within what the toolkit builds with** (v4.1 to v4.4; of mixed systems only v4.3 with v4.4 has been run). See
   [below](#mixing-f-v43-and-v44) for what that takes. Different versions of the flight software itself
   do not prevent the merge of the dictionaries.
 - **The computers must understand each other.** The link carries what each version sends, as in

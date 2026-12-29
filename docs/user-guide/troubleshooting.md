@@ -22,7 +22,7 @@ Each fix belongs in one of three places:
 | `fpp-tools version incompatible` in a build | The element's flight project is on another F´ release than the tools on your path. Build in an environment with its own tools, or, in a system that mixes releases, name it with [`--tools`](systems.md#mixing-f-v43-and-v44) |
 | Computers on F´ v4.3 and v4.4 are linked, and nothing crosses the hub | They [serialize sizes differently](systems.md#mixing-f-v43-and-v44) by default |
 | Framework or library location missing | The flight project's submodules are not checked out: `git submodule update --init --recursive` in it |
-| Your project is on another F´ release | F´ v4.4 and v4.3 are supported ([with the tools the project pins](../getting-started/installation.md#flight-software-on-f-v43)). Older releases may not compile: simulate a tag of the flight project that is on v4.3 or later. Newer releases are not tested |
+| Your project is on another F´ release | F´ v4.1 to v4.4 are supported ([with the tools the project pins](../getting-started/installation.md#flight-software-on-f-v43)). Older releases may not compile: simulate a tag of the flight project that is on v4.1 or later. Newer releases are not tested |
 | `the flight project … is not there` | Its submodule is not checked out: `git submodule update --init --recursive` in the simulation project. Or the sandbox moved: `fprime-wsts flight --sandbox DIR` again, or `--pinned` |
 
 ## Generate { #generate }

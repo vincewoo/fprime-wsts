@@ -31,6 +31,7 @@ def test_documentation_runs_nothing():
 def test_tests_run_themselves():
     assert affected.affected(["python/tests/test_manifest.py"]) == ["python"]
     assert affected.affected(["tests/e2e-radio/test_radio.py"]) == ["radio", "release-radio"]
+    assert affected.affected(["tests/e2e-ref/test_ref.py"]) == ["release-ref"]
     assert affected.affected(["Wsts/Core/test/ut/BusTest.cpp"]) == ["core", "release-core"]
 
 
@@ -54,7 +55,7 @@ def test_every_check_is_a_job_of_ci():
     """A check that no job asks for would be left out of CI in silence"""
     text = (REPO / ".github" / "workflows" / "ci.yml").read_text()
     asked = set(re.findall(r"contains\(fromJSON\(needs\.changes\.outputs\.checks\), '([\w-]+)'\)", text))
-    assert asked == {"python", "core", "package", "release-core"}
+    assert asked == {"python", "core", "package", "release-core", "release-ref"}
     everything = affected.matrix(EVERYTHING), affected.matrix(EVERYTHING, "release-")
     for jobs, prefix in zip(everything, ("", "release-")):
         assert {prefix + job["system"] for job in jobs} | asked >= {c for c in EVERYTHING if c.startswith(prefix or "m")}

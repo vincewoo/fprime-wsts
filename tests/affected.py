@@ -57,9 +57,10 @@ E2E = {
 }
 
 #: Each check, in the order to run them: the one that says something soonest first
-CHECKS = ["python", "core", *E2E, "package", "release-core", *(f"release-{name}" for name in E2E)]
-#: Those that only CI runs: installed with pip from an archive, and the same on F Prime v4.3
-CI_ONLY = {"package", "release-core", *(f"release-{name}" for name in E2E)}
+CHECKS = ["python", "core", *E2E, "package", "release-core", "release-ref", *(f"release-{name}" for name in E2E)]
+#: Those that only CI runs: installed with pip from an archive, and the same on older F Prime releases:
+#: v4.3, and v4.1 and v4.2 with the framework's Ref in place of the examples (release-ref)
+CI_ONLY = {"package", "release-core", "release-ref", *(f"release-{name}" for name in E2E)}
 
 ALL = frozenset(CHECKS)
 RELEASE = {name for name in CHECKS if name.startswith("release-")}
@@ -81,6 +82,7 @@ RULES = [
     ("tests/e2e/*", {"mission", "release-mission"}),
     ("tests/e2e-radio/*", {"radio", "release-radio"}),
     ("tests/e2e-multidrop/*", {"multidrop", "release-multidrop"}),
+    ("tests/e2e-ref/*", {"release-ref"}),
     ("tests/release/*", RELEASE),
     ("tests/affected.py", {"python"}),
     ("Wsts/*/test/*", {"core", "release-core"}),
@@ -88,8 +90,8 @@ RULES = [
     (".claude/*", {"python"}),
     ("examples/multidrop/*", {"python", "core", "multidrop", "release-multidrop"}),
     ("examples/multidrop-sim/*", {"python", "core", "multidrop", "release-multidrop"}),
-    ("examples/mission/*", ALL - {"package", "release-core", "multidrop", "release-multidrop"}),
-    ("examples/mission-sim/*", ALL - {"package", "release-core", "multidrop", "release-multidrop"}),
+    ("examples/mission/*", ALL - {"package", "release-core", "release-ref", "multidrop", "release-multidrop"}),
+    ("examples/mission-sim/*", ALL - {"package", "release-core", "release-ref", "multidrop", "release-multidrop"}),
     ("python/*", ALL - {"release-core"}),  # which compiles and runs C++ only
 ]
 

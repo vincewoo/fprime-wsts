@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -183,3 +184,60 @@ def test_the_deployment_topology_is_chosen_among_the_subtopologies_of_its_direct
     assert fpp.deployment_topologies([main]) == [main]
     other = topology("M.E", True)
     assert fpp.deployment_topologies([main, other]) == [main, other]  # two deployments: the manifest decides
+
+
+FPP_BEFORE_3_2 = """
+port P
+active component C {
+  async input port a: P
+  output port o: [2] P
+}
+instance c: C base id 0x10 queue size 3
+instance d: C base id 0x20 queue size 3
+topology Sub { instance c }
+topology T {
+  import Sub
+  instance d
+  connections X {
+    c.o[1] -> d.a
+    d.o -> c.a
+  }
+}
+"""
+
+
+def test_the_analysis_of_fpp_before_3_2_gives_the_same_model(tmp_path):
+    """F Prime v4.1's tools (FPP 3.1) have no interface instances: a component has its ports itself, and
+    the end of a connection is the component instance"""
+    def older(tree, instances):
+        if isinstance(tree, list):
+            return [older(item, instances) for item in tree]
+        if not isinstance(tree, dict):
+            return tree
+        if "InterfaceComponentInstance" in tree:
+            return instances[str(fpp._instance_node(tree))]
+        renamed = {"componentInstance" if key == "interfaceInstance" else key: older(value, instances)
+                   for key, value in tree.items()}
+        return {**{k: v for k, v in renamed.items() if k != "portInterface"}, **renamed.get("portInterface", {}),
+                **({"aNode": renamed["aNode"]} if "aNode" in renamed else {})}
+
+    file = tmp_path / "model.fpp"
+    file.write_text(FPP_BEFORE_3_2)
+    fpp._run("fpp-to-json", [str(file)], tmp_path)
+    ast, locations, analysis = (json.loads((tmp_path / f"fpp-{name}.json").read_text())[key] for name, key in (
+        ("ast", "ast"), ("loc-map", "locationMap"), ("analysis", "analysis")))
+    before = older(analysis, analysis["componentInstanceMap"])
+    assert "portInterface" not in str(before) and "InterfaceComponentInstance" not in str(before)
+    model = fpp._build_model(ast, locations, analysis, [file])
+    assert fpp._build_model(ast, locations, before, [file]) == model
+    assert set(model.components["C"].ports) == {"a", "o"} and len(model.topologies["T"].connections) == 2
+
+
+@pytest.mark.parametrize("release, warned", [
+    ("3.5.0", "v4.1 or later"), ("4.0.1", "v4.1 or later"), ("4.1.0", None), ("4.2.1", None), ("4.3.0", None),
+    ("4.4.1a1", None), ("4.5.0", "has not been tested"),
+])
+def test_the_releases_of_f_prime_that_are_supported(tmp_path, release, warned):
+    (tmp_path / "requirements.txt").write_text(f"fprime-tools=={release}\n")
+    warning = fpp.check_framework_release(tmp_path)
+    assert (warning is None) if warned is None else (warned in warning and "supports v4.1 to v4.4" in warning)

@@ -595,9 +595,9 @@ def pinned_fpp_version(framework: Path) -> Optional[str]:
     return match.group(1) if match else None
 
 
-#: The F Prime releases the toolkit's C++ compiles with and CI builds the examples on, oldest
-#: first. The last is the one of lib/fprime
-FRAMEWORK_RELEASES = ((4, 3), (4, 4))
+#: The F Prime releases the toolkit's C++ compiles with and CI builds a deployment on, oldest
+#: first (the examples on v4.3 and v4.4, the framework's Ref before). The last is the one of lib/fprime
+FRAMEWORK_RELEASES = ((4, 1), (4, 2), (4, 3), (4, 4))
 
 
 def check_framework_release(framework: Path) -> Optional[str]:
@@ -611,7 +611,8 @@ def check_framework_release(framework: Path) -> Optional[str]:
     release = (int(match.group(1)), int(match.group(2)))
     if release in FRAMEWORK_RELEASES:
         return None
-    supported = " and ".join(f"v{major}.{minor}" for major, minor in FRAMEWORK_RELEASES)
+    first, last = (f"v{major}.{minor}" for major, minor in (FRAMEWORK_RELEASES[0], FRAMEWORK_RELEASES[-1]))
+    supported = f"{first} to {last}"
     used = f"The flight project uses F Prime v{release[0]}.{release[1]}, and fprime-wsts supports {supported}"
     if release < FRAMEWORK_RELEASES[0]:
         return (f"{used}: the simulated build may not compile. Simulate a version of the flight project that uses "
@@ -804,9 +805,17 @@ def deployment_topologies(local: List[Topology]) -> List[Topology]:
 
 def _instance_node(interface_instance: dict) -> Optional[int]:
     """The AST node of the component instance an interface instance names. FPP 3 writes it as
-    `{"astNodeId": n}`, FPP 4 as the bare number"""
+    `{"astNodeId": n}`, FPP 4 as the bare number. Before FPP 3.2 there are no interface instances: it
+    is the component instance itself"""
+    if "aNode" in interface_instance:
+        return interface_instance["aNode"].get("astNodeId")
     ref = interface_instance.get("InterfaceComponentInstance")
     return ref.get("astNodeId") if isinstance(ref, dict) else ref
+
+
+def _end_instance(port: dict) -> Optional[int]:
+    """The AST node of the component instance at an end of a connection (`componentInstance` before FPP 3.2)"""
+    return _instance_node(port["interfaceInstance"] if "interfaceInstance" in port else port["componentInstance"])
 
 
 def _build_model(ast: list, locations: dict, analysis: dict, files: List[Path]) -> Model:
@@ -859,7 +868,8 @@ def _build_model(ast: list, locations: dict, analysis: dict, files: List[Path]) 
             continue
         file, line, col = _position(locations, node_id)
         component = Component(name, component_kinds.get(node_id, "passive"), file, line, col)
-        for port_name, port in entry["portInterface"]["portMap"].items():
+        # FPP 3.2 put the ports of a component in an interface of its own
+        for port_name, port in entry.get("portInterface", entry)["portMap"].items():
             (variant, detail), = port.items()
             if variant == "General":
                 port_type = None
@@ -930,7 +940,7 @@ def _build_model(ast: list, locations: dict, analysis: dict, files: List[Path]) 
                 ends = []
                 for side in ("from", "to"):
                     port = connection[side]["port"]
-                    ends.append((instance_by_node.get(_instance_node(port["interfaceInstance"])), _port_name(port["portInstance"])))
+                    ends.append((instance_by_node.get(_end_instance(port)), _port_name(port["portInstance"])))
                 if ends[0][0] and ends[1][0]:
                     from_loc, from_exported, from_index = written(connection["from"])
                     to_loc, to_exported, to_index = written(connection["to"])
@@ -946,7 +956,7 @@ def _build_model(ast: list, locations: dict, analysis: dict, files: List[Path]) 
             ends = []
             for side in ("from", "to"):
                 port = connection[side]["port"]
-                ends.append((instance_by_node.get(_instance_node(port["interfaceInstance"])), _port_name(port["portInstance"])))
+                ends.append((instance_by_node.get(_end_instance(port)), _port_name(port["portInstance"])))
             if ends[0][0] and ends[1][0]:
                 topology.numbered.append(Numbered(ends[0][0], ends[0][1], from_index, ends[1][0], ends[1][1], to_index))
         for port_name, exported in entry.get("portMap", {}).items():

@@ -4247,6 +4247,10 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
            f'add_fprime_subdirectory("${{CMAKE_CURRENT_LIST_DIR}}/{forwarding.DIRECTORY}")']
           if plan.forwards else []),
         f'set(WSTS_FLIGHT_PROJECT "${{CMAKE_CURRENT_LIST_DIR}}/{rel(project_root)}")',
+        # Since v4.3 the framework puts every build location on the include path. Before, it is only the
+        # project root, which is the overlay here
+        *([] if (settings.framework_path / "cmake" / "global_interface.cmake").is_file()
+          else ['include_directories("${WSTS_FLIGHT_PROJECT}")']),
         *[
             f'add_fprime_subdirectory("${{WSTS_FLIGHT_PROJECT}}/{_rel(d, project_root)}")'
             if d == project_root or project_root in d.parents

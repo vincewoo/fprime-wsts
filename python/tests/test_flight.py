@@ -167,7 +167,7 @@ def test_a_submodule_that_is_not_checked_out_is_said_so(project, capsys):
 def test_a_framework_the_toolkit_is_not_built_for_is_said_so(repository, project, capsys):
     (repository / "lib" / "fprime").mkdir(parents=True)
     pins = repository / "lib" / "fprime" / "requirements.txt"
-    for tools, tag, said in (("4.2.1", "v2", "may not compile"), ("4.3.0", "v3", None),
+    for tools, tag, said in (("4.0.1", "v2", "may not compile"), ("4.1.0", "v3", None),
                              ("4.4.1", "v4", None), ("4.5.0", "v5", "not been tested")):
         pins.write_text(f"fprime-fpp==3.0.0\nfprime-tools=={tools}\n")
         commit(repository, tools, tag)
