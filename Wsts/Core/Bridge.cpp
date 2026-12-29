@@ -353,7 +353,11 @@ class Bridge::Client : public std::enable_shared_from_this<Bridge::Client> {
             } else if (!link->peerDown(state == "down", std::chrono::seconds(10))) {
                 ok = false;
                 error = "link " + name + " did not go " + state + " within 10 s";
+            } else {
+                Control::get().linkPeer(name, state);
             }
+        } else if (op == "go") {
+            Control::get().go();  // who started a later boot has put in place what it was held for
         } else if (op == "power_off") {
             // Who runs the system, between two instants in lockstep: no answer comes. With a cause its power
             // is cut, which a reboot that was asked for before does not outlive

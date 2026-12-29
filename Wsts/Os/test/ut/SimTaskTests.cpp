@@ -26,6 +26,7 @@
 #include "Os/Task.hpp"
 #include "Wsts/Core/Activity.hpp"
 #include "Wsts/Core/Control.hpp"
+#include "Wsts/Core/Watchdog.hpp"
 
 using Wsts::Activity;
 
@@ -381,6 +382,170 @@ TEST_F(Stepped, AHandlerThatIsNeverAnsweredIsNamed) {
         ready = true;
     }
     given.notify_all();
+    Control::get().beginStop();
+    Control::get().stopInternalTicker();
+}
+
+//! A lock that whoever asks for it waits for until open() is called
+struct Gate {
+    std::mutex mutex;
+    std::condition_variable given;
+    bool ready = false;
+    void wait() {
+        std::unique_lock<std::mutex> lock(mutex);
+        given.wait(lock, [this]() { return ready; });
+    }
+    void open() {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            ready = true;
+        }
+        given.notify_all();
+    }
+};
+
+TEST_F(Stepped, SimulatedTimeGoesOnWithoutATaskThatHangs) {
+    Gate gate;
+    std::atomic<int> handled{0};
+    std::vector<int> camera;
+    Control::get().setStepLimit(400);
+    Control::get().setHungTask(Control::HungTask::GO_ON);
+    Worker hangs("camera", [&](int value) {
+        if (value == 3) {
+            gate.wait();
+        }
+        camera.push_back(value);
+    });
+    Worker other("other", [&](int) { handled++; });
+    this->startTicks([&](std::uint64_t tick) {
+        if (tick <= 8) {
+            hangs.send(static_cast<int>(tick));
+        }
+        other.send(1);
+    });
+    EXPECT_TRUE(this->step(2));
+    EXPECT_EQ(Control::get().hung(), "");
+    EXPECT_TRUE(this->step(18)) << Control::get().stuck();
+    EXPECT_EQ(handled.load(), 20);
+    EXPECT_EQ(Control::get().status().toJson().str("hung"), "camera since tick 3");
+    EXPECT_EQ(Control::get().stuck(), "");
+    EXPECT_EQ(Activity::get().pending(), 0u) << "what waits for the task is not outstanding";
+    EXPECT_EQ(camera, std::vector<int>({1, 2}));
+
+    // It comes back after all: it handles what has waited, and that counts again
+    gate.open();
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!Control::get().hung().empty() && std::chrono::steady_clock::now() < limit) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_EQ(Control::get().hung(), "");
+    EXPECT_TRUE(this->step(5)) << Control::get().stuck();
+    EXPECT_EQ(camera, std::vector<int>({1, 2, 3, 4, 5, 6, 7, 8}));
+    EXPECT_EQ(handled.load(), 25);
+    EXPECT_EQ(Activity::get().pending(), 0u);
+    Control::get().beginStop();
+    Control::get().stopInternalTicker();
+}
+
+TEST_F(Stepped, AWatchdogCatchesATaskThatHangs) {
+    // The task that services the pin waits for one that hangs, as a rate group does for a lock
+    Gate gate;
+    std::mutex shared;
+    Control::get().setStepLimit(400);
+    Wsts::Watchdog watchdog;
+    ASSERT_TRUE(watchdog.set("endpoint", "wdt"));
+    ASSERT_TRUE(watchdog.set("timeout_ms", "2000"));
+    Control::get().addModel("watchdog", &watchdog);
+    Worker hangs("camera", [&](int value) {
+        std::lock_guard<std::mutex> lock(shared);
+        if (value == 5) {
+            gate.wait();
+        }
+    });
+    bool level = false;
+    Worker services("services", [&](int) {
+        std::lock_guard<std::mutex> lock(shared);
+        level = !level;
+        watchdog.onWrite(level);
+    });
+    this->startTicks([&](std::uint64_t tick) {
+        if (tick <= 5) {
+            hangs.send(static_cast<int>(tick));
+        }
+        if (tick <= 7) {
+            services.send(1);
+        }
+    });
+    // In lockstep, where the conductor takes the computer down and not the tick source
+    Control::get().setLockstep(true);
+    EXPECT_TRUE(Control::get().grant(23));
+    EXPECT_TRUE(Control::get().awaitGranted(std::chrono::seconds(10)));
+    EXPECT_EQ(Control::get().hung(), "camera since tick 5, services since tick 5") << Control::get().stuck();
+    EXPECT_FALSE(Control::get().rebootRequested());
+    EXPECT_TRUE(Control::get().grant(1));
+    EXPECT_TRUE(Control::get().awaitGranted(std::chrono::seconds(10)));
+    EXPECT_TRUE(Control::get().rebootRequested()) << "serviced last in tick 4, 2 s before";
+    EXPECT_EQ(Control::get().status().toJson().str("reboot"),
+              "watchdog on wdt not serviced for 2000 ms: camera hangs, and 1 more");
+    gate.open();
+    Control::get().beginStop();
+    Control::get().stopInternalTicker();
+}
+
+TEST_F(Stepped, AWatchdogThatIsOffDoesNot) {
+    Gate gate;
+    Control::get().setStepLimit(400);
+    Wsts::Watchdog watchdog;
+    ASSERT_TRUE(watchdog.set("timeout_ms", "0"));
+    Control::get().addModel("watchdog", &watchdog);
+    Worker hangs("camera", [&](int) { gate.wait(); });
+    this->startTicks([&](std::uint64_t tick) {
+        if (tick == 1) {
+            hangs.send(1);
+        }
+    });
+    EXPECT_FALSE(this->step(3));
+    EXPECT_NE(Control::get().stuck(), "");
+    EXPECT_EQ(Control::get().hung(), "");
+    gate.open();
+    Control::get().beginStop();
+    Control::get().stopInternalTicker();
+}
+
+TEST_F(Stepped, ALoopWithoutEndKeepsTheProcessorFromLessUrgentTasks) {
+    std::atomic<bool> end{false};
+    std::atomic<int> urgent{0};
+    std::atomic<int> less{0};
+    Control::get().setStepLimit(400);
+    Control::get().setHungTask(Control::HungTask::GO_ON);
+    Worker loops("loops", [&](int) {
+        while (!end.load()) {
+        }
+    }, 50);
+    Worker high("high", [&](int) { urgent++; }, 60);
+    Worker low("low", [&](int) { less++; }, 40);
+    this->startTicks([&](std::uint64_t tick) {
+        if (tick == 3) {
+            loops.send(1);
+        }
+        if (tick <= 10) {
+            high.send(1);
+            low.send(1);
+        }
+    });
+    EXPECT_TRUE(this->step(2));
+    EXPECT_EQ(less.load(), 2);
+    EXPECT_TRUE(this->step(18)) << Control::get().stuck();
+    EXPECT_EQ(Control::get().hung(), "loops since tick 3");
+    EXPECT_EQ(urgent.load(), 10);
+    EXPECT_LE(less.load(), 3) << "what it had before the loop was found to have no end";
+    end.store(true);
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!Control::get().hung().empty() && std::chrono::steady_clock::now() < limit) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_TRUE(this->step(5)) << Control::get().stuck();
+    EXPECT_EQ(less.load(), 10);
     Control::get().beginStop();
     Control::get().stopInternalTicker();
 }

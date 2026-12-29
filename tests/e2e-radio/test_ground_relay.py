@@ -78,11 +78,17 @@ def stop(process):
     assert process.returncode == 0, "the deployment stops by itself, relay and all"
 
 
-def no_op(run, dictionary):
-    """A NO_OP through the run's GDS, as an operator would send it"""
-    sent = subprocess.run(["fprime-cli", "command-send", "CdhCore.cmdDisp.CMD_NO_OP", "--dictionary", str(dictionary),
-                           "--zmq-transport", *run["zmq_transport"]], capture_output=True, text=True, timeout=START)
+def command(run, dictionary, name, *arguments):
+    """A command through the run's GDS, as an operator would send it"""
+    sent = subprocess.run(["fprime-cli", "command-send", name, "--dictionary", str(dictionary),
+                           "--zmq-transport", *run["zmq_transport"],
+                           *(["--arguments", *arguments] if arguments else [])],
+                          capture_output=True, text=True, timeout=START)
     assert sent.returncode == 0, sent.stderr
+
+
+def no_op(run, dictionary):
+    command(run, dictionary, "CdhCore.cmdDisp.CMD_NO_OP")
 
 
 KEEPALIVE = b"sitting well".hex()  # what fprime-gds sends twice a second on its own
@@ -137,6 +143,45 @@ def test_a_command_from_the_gds_is_journaled_and_restored(deployment_dir, tmp_pa
     finally:
         stop(restored)
     assert no_ops_received(restored_dir) == 2, "the journal's NO_OP once, and the new one"
+
+
+def test_a_run_whose_storage_failed_over_a_reboot_is_restored(deployment_dir, tmp_path):
+    """Parameters are saved, never synced, then saved again and cut off by a reset. The restored run has the
+    boots, the file and the armed faults of the original (docs/user-guide/storage.md)"""
+    dictionary = deployment_dir / "build-artifacts/Linux/Cdh/dict/CdhTopologyDictionary.json"
+    original, restored_dir = tmp_path / "original", tmp_path / "restored"
+    database = "ram0/SensorSimPrmDb.dat"
+    parameter = "SensorSim.sensorSim.TEMPERATURE_PRM"
+    process, run = start([str(deployment_dir), "--stepped", "--journal", "--gds"], original)
+    try:
+        with WstsBridge(run["bridge"], request_timeout=START) as sim:
+            sim.set_rate(1)
+            sim.fault_set("file:/ram0/*", "full", arg=60)
+            command(run, dictionary, f"{parameter}_SET", "30.5")
+            command(run, dictionary, f"{parameter}_SAVE")
+            command(run, dictionary, "SensorSim.prmDb.PRM_SAVE_FILE")
+            wait_for_command(original, 3)
+            sim.fault_set("file:*", "unsynced")
+            sim.fault_set(f"file:/{database}", "cut_off", arg=10)
+            command(run, dictionary, "SensorSim.prmDb.PRM_SAVE_FILE")
+            deadline = time.monotonic() + T
+            while not sim.lost:
+                assert time.monotonic() < deadline, "the save was not cut off"
+                time.sleep(0.1)
+            sim.reconnect(timeout=T)
+            time.sleep(1)
+            snapshot = snapshots.take(original, tmp_path / "snapshot", resume=False)
+            stored = (original / snapshots.SANDBOX / database).read_bytes()
+    finally:
+        stop(process)
+    assert snapshot.boots == 2 and stored
+    restored, run = start(["--from", str(snapshot.path)], restored_dir)
+    try:
+        with WstsBridge(run["bridge"], request_timeout=START) as sim:
+            assert sim.status()["boot"] == 2 and sim.status()["tick"] == snapshot.tick
+            assert (restored_dir / snapshots.SANDBOX / database).read_bytes() == stored
+    finally:
+        stop(restored)
 
 
 def test_outside_a_pass_nothing_crosses_the_link(gds, wsts):

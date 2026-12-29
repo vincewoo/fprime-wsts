@@ -20,8 +20,18 @@ namespace {
 // The queues this thread has taken a message from and not come back to. An active
 // component's task has its own queue here while a handler runs. A queued component is
 // dispatched on its caller's thread, which may be inside a handler of its own: hence a
-// list and not a flag.
-thread_local std::vector<const CountedQueue*> t_handling;
+// list and not a flag. Changed only by the thread, and with the registry's mutex held, so that
+// another thread may read it (a task that hangs: Activity::giveUp).
+using Handling = std::vector<const CountedQueue*>;
+struct HandlingList {
+    Handling queues;
+    HandlingList() { Activity::get().setHandlingList(&queues); }
+    ~HandlingList() { Activity::get().setHandlingList(nullptr); }
+};
+Handling& handling() {
+    thread_local HandlingList list;
+    return list.queues;
+}
 
 // Every queue, beside the queues and not in them: a queue must fit the storage F Prime
 // gives it.
@@ -78,11 +88,12 @@ struct TaskEnd {
 };
 
 bool finished(const CountedQueue* queue) {
-    const auto it = std::find(t_handling.begin(), t_handling.end(), queue);
-    if (it == t_handling.end()) {
+    Handling& queues = handling();
+    const auto it = std::find(queues.begin(), queues.end(), queue);
+    if (it == queues.end()) {
         return false;
     }
-    t_handling.erase(it);
+    queues.erase(it);
     Activity::get().handling(-1);
     return true;
 }
@@ -92,14 +103,17 @@ std::uint64_t outstanding(const Entry& entry) {
     return static_cast<std::uint64_t>(entry.handling + (entry.polled ? 0 : entry.waiting));
 }
 
-// This thread waits for a later moment (Activity::park): the messages it handles, and those
-// that wait on its queues, are not outstanding until it goes on
-void* parkQueues() {
-    if (t_handling.empty()) {
+// A thread waits for a later moment (Activity::park), or hangs: the messages it handles, and
+// those that wait on its queues, are not outstanding until it goes on
+void* parkQueues(void* list) {
+    if (list == nullptr) {
         return nullptr;
     }
-    auto* queues = new std::vector<const CountedQueue*>(t_handling);
     std::lock_guard<std::mutex> lock(s_mutex);
+    if (static_cast<Handling*>(list)->empty()) {
+        return nullptr;
+    }
+    auto* queues = new Handling(*static_cast<Handling*>(list));
     for (const CountedQueue* queue : *queues) {
         Entry& entry = entries()[queue];
         if (entry.parked++ == 0) {
@@ -112,7 +126,7 @@ void* parkQueues() {
 }
 
 void unparkQueues(void* parked) {
-    auto* queues = static_cast<std::vector<const CountedQueue*>*>(parked);
+    auto* queues = static_cast<Handling*>(parked);
     {
         std::lock_guard<std::mutex> lock(s_mutex);
         for (const CountedQueue* queue : *queues) {
@@ -200,6 +214,7 @@ Os::QueueInterface::Status CountedQueue::receive(U8* destination,
                                                  FwSizeType& actualSize,
                                                  FwQueuePriorityType& priority) {
     std::uint64_t index = 0;
+    (void)handling();  // before the registry's mutex: it tells Activity of itself, under the turn's
     {
         std::lock_guard<std::mutex> lock(s_mutex);
         Entry& entry = entries()[this];
@@ -266,7 +281,7 @@ Os::QueueInterface::Status CountedQueue::receive(U8* destination,
             Activity::get().begin();  // a waiting message of a polled queue counts from here
         }
         Activity::get().handling(1);
-        t_handling.push_back(this);  // outstanding until this thread asks for the next one
+        handling().push_back(this);  // outstanding until this thread asks for the next one
     } else if (received) {
         Activity::get().leave();  // nothing to handle after all (a message that does not fit)
     }

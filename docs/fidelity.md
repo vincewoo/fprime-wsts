@@ -106,7 +106,7 @@ costs in stepped time:
 | Reads the host's monotonic clock, or the host's state | Two runs differ. A task's monotonic clock runs ahead of the host's by the simulated time stepped, so a loop that sleeps until a time-out ends when it should |
 | Waits on a device or socket | What arrives lands in whichever tick is being taken |
 | Starts a thread outside `Os::Task` | Its work is not counted and does not wait for the turn: two runs differ |
-| Waits for another thread from a handler | Found blocked after some 20 ms of host time, and the other tasks go on: the order is not fixed any more. If only a later tick brings what it waits for, the tick does not finish and is reported stuck |
+| Waits for another thread from a handler | Found blocked after some 20 ms of host time, and the other tasks go on: the order is not fixed any more. If only a later tick brings what it waits for, the tick does not finish and is reported stuck, or left to a [watchdog](user-guide/reboots.md#a-task-that-hangs) |
 
 The list is read from text, so it shows calls whether or not a run reaches them, and does
 not see a wait reached through another module. `fprime-wsts survey` gives the same list

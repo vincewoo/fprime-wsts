@@ -140,6 +140,17 @@ fix:
 - **Plants** ([dynamics.md](dynamics.md#phase-3-what-is-built)): a snapshot of a coupled run
   keeps each plant's trace, and a restore re-drives the plants along it while the journal
   replays, comparing every exchange, so that the restored run goes on coupled.
+- **Runs that have rebooted** ([reboots](user-guide/reboots.md)). Each boot records its own file, so a
+  snapshot's `journal.jsonl` has them one after the other, with a line `{"op":"boot","boot":N}` before each
+  later one, and is loaded with the mode `journal`. In it a step waits for its boot, a value that was kept over the
+  reboot (`"src":"kept"`) is not set twice, and each action gets an `ActionGate` of its own unless it was
+  applied under the same one as the action before it (`"together":true`). A single deployment reboots by itself in the
+  replay, as it did. In lockstep the conductor decides when a computer goes down and boots: it notes that in
+  `reboots.jsonl` (`Conductor._note`: `off`, `ended`, `unpowered`, `boot_at`, `boot`, `set`, `cuts`, in one order for the
+  whole system), and `advance_to` does the same again at the same instants (`_redo`) instead of deciding anew. A
+  `link_peer` that an element was told is in its journal, and the steps after it wait until the conductor has
+  told it again. The records are compared boot by boot, with as many boots as there were. A computer that is down when the
+  snapshot is taken is down in the restored run, and boots when it would have.
 - **Where it parts from the design:** the GDS of a restored run starts with it, and sees the
   replay's downlink, rather than starting at the end; and **ground commands are not
   journaled**. A command from the GDS reaches flight software over the deployment's own

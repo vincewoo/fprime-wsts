@@ -41,7 +41,7 @@ import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 from . import boots
 from .boots import STAYS_SET
@@ -51,6 +51,8 @@ from .fpp import WstsError
 #: Wall-clock seconds an element may take over one instant before the conductor gives up.
 #: An element reports a tick that does not finish itself, after WSTS_STEP_LIMIT_MS (10 s).
 INSTANT_LIMIT = 60.0
+#: ... and to apply what its journal holds between two instants, when a run is restored
+REPLAY_LIMIT = 30.0
 
 
 class LockstepError(BridgeError):
@@ -183,6 +185,7 @@ class Conductor:
             element["name"]: (element["power"]["element"], element["power"]["supply"])
             for element in self.system.description["elements"] if element.get("power")}
         self._cuts: Dict[str, int] = {}  # how often each has been switched off, as far as this conductor has acted on it
+        self._replaying = False  # a journal is replayed: what it holds is not sent again
         self._unswitched: Dict[str, bool] = {}  # whether it has power while the computer that switches it is down
         self._time_ns = 0  # of the last instant this conductor took
         self.instants = 0  # instants taken by this conductor
@@ -353,6 +356,15 @@ class Conductor:
                                 "computers itself while it runs freely: resume it, and do not step it from here")
         return found
 
+    def _note(self, name: str, event: str, **fields) -> None:
+        """Something this conductor did to a computer that goes down or boots, between two instants: a journaled
+        run keeps it, since the elements' own journals cannot say it, and a restore does it again (_redo)"""
+        from .runner import supervisor
+
+        simulation = supervisor(self.bridges[name].address)
+        if simulation is not None:
+            simulation.note_reboot({"time_ns": self.time_ns, "event": event, **fields})
+
     def turn_over(self, until_ns: Optional[int] = None) -> None:
         """Between two instants: switch off the elements that were asked to reboot or whose power another one
         has cut, and start those whose boot time is up before the next instant (and not after `until_ns`)"""
@@ -387,6 +399,8 @@ class Conductor:
             settled = True
             for name in self.feeds:
                 on, cuts = self._supply(name)
+                if self._cuts.get(name) != cuts:
+                    self._note(name, "cuts", cuts=cuts)
                 cut = cuts > self._cuts.setdefault(name, cuts)
                 self._cuts[name] = cuts
                 if name not in self.down:
@@ -398,17 +412,29 @@ class Conductor:
                 if cut or not on:
                     if down.boot_ns is not None and not down.unpowered:
                         # Down already, for a reboot that left its devices on
-                        down.unpowered = True
-                        down.cause = boots.POWER_CUT.format(self.feeds[name][0])
-                        self._supervisor(name).lose_power(down.cause)
-                    down.boot_ns = None
+                        self._lose_power(name, boots.POWER_CUT.format(self.feeds[name][0]))
+                    self._boot_at(name, None)
                 if on and down.boot_ns is None:
                     boot_ms = self._supervisor(name).reboot_settings["boot_ms"]
-                    down.boot_ns = self.time_ns + _seconds_to_ns(boot_ms / 1000)
+                    self._boot_at(name, self.time_ns + _seconds_to_ns(boot_ms / 1000))
+
+    def _lose_power(self, name: str, cause: str) -> None:
+        """The power of a computer that is down already goes too"""
+        self._note(name, "unpowered", cause=cause)
+        self.down[name].unpowered = True
+        self.down[name].cause = cause
+        self._supervisor(name).lose_power(cause)
+
+    def _boot_at(self, name: str, boot_ns: Optional[int]) -> None:
+        """When a computer that is down boots: None while its power is off"""
+        if self.down[name].boot_ns != boot_ns:
+            self._note(name, "boot_at", boot_ns=boot_ns)
+        self.down[name].boot_ns = boot_ns
 
     def _power_off(self, name: str, cut: Optional[str] = None) -> None:
         """`cut`: its power was cut, and why; otherwise it was asked to reboot, and says itself how"""
         simulation = self._supervisor(name)
+        self._note(name, "off", cut=cut)
         if cut is not None:
             simulation.cut_power(cut)
             simulation.down = True
@@ -441,6 +467,7 @@ class Conductor:
                 raise LockstepError(f"element {name} at {at / 1e9:g} s of simulated time: {error}") from None
         for name, _ in lost:
             simulation = supervisor(self.bridges[name].address)
+            self._note(name, "ended")
             self._went_down(name, simulation, simulation.go_down(asked=False), at)
         for name, _ in lost:
             self._link_peers(name, "down")
@@ -470,6 +497,7 @@ class Conductor:
     def _boot(self, name: str, at: int) -> None:
         down = self.down[name]
         simulation = self._supervisor(name)
+        self._note(name, "boot", at=at)
         try:
             simulation.boot_again(at // down.period_ns, down.cause)
             self.bridges[name].reconnect()
@@ -484,6 +512,8 @@ class Conductor:
             self.down.pop(name, None)
             raise LockstepError(f"element {name} did not boot again at {at / 1e9:g} s of simulated time: {error}") from None
         simulation.is_up()
+        if self._replaying:
+            return  # its journal has what follows
         # The world around it as it is now
         actions = [action for coupling in self.couplings for action in coupling.restore_outputs(name)]
         if actions:
@@ -596,29 +626,91 @@ class Conductor:
             values[name] = coupling.input_from(name, answers[key])
         return values
 
-    def advance_to(self, ticks: Dict[str, int], keep_going: Callable[[], bool] = lambda: True) -> None:
+    def advance_to(self, ticks: Dict[str, int], keep_going: Callable[[], bool] = lambda: True,
+                   events: Iterable[dict] = ()) -> None:
         """Take instants until every element has reached its tick in `ticks`, granting each only
         the ticks it lacks: how a restored system comes back to the instant it was snapshotted
         at (snapshots.py). A grant is taken whether the element is paused or not, as in the
-        run that was snapshotted, where a pause reached the elements one after another."""
+        run that was snapshotted, where a pause reached the elements one after another.
+        `events`: what the conductor of that run noted of its reboots (_note), in order, each with
+        its `element`. An element without a tick in `ticks` is down at the end."""
         self.refresh()
         self.check()
+        self._replaying = True
+        try:
+            self._advance_to(ticks, list(events), keep_going)
+        finally:
+            self._replaying = False
+
+    def _advance_to(self, ticks: Dict[str, int], events: List[dict], keep_going: Callable[[], bool]) -> None:
         while keep_going():
-            behind = [name for name in self.bridges if int(self.state[name]["tick"]) < ticks[name]]
-            ahead = [name for name in self.bridges if int(self.state[name]["tick"]) > ticks[name]]
+            while events and events[0]["time_ns"] <= self.time_ns:
+                self._redo(events.pop(0))
+            behind = [name for name in self.up() if name not in ticks or int(self.state[name]["tick"]) < ticks[name]]
+            ahead = [name for name in self.up() if name in ticks and int(self.state[name]["tick"]) > ticks[name]]
             if ahead:
                 raise LockstepError(", ".join(f"element {name} is at tick {self.state[name]['tick']}, past "
                                               f"{ticks[name]}" for name in ahead))
-            if not behind:
-                return
-            upcoming = {name: (int(self.state[name]["tick"]) + 1) * int(self.state[name]["tick_period_ns"])
-                        for name in behind}
+            if not events:
+                # Each is up or down as it was
+                strays = [f"{name} is down" for name in self.down if name in ticks]
+                strays += [f"{name} is up" for name in self.up() if name not in ticks]
+                if strays:
+                    raise LockstepError(f"at {self.time_ns / 1e9:g} s of simulated time {', '.join(strays)}, unlike in "
+                                        "the run that is replayed")
+                if not behind:
+                    return
+            # One that is down keeps its place in time, as when the run was live (next_instant)
+            upcoming = {name: self._next_tick_ns(name) for name in [*behind, *self.down]}
+            if not upcoming:
+                raise LockstepError(f"every element is where the run was snapshotted, and it rebooted {events[0]['element']} "
+                                    f"later, at {events[0]['time_ns'] / 1e9:g} s of simulated time")
             at = min(upcoming.values())
             due = [name for name in behind if upcoming[name] == at]
             carried = None
             if any(coupling.shadowing for coupling in self.couplings):
                 carried = self._couple(at, due)  # plants re-driven along the snapshot's traces (shadow_plants)
             self._grant(at, due, carried)
+
+    def _redo(self, event: dict) -> None:
+        """Do again what the conductor of the run that is replayed did between two instants (_note), once each
+        element has applied what it was given before that"""
+        name, what = event["element"], event["event"]
+        deadline = time.monotonic() + REPLAY_LIMIT
+        while True:
+            self.refresh()
+            if what == "ended" and name in self.down:
+                return  # by itself, as it did then
+            busy = [element for element in self.up() if self.state[element].get("scenario_due")]
+            if not busy and what != "ended":
+                break
+            if time.monotonic() >= deadline:
+                raise LockstepError(f"at {self.time_ns / 1e9:g} s of simulated time element {name} ended by itself in the "
+                                    "run that is replayed, and not in this one" if not busy else
+                                    f"element(s) {', '.join(busy)} did not apply their journal's actions in time")
+            time.sleep(0.005)
+        if what == "cuts":
+            self._note(name, "cuts", cuts=event["cuts"])
+            self._cuts[name] = event["cuts"]
+            return
+        if (what == "off") != (name in self.up()):
+            raise LockstepError(f"at {self.time_ns / 1e9:g} s of simulated time element {name} is "
+                                f"{'down' if what == 'off' else 'up'}, unlike in the run that is replayed")
+        if what == "off":
+            self._power_off(name, event["cut"])
+        elif what == "unpowered":
+            self._lose_power(name, event["cause"])
+        elif what == "boot_at":
+            self._boot_at(name, event["boot_ns"])
+        elif what == "set":
+            self._set_while_down(name, event["action"])
+        elif what == "boot":
+            self._boot(name, event["at"])
+
+    def _set_while_down(self, name: str, action: dict) -> None:
+        """Something set on a computer that is down: it holds when that boots"""
+        self._note(name, "set", action=action)
+        self.down[name].waiting.append((self.time_ns, action))
 
     def _grant(self, at: int, due: List[str], carried: Optional[Dict[str, dict]] = None) -> int:
         carried = carried or {}
@@ -675,7 +767,7 @@ class Conductor:
             op = step.pop("op")
             if element in self.down:
                 if op in STAYS_SET:
-                    self.down[element].waiting.append((self.time_ns, {"op": op, **step}))
+                    self._set_while_down(element, {"op": op, **step})
                 continue  # nobody there to send bytes to, or to reboot
             try:
                 self.bridges[element].request(op, **step)

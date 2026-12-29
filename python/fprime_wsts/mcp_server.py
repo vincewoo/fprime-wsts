@@ -544,7 +544,7 @@ class Session:
                 found[name] = {"error": str(error)}
                 continue
             found[name] = {key: status.get(key) for key in ("tick", "sim_seconds", "paused", "stepped", "lockstep",
-                                                            "active_faults", "stuck") if key in status}
+                                                            "active_faults", "stuck", "hung") if key in status}
         return found if run.is_system else next(iter(found.values()))
 
     # ---- Lifecycle ----

@@ -154,9 +154,12 @@ class Activity {
     Parked park();
     //! From any thread: the work is outstanding again
     void unpark(Parked& parked);
-    using ParkQueues = void* (*)();
+    //! ... of the thread that called setHandlingList() with `list`
+    using ParkQueues = void* (*)(void* list);
     using UnparkQueues = void (*)(void* queues);
     void setQueueParking(ParkQueues park, UnparkQueues unpark);
+    //! The counting queue: what this thread handles is in `list` (null: no more, the thread ends)
+    void setHandlingList(void* list);
 
     //! How often this thread has taken the turn over: 0 without it. A thread that gives the
     //! turn up to wait takes it back once; restoreTurn() makes that as often as it had it.
@@ -196,6 +199,27 @@ class Activity {
     using Watcher = std::function<void(bool stalled)>;
     void setWatcher(Watcher watcher);
 
+    // ---- Tasks that hang ----
+    //
+    // A task that never comes back from what it handles (a lock nobody gives, a loop without end)
+    // keeps a tick from being finished for ever. Control may give it up (Control::giveUpHung): its
+    // work is parked as that of a waiting task is, and what is sent to it waits on its queue. Should
+    // it come back after all, its work counts again from the moment it does.
+
+    struct Hung {
+        const void* thread = nullptr;  //!< tells it from others while it is hung
+        std::string name;
+        std::string doing;             //!< "is blocked in the host (...)" or "is still running"
+        bool running = false;          //!< it keeps the processor, rather than being blocked
+        std::uint64_t priority = NO_PRIORITY;
+    };
+    //! Give up the tasks that keep work from being finished now: those outside the turn, and the one
+    //! that has it. Not a thread of the simulation, nor a task in an OwnWait. Empty when there is none
+    std::vector<Hung> giveUp();
+    //! Told, on its own thread, when a task that was given up comes back
+    using Returned = std::function<void(const void* thread)>;
+    void setReturned(Returned returned);
+
     //! Back to the initial state (unit tests)
     void reset();
 
@@ -231,6 +255,7 @@ class Activity {
     void rejoinLocked(ThreadInfo& thread);
     void watch();
     bool stalledLocked() const;
+    void comeBack();
 
     struct Contender {
         std::uint64_t rank;
@@ -259,6 +284,7 @@ class Activity {
     bool m_watching = false;               //!< the watching thread has been started
     std::atomic<std::int64_t> m_turnLimitMs{5000};
     Watcher m_watcher;
+    Returned m_returned;
     std::atomic<ParkQueues> m_parkQueues{nullptr};
     std::atomic<UnparkQueues> m_unparkQueues{nullptr};
     std::vector<Contender*> m_contenders;

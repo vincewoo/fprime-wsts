@@ -276,8 +276,8 @@ def wsts_restore(tmp_path_factory):
                 client.log_dir = simulation.log_dir
                 try:
                     conductor = client.conductor()
-                    conductor.wait_ready(20.0, alive=lambda: simulation.sim.poll() is None)
-                    restore_deployment(simulation, conductor, keep_going=lambda: simulation.sim.poll() is None)
+                    conductor.wait_ready(20.0, alive=lambda: not simulation.gone())
+                    restore_deployment(simulation, conductor, keep_going=lambda: not simulation.gone())
                     yield client
                 finally:
                     client.close()

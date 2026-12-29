@@ -420,6 +420,8 @@ class Manifest:
     # Which number is the most urgent task priority on the target ("low", as on VxWorks, or "high"); None: from
     # what the deployment uses (generate.lowest_priority_first)
     highest_priority: Optional[str] = None
+    # What becomes of a tick that a hung task keeps from finishing in stepped time (HUNG_TASK); None: "watchdog"
+    hung_task: Optional[str] = None
     tick_hz: int = 10
     catalogs: List[str] = field(default_factory=list)
     topology_fpp: Optional[List[str]] = None
@@ -517,7 +519,9 @@ KNOWN_KEYS = {
 }
 #: Operating system APIs the toolkit implements for project code that calls them (`shims`)
 SHIMS = {"vxworks": "Wsts/VxWorks"}
-TIME_KEYS = {"mode", "epoch", "journal", "highest_priority"}
+TIME_KEYS = {"mode", "epoch", "journal", "highest_priority", "hung_task"}
+#: time.hung_task: simulated time goes on without the task if there is a watchdog that is on, never, or always
+HUNG_TASK = ("watchdog", "stop", "go_on")
 #: Keys of `reboot` (docs/user-guide/reboots.md), and its choices, each with the default first
 REBOOT_KEYS = {"on_exit", "boot_ms", "clock", "max_boots"}
 REBOOT_ON_EXIT = ("stop", "reboot")
@@ -935,6 +939,12 @@ def parse_manifest(data: dict, path: Optional[Path] = None) -> Manifest:
         if manifest.highest_priority not in ("low", "high"):
             raise WstsError(f"{where}: time.highest_priority must be 'low' (the lowest number is the most urgent, as on "
                             f"VxWorks) or 'high', not '{time['highest_priority']}'")
+    if time.get("hung_task") is not None:
+        manifest.hung_task = str(time["hung_task"]).lower()
+        if manifest.hung_task not in HUNG_TASK:
+            raise WstsError(f"{where}: time.hung_task must be 'watchdog' (simulated time goes on without a task that "
+                            "hangs when a watchdog is there to catch it), 'stop' or 'go_on', not "
+                            f"'{time['hung_task']}'")
     manifest.time_journal = _flag(time.get("journal", False), f"{where}: time.journal")
     if manifest.time_journal and manifest.time_mode != "stepped":
         raise WstsError(f"{where}: time.journal needs time.mode: stepped: a journal replays only in stepped time")

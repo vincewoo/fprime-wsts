@@ -287,7 +287,7 @@ the last one.
 | A run of a set duration | `--duration` counts simulated seconds: the deployment starts paused and is given one `step` of that many ticks, so it ends at exactly that time. The step is given once the tick source has said how long a tick is (it does when start-up code starts it), waited for up to 20 s |
 | Actions from a client | Held by `Control::ActionGate` in the bridge: applied between two ticks, and finished (the bytes an injection delivers are handled) before the next tick starts. A waiting action goes before the next tick, so a pause reaches a simulation that runs flat out |
 | A pace | `set_rate` in stepped time is a limit (1 is real time); 0, the default, is none |
-| A tick that does not finish | After `WSTS_STEP_LIMIT_MS` of wall time (10 s) the simulation pauses, `status` has `stuck` with the queues that hold work, the log says so, and `run` ends with exit status 1 |
+| A tick that does not finish | After `WSTS_STEP_LIMIT_MS` of wall time (10 s) the simulation pauses, `status` has `stuck` with the queues that hold work, the log says so, and `run` ends with exit status 1. With a watchdog that is on it goes on without the tasks that hang (`time.hung_task`, [below](#a-task-that-hangs)) |
 | Clocks (`Wsts.SimCycle`) | Cycles a tick grants count as its work and are issued at once, in order, also when the step ends in a pause |
 | Systems | `run --stepped` on a system is refused: the elements would drift apart. One element can be stepped through its bridge |
 
@@ -486,6 +486,26 @@ a loop of its own is not waited for by any tick; a handler is.
 
 **A tick that does not finish says who.** `stuck` names the blocked task and what it is blocked in,
 beside the queue.
+
+### A task that hangs
+
+Pausing there kept a watchdog from ever catching what it is for. With `time.hung_task: watchdog` (the
+default) and a model that says it is a watchdog that is on (`Model::watches()`), or with `go_on`:
+
+- When the limit is reached, `Control::giveUpHung` asks `Activity::giveUp` for the tasks that hold work
+  outside the turn, or have the turn. Their work is parked from outside, as `Activity::park` does for a task that
+  waits: neither what they handle nor what waits on their queues counts, the tick finishes, and the limit starts
+  again for the rest of it. What is sent to them stays on their queues, which may fill up as in flight.
+- A task that the kernel shows running, and that has a priority, keeps the simulated processor of the `slow`
+  fault: less urgent tasks wait from there on (`Control::starvedLocked`).
+- A task that comes back after all takes its work back (`Activity::comeBack`, at its next call into the
+  queue, the turn or a scope), and the log says that the order is not fixed from there.
+- Nothing is decided for the watchdog: it expires if it is not serviced. When a hung task was blocked, two runs
+  record the same bytes, since every step above waits for the limit and not for a moment.
+- While a tick waits for a hung task, at most 50 delays are cut short for it, so that tasks that sleep
+  do not run on for the whole ten seconds.
+- Not covered: flight code that hangs on a thread of the simulation. A deployment that is stopped while a
+  task hangs cannot join it, and ends by itself after two seconds.
 
 What is left:
 

@@ -178,6 +178,12 @@ version, unset `JAVA_HOME` so the bundled JRE is used.
   toolkit's own on a thread that may have the turn (an answer over a socket, a condition variable)
   needs an `Activity::OwnWait`, or a slow host changes the order of a run. Toolkit code on a task
   thread reads a `steady_clock` that runs ahead with simulated time, and sleeps in simulated time.
+- Tasks that hang in stepped time (`docs/stepped-time.md`, "A task that hangs"): at the step limit `Control::giveUpHung`
+  parks their work from outside (`Activity::giveUp`), when `time.hung_task` says so: by default with a model whose
+  `watches()` is true, so a new stock model with a watchdog in it overrides that. A wait for work to be finished goes through
+  `finishWork()`, or gives up in its own loop as `settleDelivery()` does. `Activity::comeBack()` is called wherever
+  a task returns from flight code to the toolkit: a new such place must call it first. The example's
+  `model_set imu holds_bus 1` makes a task hang.
 - Speed of stepped runs (`docs/stepped-time.md`, "How fast"): only the contender that gets the
   turn is woken (`Activity::wakeNextLocked()`), so anything new that may change who that is
   (readiness included) must call it, or `poke()` from outside; a record is turned into JSON only
@@ -209,6 +215,12 @@ version, unset `JAVA_HOME` so the bundled JRE is used.
   conductor grants each element the ticks it lacks (`Conductor.advance_to`). Anything new
   that gives flight software an input must come through the bridge or a scenario, so that
   it is recorded, or a restore differs; ground commands do not, and are not journaled.
+- Snapshots of runs that have rebooted (`docs/snapshots.md`): the journal has every boot, after a line
+  `{"op":"boot"}` each, and replays in `ReplayMode::JOURNAL`. What the `Conductor` does to a computer that goes
+  down or boots is in no element's journal: it notes it (`_note`, `reboots.jsonl`) and a restore does it again
+  (`_redo`, only while `_replaying`), so anything new it decides about a computer must be noted too. An
+  action applied under an `ActionGate` that has had one is recorded `"together": true`, since work is
+  finished between gates. What `resumeWorld` sets again is recorded `"src": "kept"` and not replayed.
 - Reboots (`Wsts/Core/Boot`, `boots.py`, `docs/user-guide/reboots.md`): a reboot is a new process
   that joins the run at the current simulated time. The deployment goes down between two ticks
   (`Control::powerOff`, exit code 86) and who started it starts it again: `runner.Simulation`'s
