@@ -293,6 +293,23 @@
       }
     },
     {
+      "instance": "Payload.watchdogPin",
+      "flight_component": "Drv.LinuxGpioDriver",
+      "surrogate": "Sim.SimLinuxGpio",
+      "seam": "S1 topology",
+      "chosen_by": "catalog",
+      "endpoint": "watchdogPin",
+      "endpoint_kind": "gpio",
+      "options": "",
+      "base_id": 537104384,
+      "dictionary_items_removed": {
+        "commands": [],
+        "events": [],
+        "channels": [],
+        "params": []
+      }
+    },
+    {
       "instance": "Payload.spiBus",
       "flight_component": "Drv.LinuxSpiDriver",
       "surrogate": "Wsts.SimSpi",
@@ -415,6 +432,13 @@
       ]
     },
     {
+      "name": "watchdog",
+      "class": "Wsts::Watchdog",
+      "endpoint": "watchdogPin",
+      "kind": "gpio",
+      "address": 0
+    },
+    {
       "name": "sunSensor",
       "class": "Wsts::RmapTarget",
       "endpoint": "spw",
@@ -449,6 +473,10 @@
         {
           "constant": "fpga",
           "model": "fpga"
+        },
+        {
+          "constant": "watchdog",
+          "model": "watchdog"
         },
         {
           "constant": "sunSensor",
@@ -512,6 +540,10 @@
           {
             "constant": "switchPin",
             "endpoint": "switchPin"
+          },
+          {
+            "constant": "watchdogPin",
+            "endpoint": "watchdogPin"
           }
         ],
         "WstsAdapted.PayloadByteStreams": [
@@ -538,6 +570,10 @@
           {
             "constant": "switchPin",
             "endpoint": "switchPin"
+          },
+          {
+            "constant": "watchdogPin",
+            "endpoint": "watchdogPin"
           }
         ],
         "WstsAdapted.PayloadI2cBuses": [
@@ -566,13 +602,14 @@
       "sensorUart",
       "spiBus",
       "spw",
-      "switchPin"
+      "switchPin",
+      "watchdogPin"
     ],
     "links": [
       "hub"
     ],
     "timing": true,
-    "channels": 71
+    "channels": 79
   },
   "bridge": "tcp:50101",
   "dictionary": {
@@ -665,6 +702,9 @@
       ],
       "channels": [
         "Payload.wstsControl.ActiveFaults",
+        "Payload.wstsControl.BootCause",
+        "Payload.wstsControl.BootKind",
+        "Payload.wstsControl.BootNumber",
         "Payload.wstsControl.BusBytes",
         "Payload.wstsControl.BusErrors",
         "Payload.wstsControl.BusTransactions",
@@ -730,6 +770,12 @@
         "Payload.wstsTlm.switchPin_BytesIn",
         "Payload.wstsTlm.switchPin_Errors",
         "Payload.wstsTlm.switchPin_Unanswered",
+        "Payload.wstsTlm.watchdogPin_FromFlight",
+        "Payload.wstsTlm.watchdogPin_ToFlight",
+        "Payload.wstsTlm.watchdogPin_BytesOut",
+        "Payload.wstsTlm.watchdogPin_BytesIn",
+        "Payload.wstsTlm.watchdogPin_Errors",
+        "Payload.wstsTlm.watchdogPin_Unanswered",
         "Payload.wstsTlm.fpgaRegs_RateOut",
         "Payload.wstsTlm.fpgaRegs_RateIn",
         "Payload.wstsTlm.heaterPin_RateOut",
@@ -746,6 +792,8 @@
         "Payload.wstsTlm.spw_RateIn",
         "Payload.wstsTlm.switchPin_RateOut",
         "Payload.wstsTlm.switchPin_RateIn",
+        "Payload.wstsTlm.watchdogPin_RateOut",
+        "Payload.wstsTlm.watchdogPin_RateIn",
         "Payload.wstsTlm.SimSeconds",
         "Payload.wstsTlm.BusyTicks",
         "Payload.wstsTlm.LateTicks",
@@ -790,7 +838,8 @@
     "Components/ImuManager",
     "Components/Instrument",
     "Components/PowerMonitor",
-    "Components/SunSensor"
+    "Components/SunSensor",
+    "Components/Watchdog"
   ],
   "reused_sources": {
     "topology": [
@@ -1032,6 +1081,12 @@
         ]
       },
       {
+        "module": "Components/Watchdog",
+        "instances": [
+          "Payload.watchdog (Components.Watchdog)"
+        ]
+      },
+      {
         "module": "lib/sensor-lib/SensorLib",
         "instances": []
       },
@@ -1101,7 +1156,19 @@
           "line": 4
         }
       ],
+      "sys/reboot.h": [
+        {
+          "module": "Components/Watchdog",
+          "file": "../../../../mission/Components/Watchdog/Watchdog.cpp",
+          "line": 3
+        }
+      ],
       "unistd.h": [
+        {
+          "module": "Components/Watchdog",
+          "file": "../../../../mission/Components/Watchdog/Watchdog.cpp",
+          "line": 4
+        },
         {
           "module": "lib/sensor-lib/SensorLib/RegisterInterface",
           "file": "../../../../mission/lib/sensor-lib/SensorLib/RegisterInterface/RegisterInterface.cpp",
@@ -1137,12 +1204,12 @@
   "simulation_project": "../../..",
   "capacity": {
     "command_ports": {
-      "used": 13,
+      "used": 14,
       "size": 30,
       "constant": "CmdDispatcherComponentCommandPorts"
     },
     "command_table": {
-      "used": 49,
+      "used": 51,
       "size": 80,
       "source": "../../../config/CommandDispatcherImplCfg.hpp"
     },

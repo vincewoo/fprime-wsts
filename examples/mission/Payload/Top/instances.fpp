@@ -66,6 +66,9 @@ module Payload {
   @ The sun sensor on the SpaceWire network, read over RMAP
   instance sunSensor: Components.SunSensor base id 0x2001A000
 
+  @ Services the board's watchdog circuit
+  instance watchdog: Components.Watchdog base id 0x2001B000
+
   # ----------------------------------------------------------------------
   # The hub to the Cdh computer
   # ----------------------------------------------------------------------
@@ -131,5 +134,7 @@ module Payload {
 
   @ SpaceWire link to the payload's instruments (the sun sensor at logical address 0xFE)
   instance spw: Components.SpwDriver base id 0x20038000
+
+  instance watchdogPin: Drv.LinuxGpioDriver base id 0x20039000
 
 }

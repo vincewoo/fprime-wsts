@@ -20,13 +20,18 @@
 #include <Fw/Types/String.hpp>
 #include <Os/Queue.hpp>
 #include <Wsts/Core/Activity.hpp>
+#include <Wsts/Core/Boot.hpp>
 #include <Wsts/Core/Control.hpp>
 #include <Wsts/VxWorks/Kernel.hpp>
+
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include <errnoLib.h>
 #include <intLib.h>
 #include <logLib.h>
 #include <msgQLib.h>
+#include <rebootLib.h>
 #include <semLib.h>
 #include <sysLib.h>
 #include <taskLib.h>
@@ -683,4 +688,44 @@ TEST_F(RealTime, InSteppedTimeAHandlerThatWaitsInTheShimDoesNotHoldItsTickUp) {
     control.setStepped(false);
     control.setStepLimit(10000);
     EXPECT_TRUE(control.execLine(R"({"op": "resume"})", error));
+}
+
+namespace {
+int s_hooks = 0;
+
+int firstHook(int startType) {
+    s_hooks = s_hooks * 10 + 1 + startType;
+    ::_exit(s_hooks);  // called last: what a hook sees is told by the exit code
+}
+
+int secondHook(int startType) {
+    s_hooks = s_hooks * 10 + 2 + startType;
+    return OK;
+}
+
+//! The exit status of a child that does this
+int inAChild(void (*body)()) {
+    const pid_t child = ::fork();
+    if (child == 0) {
+        body();
+        ::_exit(1);
+    }
+    int status = 0;
+    (void)::waitpid(child, &status, 0);
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+}  // namespace
+
+TEST(Reboot, ResetsTheSimulatedComputer) {
+    EXPECT_EQ(inAChild([]() { reboot(BOOT_NORMAL); }), Wsts::Boot::EXIT_CODE);
+    EXPECT_EQ(inAChild([]() { (void)sysToMonitor(BOOT_CLEAR); }), Wsts::Boot::EXIT_CODE);
+    EXPECT_EQ(inAChild([]() { reboot(BOOT_NO_AUTOBOOT); }), 0) << "it stays in its boot loader";
+    EXPECT_EQ(rebootHookAdd(nullptr), ERROR);
+    EXPECT_EQ(inAChild([]() {
+                  (void)rebootHookAdd(reinterpret_cast<FUNCPTR>(firstHook));
+                  (void)rebootHookAdd(reinterpret_cast<FUNCPTR>(secondHook));
+                  reboot(BOOT_CLEAR);
+              }),
+              43)
+        << "the last one first, each told how";
 }

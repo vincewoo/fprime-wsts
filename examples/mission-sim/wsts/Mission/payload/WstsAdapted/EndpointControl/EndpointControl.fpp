@@ -13,6 +13,7 @@ module WstsAdapted {
     spiBus = 6 @< spiBus
     spw = 7 @< spw
     switchPin = 8 @< switchPin
+    watchdogPin = 9 @< watchdogPin
   }
 
   @ Deployment Payload's byte stream endpoints, for the commands that name one
@@ -30,6 +31,7 @@ module WstsAdapted {
   enum PayloadGpioPins {
     heaterPin = 0 @< heaterPin
     switchPin = 1 @< switchPin
+    watchdogPin = 2 @< watchdogPin
   }
 
   @ Deployment Payload's I2C endpoints, for the commands that name one

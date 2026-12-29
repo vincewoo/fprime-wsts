@@ -7,8 +7,9 @@ module WstsAdapted {
     imu = 0 @< Model imu
     adc = 1 @< Model adc
     fpga = 2 @< Model fpga
-    sunSensor = 3 @< Model sunSensor
-    tempSensor = 4 @< Model tempSensor
+    watchdog = 3 @< Model watchdog
+    sunSensor = 4 @< Model sunSensor
+    tempSensor = 5 @< Model tempSensor
   }
 
   @ Commands of the deployment's device models, which a GDS offers by name

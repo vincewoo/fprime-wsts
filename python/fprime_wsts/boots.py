@@ -5,7 +5,8 @@ by itself or with a crash, and `runner.Simulation` starts it again with the tick
 stepped time the conductor of the system says when (`lockstep.Conductor`). What the next boot takes
 over from the last is in two files the deployment writes as it changes, so that they are there
 after a crash too: `boot.state` (`BootPage` of Wsts/Core/Boot.hpp, read here) and
-`boot.state.kept` (armed faults, values set from outside).
+`boot.state.kept` (armed faults, values set from outside). A deployment that ends with a reset
+leaves a third, `boot.state.devices`: what its device models hold.
 """
 
 from __future__ import annotations
@@ -25,11 +26,14 @@ DEFAULTS = {"on_exit": "stop", "boot_ms": 1000, "clock": "keeps", "max_boots": 1
 #: The rest (bytes, packets, interrupts) goes to nobody
 STAYS_SET = ("gpio_force", "model_set", "i2c_reg_set", "reg_set", "fault_set", "fault_clear")
 
+#: Why a computer boots (Wsts::BootKind). After all but a power cycle its devices have kept what they held
+KINDS = ("power on", "power cycle", "reset", "watchdog", "software", "crash")
+
 _MAGIC = 0x31544F4F42535457
 _FIELDS = ("magic", "tick", "period_ns", "step_until", "paused", "stepped", "lockstep", "rate_micro",
            "stepped_rate_micro", "clock_offset_ns", "scenario_running", "scenario_start_tick", "scenario_next",
-           "scenario_responses")
-_PAGE = struct.Struct("<9Qq4Q1024s128s")
+           "scenario_responses", "reboot_kind")
+_PAGE = struct.Struct("<9Qq5Q1024s128s")
 
 
 def settings(report: dict, given: Optional[dict] = None) -> dict:
@@ -50,6 +54,28 @@ def read_state(path: Path) -> dict:
     for name, raw in (("scenario", values[-2]), ("cause", values[-1])):
         state[name] = raw.split(b"\0", 1)[0].decode(errors="replace")
     return state
+
+
+def kind_of_end(path: Path, code: int) -> str:
+    """Why a deployment that has ended is to boot again: one of KINDS"""
+    asked = read_state(path)["reboot_kind"] if code == EXIT_CODE else 0
+    return KINDS[asked] if 0 < asked < len(KINDS) else "crash"
+
+
+#: A model that keeps what it holds over a reset: it has Wsts::Model::save(), its own or that of a stock model
+_SAVES = re.compile(r"\bsave\s*\(|\bWsts::(LoopbackByteStream|ScriptedByteStream|RegisterMapI2c|LoopbackSpi|RegisterFile|"
+                    r"RmapTarget|Watchdog)\b")
+
+
+def saves(cls: str, header: Optional[Path]) -> Optional[bool]:
+    """Whether a device model of class `cls` keeps what it holds over a reset, as its header reads; None where
+    the header is not found. A base class of the project's own that saves is not seen: name save() in a comment."""
+    if cls.lstrip(":").startswith("Wsts::"):
+        return True
+    try:
+        return bool(_SAVES.search(header.read_text(errors="replace"))) if header else None
+    except OSError:
+        return None
 
 
 def numbered(path, boot: int) -> Path:

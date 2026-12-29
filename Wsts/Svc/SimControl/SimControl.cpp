@@ -84,6 +84,9 @@ void SimControl::publishTelemetry() {
     this->tlmWrite_BusTransactions(static_cast<U32>(status.counters.transactions));
     this->tlmWrite_BusBytes(static_cast<U32>(status.counters.bytes));
     this->tlmWrite_BusErrors(static_cast<U32>(status.counters.errors));
+    this->tlmWrite_BootNumber(static_cast<U32>(status.boot));
+    this->tlmWrite_BootKind(static_cast<SimBootKind::T>(status.bootKind));
+    this->tlmWrite_BootCause(Fw::String(status.bootCause.c_str()));
     // Telemetry written for the deployment (the registers of its models), at the same time
     Control::get().publishTelemetrySources();
 }
@@ -223,9 +226,10 @@ void SimControl::SIM_SET_STEPPED_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, boo
     this->run(opCode, cmdSeq, action.set("op", "set_stepped").setBool("stepped", stepped));
 }
 
-void SimControl::SIM_REBOOT_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
+void SimControl::SIM_REBOOT_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, WSTS_ENUM_ARG(Wsts::SimRebootKind) kind) {
     JsonObj action;
-    this->run(opCode, cmdSeq, action.set("op", "reboot").set("cause", "ground command"));
+    action.set("op", "reboot").setBool("reset", kind.e == SimRebootKind::RESET).set("cause", "ground command");
+    this->run(opCode, cmdSeq, action);
 }
 
 void SimControl::FAULT_SET_cmdHandler(FwOpcodeType opCode,

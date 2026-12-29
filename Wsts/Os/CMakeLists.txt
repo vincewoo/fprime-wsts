@@ -241,13 +241,15 @@ register_fprime_ut(
 
 # Wsts_Os_HostClock: flight software's wall clock, never the host's (HostClock.cpp). Linked
 # whole into a simulated deployment by the overlay; its link options wrap the C library's
-# clock calls (and libstdc++'s std::chrono::system_clock::now) for everything linked
+# clock calls (and libstdc++'s std::chrono::system_clock::now), and its reboot()
+# (HostReboot.cpp), for everything linked
 # statically into the executable. Linux with glibc 2.30 or later, and GNU ld, gold, lld or mold
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     register_fprime_module(
             Wsts_Os_HostClock
         SOURCES
             "${CMAKE_CURRENT_LIST_DIR}/HostClock.cpp"
+            "${CMAKE_CURRENT_LIST_DIR}/HostReboot.cpp"
         DEPENDS
             Wsts_Core
     )
@@ -258,6 +260,7 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
         pthread_mutex_timedlock pthread_mutex_clocklock pthread_rwlock_timedrdlock
         pthread_rwlock_timedwrlock clock_nanosleep
         nanosleep usleep sleep _ZNSt6chrono3_V212steady_clock3nowEv
+        reboot
     )
     list(TRANSFORM WSTS_HOST_CLOCK_WRAPPED PREPEND "--wrap=")
     list(JOIN WSTS_HOST_CLOCK_WRAPPED "," WSTS_HOST_CLOCK_WRAP_OPTIONS)

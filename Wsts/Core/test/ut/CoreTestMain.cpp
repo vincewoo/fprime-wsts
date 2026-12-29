@@ -8,13 +8,16 @@
 #include <unistd.h>
 #include <arpa/inet.h>
 #include <poll.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/resource.h>
 #include <netinet/in.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -34,6 +37,7 @@
 #include <Wsts/Core/Dma.hpp>
 #include <Wsts/Core/ElementClient.hpp>
 #include <Wsts/Core/GroundRelay.hpp>
+#include <Wsts/Core/LastCall.hpp>
 #include <Wsts/Core/Link.hpp>
 #include <Wsts/Core/LinkBus.hpp>
 #include <Wsts/Core/LinkDatagram.hpp>
@@ -42,6 +46,7 @@
 #include <Wsts/Core/Signal.hpp>
 #include <Wsts/Core/Models.hpp>
 #include <Wsts/Core/RegisterSurrogate.hpp>
+#include <Wsts/Core/Watchdog.hpp>
 
 namespace {
 
@@ -4809,6 +4814,7 @@ struct BootFiles {
     void remove() {
         std::remove(path.c_str());
         std::remove((path + ".kept").c_str());
+        std::remove((path + ".devices").c_str());
     }
     std::string path;
 };
@@ -5020,6 +5026,329 @@ TEST_F(CoreTest, WithoutASupervisorNothingIsKept) {
     std::string error;
     EXPECT_FALSE(Boot::get().open("/nonexistent/boot.state", 1, ""));
     EXPECT_FALSE(Boot::get().supervised());
+}
+
+namespace {
+//! A model of a project's own, which does not say what it holds
+struct ForgetfulModel : public Wsts::Model {
+    bool set(const std::string& key, const std::string& value) override {
+        held = value;
+        return key == "held";
+    }
+    std::string held;
+};
+
+struct BootLog : public Wsts::Model {
+    void onBoot(Wsts::BootKind kind) override { kinds.push_back(kind); }
+    bool save(JsonObj&) override { return true; }
+    std::vector<Wsts::BootKind> kinds;
+};
+}  // namespace
+
+TEST_F(CoreTest, DevicesKeepWhatTheyHoldOverAReset) {
+    BootFiles files;
+    Control& control = Control::get();
+    control.setTickPeriod(100000000);
+    Bus& bus = Bus::get();
+    ASSERT_TRUE(Boot::get().open(files.path, 1, ""));
+    const auto build = [&](Wsts::RegisterMapI2c& i2c, Wsts::RegisterFile& block, Wsts::RmapTarget& node,
+                           Wsts::ScriptedByteStream& serial, ForgetfulModel& own, BootLog& log) {
+        ASSERT_TRUE(i2c.set("0x10", "1 2 3"));
+        ASSERT_TRUE(block.set("reg.0x00", "7") && block.set("mask.0x00", "0") && block.set("reg.0x04", "8") &&
+                    block.set("boot.kind", "0x20"));
+        ASSERT_TRUE(node.set("size", "64") && node.set("mem.0x02", "5"));
+        ASSERT_TRUE(own.set("held", "at first"));
+        bus.attachI2c("i2c", 0x68, &i2c);
+        bus.attachRegister("fpga", &block);
+        control.addModel("i2c", &i2c);
+        control.addModel("block", &block);
+        control.addModel("node", &node);
+        control.addModel("serial", &serial);
+        control.addModel("own", &own);
+        control.addModel("log", &log);
+    };
+    Wsts::RegisterMapI2c i2c;
+    Wsts::RegisterFile block;
+    Wsts::RmapTarget node;
+    Wsts::ScriptedByteStream serial;
+    ForgetfulModel own;
+    BootLog log;
+    build(i2c, block, node, serial, own, log);
+    control.bootModels();
+    EXPECT_EQ(block.peek(0x20), 0u) << "power on";
+    // Flight software writes to its devices, and a test sets a value from outside before it does
+    ASSERT_TRUE(run(R"({"op": "reg_set", "endpoint": "fpga", "offset": 4, "value": 99})"));
+    std::uint64_t word = 0x55;
+    (void)bus.registerWrite("fpga", 0, 4, word);
+    word = 0x66;
+    (void)bus.registerWrite("fpga", 4, 4, word);
+    Bytes none;
+    (void)i2c.transact(0x68, {0x11, 0xAA}, none);
+    struct : public Wsts::ByteSink {
+        void send(const Bytes&) override {}
+    } sink;
+    serial.onBytes(text("$CFG"), sink);
+    ASSERT_TRUE(run(R"({"op": "model_set", "model": "node", "key": "mem.0x03", "value": "6"})"));
+    ASSERT_TRUE(run(R"({"op": "model_set", "model": "own", "key": "held", "value": "from outside"})"));
+    own.held = "by flight software";
+
+    const auto again = [&](std::uint64_t number, Wsts::BootKind kind) {
+        Boot::get().page().rebootKind.store(static_cast<std::uint64_t>(kind));
+        if (kind != Wsts::BootKind::POWER_CYCLE) {
+            control.saveDevices();
+        }
+        control.reset();
+        ASSERT_TRUE(Boot::get().open(files.path, number, "test"));
+        control.resumeRun(10 * number, false);
+    };
+    again(2, Wsts::BootKind::WATCHDOG);
+    Wsts::RegisterMapI2c i2c2;
+    Wsts::RegisterFile block2;
+    Wsts::RmapTarget node2;
+    Wsts::ScriptedByteStream serial2;
+    ForgetfulModel own2;
+    BootLog log2;
+    build(i2c2, block2, node2, serial2, own2, log2);
+    control.resumeWorld();
+    control.bootModels();
+    EXPECT_EQ(control.status().bootKind, Wsts::BootKind::WATCHDOG);
+    EXPECT_EQ(block2.peek(0), 7u) << "read only";
+    EXPECT_EQ(block2.peek(4), 0x66u) << "what flight software wrote, over what was set before";
+    EXPECT_EQ(block2.peek(0x20), 3u) << "the register that says why it booted";
+    Bytes read(2);
+    (void)i2c2.transact(0x68, {}, read);
+    EXPECT_EQ(read[0], 3) << "the register pointer stays where it was";
+    EXPECT_EQ(i2c2.peekRegister(0x10), 1);
+    EXPECT_EQ(i2c2.peekRegister(0x11), 0xAA);
+    EXPECT_EQ(node2.peek(2, 2), (Bytes{5, 6}));
+    EXPECT_EQ(serial2.received(), text("$CFG"));
+    EXPECT_EQ(own2.held, "from outside") << "a model without save() has its parameters, and what was set";
+    EXPECT_EQ(log2.kinds, std::vector<Wsts::BootKind>{Wsts::BootKind::WATCHDOG});
+
+    // A power cycle: the devices lose it, and what is set from outside is set again
+    again(3, Wsts::BootKind::POWER_CYCLE);
+    Wsts::RegisterMapI2c i2c3;
+    Wsts::RegisterFile block3;
+    Wsts::RmapTarget node3;
+    Wsts::ScriptedByteStream serial3;
+    ForgetfulModel own3;
+    BootLog log3;
+    build(i2c3, block3, node3, serial3, own3, log3);
+    control.resumeWorld();
+    control.bootModels();
+    EXPECT_EQ(i2c3.peekRegister(0x11), 2);
+    EXPECT_EQ(block3.peek(4), 99u);
+    EXPECT_EQ(block3.peek(0x20), 1u);
+    EXPECT_TRUE(serial3.received().empty());
+}
+
+TEST_F(CoreTest, WhatCannotBeSavedIsSaid) {
+    BootFiles files;
+    Control& control = Control::get();
+    ASSERT_TRUE(Boot::get().open(files.path, 1, ""));
+    // Killed from outside: nothing was saved
+    control.reset();
+    ASSERT_TRUE(Boot::get().open(files.path, 2, "SIGKILL"));
+    EXPECT_EQ(Boot::get().kind(), Wsts::BootKind::CRASH);
+    EXPECT_FALSE(Boot::get().devicesSaved());
+    control.resumeRun(5, false);
+    control.resumeWorld();
+    Wsts::SimEvent event;
+    bool said = false;
+    while (control.popEvent(event)) {
+        said = said || event.text.find("start afresh") != std::string::npos;
+    }
+    EXPECT_TRUE(said);
+    // The process ended while it wrote the second device: the first is there
+    control.saveDevices();
+    {
+        std::ofstream file(files.path + ".devices");
+        file << R"({"@boot": 2})" << "\n" << R"({"@model": "a", "x": 1})" << "\n" << R"({"@model": "b", "x)";
+    }
+    control.reset();
+    ASSERT_TRUE(Boot::get().open(files.path, 3, "test"));
+    EXPECT_TRUE(Boot::get().devicesSaved());
+    EXPECT_EQ(Boot::get().devices().size(), 1u);
+    EXPECT_EQ(Boot::get().devices().at("a").num("x"), 1);
+    // And it is not there for a boot after the next
+    control.reset();
+    ASSERT_TRUE(Boot::get().open(files.path, 4, "test"));
+    EXPECT_FALSE(Boot::get().devicesSaved());
+}
+
+TEST_F(CoreTest, AWatchdogThatIsNotServicedResetsTheComputer) {
+    Control& control = Control::get();
+    control.setTickPeriod(100000000);
+    Wsts::Watchdog watchdog;
+    ASSERT_TRUE(watchdog.set("endpoint", "wdt") && watchdog.set("timeout_ms", "500"));
+    EXPECT_FALSE(watchdog.set("timeout_ms", "soon"));
+    EXPECT_FALSE(watchdog.set("edge", "both"));
+    EXPECT_FALSE(watchdog.set("colour", "1"));
+    Bus::get().attachGpio("wdt", &watchdog);
+    control.addModel("watchdog", &watchdog);
+    control.bootModels();
+    std::string value;
+    bool level = false;
+    for (int i = 0; i < 20; i++) {
+        control.onTick();
+        if (i % 4 == 0) {
+            level = !level;
+            (void)Bus::get().gpioWrite("wdt", level);
+        }
+    }
+    EXPECT_FALSE(control.rebootRequested());
+    ASSERT_TRUE(watchdog.get("services", value));
+    EXPECT_EQ(value, "5");
+    ASSERT_TRUE(watchdog.get("left_ms", value));
+    EXPECT_EQ(value, "200");
+    // The same level again is no service
+    for (int i = 0; i < 2; i++) {
+        EXPECT_FALSE(control.rebootRequested());
+        (void)Bus::get().gpioWrite("wdt", level);
+        control.onTick();
+    }
+    EXPECT_TRUE(control.rebootRequested());
+    EXPECT_EQ(control.status().reboot, "watchdog on wdt not serviced for 500 ms");
+}
+
+TEST_F(CoreTest, AWatchdogHasATimeOfItsOwnForTheFirstService) {
+    Wsts::WatchdogTimer timer;
+    const std::uint64_t ms = 1000000;
+    EXPECT_FALSE(timer.expired(1ull << 60)) << "off";
+    timer.timeout(100, 0);
+    timer.first(0, 0);
+    timer.start(1000 * ms);
+    EXPECT_FALSE(timer.expired(90000 * ms)) << "it starts with the first service";
+    timer.service(90000 * ms);
+    EXPECT_FALSE(timer.expired(90099 * ms));
+    EXPECT_TRUE(timer.expired(90100 * ms));
+    EXPECT_FALSE(timer.expired(99000 * ms)) << "once";
+    timer.first(3000, 0);
+    timer.start(1000 * ms);
+    EXPECT_EQ(timer.left(2000 * ms), 2000u);
+    EXPECT_FALSE(timer.expired(3999 * ms));
+    EXPECT_TRUE(timer.expired(4000 * ms));
+}
+
+TEST_F(CoreTest, ARegisterBlockHasAWatchdog) {
+    Control& control = Control::get();
+    control.setTickPeriod(100000000);
+    Wsts::RegisterFile block;
+    ASSERT_TRUE(block.set("endpoint", "soc") && block.set("watchdog.timeout_ms", "300") &&
+                block.set("watchdog.service", "0x40") && block.set("watchdog.key", "0xA5"));
+    Bus::get().attachRegister("soc", &block);
+    control.addModel("soc", &block);
+    control.bootModels();
+    for (int i = 0; i < 10; i++) {
+        control.onTick();
+        (void)Bus::get().registerWrite("soc", 0x40, 4, 0xA5);
+    }
+    EXPECT_FALSE(control.rebootRequested());
+    for (int i = 0; i < 3; i++) {
+        EXPECT_FALSE(control.rebootRequested());
+        (void)Bus::get().registerWrite("soc", 0x40, 4, 0x11);  // not the key
+        control.onTick();
+    }
+    EXPECT_TRUE(control.rebootRequested());
+    EXPECT_EQ(control.status().reboot, "watchdog on soc not serviced for 300 ms");
+}
+
+namespace {
+//! Runs `body` in a child, as a deployment that someone starts again; gives its exit status
+int inAChild(const std::function<void()>& body) {
+    const pid_t child = ::fork();
+    if (child == 0) {
+        const struct rlimit none = {0, 0};
+        (void)::setrlimit(RLIMIT_CORE, &none);
+        (void)std::signal(SIGSEGV, SIG_DFL);  // the address sanitizer's handler exits
+        // Last of all in exit(): no leak check, whose threads are the parent's
+        (void)::on_exit([](int code, void*) { ::_exit(code); }, nullptr);
+        body();
+        ::_exit(0);
+    }
+    int status = 0;
+    (void)::waitpid(child, &status, 0);
+    return status;
+}
+}  // namespace
+
+// What a deployment that ends by itself leaves behind: the devices' state, and the exit status it
+// would have had without all this
+TEST_F(CoreTest, ACrashSavesWhatTheDevicesHold) {
+    struct Case {
+        const char* name;
+        std::function<void()> end;
+        int signal;
+        int code;
+        bool saved;
+    };
+    const std::vector<Case> cases = {
+        {"abort", []() { std::abort(); }, SIGABRT, 0, true},
+        {"raise", []() { (void)std::raise(SIGSEGV); }, SIGSEGV, 0, true},
+        {"bad access", []() {
+             void* page = ::mmap(nullptr, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+             *static_cast<volatile int*>(page) = 1;
+         }, SIGSEGV, 0, true},
+        {"exit", []() { std::exit(3); }, 0, 3, true},
+        {"on another thread", []() { std::thread([]() { std::abort(); }).join(); }, SIGABRT, 0, true},
+        {"killed", []() { (void)::kill(::getpid(), SIGKILL); }, SIGKILL, 0, false},
+        {"reboot", []() { Control::get().rebootNow(Wsts::BootKind::SOFTWARE, "test"); }, 0, Boot::EXIT_CODE, true},
+        {"off", []() { Control::get().switchOff("test"); }, 0, 0, true},
+    };
+    for (const Case& entry : cases) {
+        BootFiles files;
+        const int status = inAChild([&]() {
+            Wsts::RegisterFile block;
+            (void)block.set("reg.0", "77");
+            Control::get().addModel("block", &block);
+            (void)Boot::get().open(files.path, 1, "");
+            Wsts::LastCall::install([]() { Control::get().saveDevices(); });
+            entry.end();
+        });
+        if (entry.signal != 0) {
+            EXPECT_TRUE(WIFSIGNALED(status) && WTERMSIG(status) == entry.signal) << entry.name << " " << status;
+        } else {
+            EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == entry.code) << entry.name << " " << status;
+        }
+        Control::get().reset();
+        ASSERT_TRUE(Boot::get().open(files.path, 2, "test"));
+        EXPECT_EQ(Boot::get().devicesSaved(), entry.saved) << entry.name;
+        EXPECT_EQ(Boot::get().kind(),
+                  std::string(entry.name) == "reboot" ? Wsts::BootKind::SOFTWARE : Wsts::BootKind::CRASH);
+        if (entry.saved) {
+            ASSERT_EQ(Boot::get().devices().count("block"), 1u) << entry.name;
+            EXPECT_EQ(Boot::get().devices().at("block").num("0"), 77) << entry.name;
+        }
+        Control::get().reset();
+    }
+}
+
+TEST_F(CoreTest, ACrashInsideADeviceDoesNotHoldTheProcessUp) {
+    struct Stuck : public Wsts::Model {
+        bool save(JsonObj&) override {
+            std::lock_guard<std::mutex> lock(mutex);
+            return true;
+        }
+        std::mutex mutex;
+    };
+    BootFiles files;
+    const auto begin = std::chrono::steady_clock::now();
+    const int status = inAChild([&]() {
+        Wsts::RegisterFile block;
+        Stuck stuck;
+        (void)block.set("reg.0", "77");
+        Control::get().addModel("block", &block);
+        Control::get().addModel("stuck", &stuck);
+        (void)Boot::get().open(files.path, 1, "");
+        Wsts::LastCall::install([]() { Control::get().saveDevices(); });
+        stuck.mutex.lock();
+        std::abort();
+    });
+    EXPECT_TRUE(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
+    EXPECT_LT(std::chrono::steady_clock::now() - begin, std::chrono::seconds(4));
+    ASSERT_TRUE(Boot::get().open(files.path, 2, "test"));
+    EXPECT_EQ(Boot::get().devices().count("block"), 1u) << "those before it are saved";
+    EXPECT_EQ(Boot::get().devices().count("stuck"), 0u);
 }
 
 // The other computer of a link goes down, and comes back (LinkEnd::peerDown): both counts start

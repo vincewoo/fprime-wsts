@@ -48,6 +48,11 @@ class LinkGpio : public Model, public GpioDevice, public Inbound, public LinkEnd
     LinkGpio& operator=(const LinkGpio&) = delete;
 
     bool set(const std::string& key, const std::string& value) override;
+    //! Nothing to keep over a reset: the link is made again
+    bool save(JsonObj& state) override {
+        (void)state;
+        return true;
+    }
     bool get(const std::string& key, std::string& value) override;
     //! Bus side: flight software wrote the pin at end `a`. Sends one message.
     void onWrite(bool level) override;

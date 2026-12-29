@@ -1,7 +1,7 @@
 ####
 # Wsts/VxWorks: the VxWorks API shim (docs/vxworks-shim.md)
 #
-# A POSIX-backed subset of taskLib, semLib, msgQLib, wdLib, sysLib, tickLib, intLib, logLib,
+# A POSIX-backed subset of taskLib, semLib, msgQLib, wdLib, sysLib, rebootLib, tickLib, intLib, logLib,
 # errnoLib and ioLib, so that project code which includes VxWorks headers compiles and runs
 # unchanged in a simulated deployment. A deployment turns it on with `shims: [vxworks]` in
 # its manifest: the overlay then puts include/ on every module's include path (after the

@@ -9,13 +9,19 @@
 #include <mutex>
 
 #include <PowerSim/PowerSimComponentAc.hpp>
+#include <Wsts/Core/Control.hpp>
 
 namespace PowerSim {
 
-class PowerSim final : public PowerSimComponentBase {
+//! It is a Wsts::Model too, so that a reset of the computer, which leaves the monitor powered,
+//! leaves its registers as they are (docs/user-guide/reboots.md)
+class PowerSim final : public PowerSimComponentBase, public Wsts::Model {
   public:
     explicit PowerSim(const char* const compName);
     ~PowerSim() = default;
+
+    bool save(Wsts::JsonObj& state) override;
+    void restore(const Wsts::JsonObj& state) override;
 
   private:
     Drv::I2cStatus transaction_handler(FwIndexType portNum,

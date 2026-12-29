@@ -468,19 +468,14 @@ int __wrap_clock_nanosleep(clockid_t clock, int flags, const struct timespec* re
 
 namespace {
 
-//! Before anything else runs, on the main thread (capabilities are per thread, and threads
-//! started later inherit them): the host's clock is read as it is, and can no longer be set
-__attribute__((constructor(101))) void takeOverTheWallClock() {
-    Wsts::Control::setHostClockReader(&__real_clock_gettime);
-    // Whatever escapes the wrappers (a shared library, a system call of its own) fails with
-    // EPERM. Without the capability (any user but root, most containers) this changes nothing
-    (void)::prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_LOWER, CAP_SYS_TIME, 0, 0);
-    (void)::prctl(PR_CAPBSET_DROP, CAP_SYS_TIME, 0, 0, 0);  // needs CAP_SETPCAP; else nothing
+void dropCapability(int capability) {
+    (void)::prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_LOWER, capability, 0, 0);
+    (void)::prctl(PR_CAPBSET_DROP, capability, 0, 0, 0);  // needs CAP_SETPCAP; else nothing
     struct __user_cap_header_struct header = {_LINUX_CAPABILITY_VERSION_3, 0};
     struct __user_cap_data_struct data[_LINUX_CAPABILITY_U32S_3] = {};
     if (::syscall(SYS_capget, &header, data) == 0) {
-        const std::uint32_t bit = 1u << (CAP_SYS_TIME % 32);
-        const int word = CAP_SYS_TIME / 32;
+        const std::uint32_t bit = 1u << (capability % 32);
+        const int word = capability / 32;
         if ((data[word].effective | data[word].permitted | data[word].inheritable) & bit) {
             data[word].effective &= ~bit;
             data[word].permitted &= ~bit;
@@ -488,6 +483,17 @@ __attribute__((constructor(101))) void takeOverTheWallClock() {
             (void)::syscall(SYS_capset, &header, data);
         }
     }
+}
+
+//! Before anything else runs, on the main thread (capabilities are per thread, and threads
+//! started later inherit them): the host's clock is read as it is, and can no longer be set,
+//! nor the host restarted
+__attribute__((constructor(101))) void takeOverTheWallClock() {
+    Wsts::Control::setHostClockReader(&__real_clock_gettime);
+    // Whatever escapes the wrappers (a shared library, a system call of its own) fails with
+    // EPERM. Without the capability (any user but root, most containers) this changes nothing
+    dropCapability(CAP_SYS_TIME);
+    dropCapability(CAP_SYS_BOOT);  // HostReboot.cpp
 }
 
 }  // namespace

@@ -74,6 +74,7 @@ SOURCE_START = """\
 // ======================================================================
 #include "$Name.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 #include <Wsts/Core/Json.hpp>
@@ -117,6 +118,8 @@ class $Name : public Wsts::Model, public Wsts::I2cDevice {
     void onTick(std::uint64_t tick) override;
     int transact(std::uint32_t addr, const Wsts::Bytes& write, Wsts::Bytes& read) override;
     bool pokeRegister(std::uint8_t reg, std::uint8_t value) override;
+    bool save(Wsts::JsonObj& state) override;
+    void restore(const Wsts::JsonObj& state) override;
 
   private:
     //! Store the value in the registers (with the lock held)
@@ -184,6 +187,24 @@ bool $Name::pokeRegister(std::uint8_t reg, std::uint8_t value) {
     return true;
 }
 
+// What the device holds, for a reset of the computer, which leaves the device powered: its
+// parameters are set again, and need not be here
+bool $Name::save(Wsts::JsonObj& state) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    state.set("registers", Wsts::toHex(Wsts::Bytes(m_registers.begin(), m_registers.end())));
+    state.setNum("pointer", m_pointer);
+    return true;
+}
+
+void $Name::restore(const Wsts::JsonObj& state) {
+    Wsts::Bytes bytes;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (Wsts::fromHex(state.str("registers"), bytes) && bytes.size() == m_registers.size()) {
+        std::copy(bytes.begin(), bytes.end(), m_registers.begin());
+    }
+    m_pointer = static_cast<std::uint8_t>(state.num("pointer"));
+}
+
 void $Name::store(double value) {
     double counts = std::round(value * LSB_PER_UNIT);
     counts = (counts < -32768) ? -32768 : (counts > 32767) ? 32767 : counts;
@@ -215,6 +236,8 @@ class $Name : public Wsts::Model, public Wsts::SpiDevice {
     bool set(const std::string& key, const std::string& value) override;
     void onTick(std::uint64_t tick) override;
     int transfer(const Wsts::Bytes& write, Wsts::Bytes& read) override;
+    bool save(Wsts::JsonObj& state) override;
+    void restore(const Wsts::JsonObj& state) override;
 
   private:
     void store(double value);
@@ -281,6 +304,22 @@ int $Name::transfer(const Wsts::Bytes& write, Wsts::Bytes& read) {
     return 0;  // or a Drv::SpiStatus value
 }
 
+// What the device holds, for a reset of the computer, which leaves the device powered: its
+// parameters are set again, and need not be here
+bool $Name::save(Wsts::JsonObj& state) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    state.set("registers", Wsts::toHex(Wsts::Bytes(m_registers.begin(), m_registers.end())));
+    return true;
+}
+
+void $Name::restore(const Wsts::JsonObj& state) {
+    Wsts::Bytes bytes;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (Wsts::fromHex(state.str("registers"), bytes) && bytes.size() == m_registers.size()) {
+        std::copy(bytes.begin(), bytes.end(), m_registers.begin());
+    }
+}
+
 void $Name::store(double value) {
     double counts = std::round(value * LSB_PER_UNIT);
     counts = (counts < 0) ? 0 : (counts > 65535) ? 65535 : counts;
@@ -302,6 +341,8 @@ class $Name : public Wsts::Model, public Wsts::ByteStreamDevice {
     bool set(const std::string& key, const std::string& value) override;
     void onTick(std::uint64_t tick) override;
     void onBytes(const Wsts::Bytes& tx, Wsts::ByteSink& reply) override;
+    bool save(Wsts::JsonObj& state) override;
+    void restore(const Wsts::JsonObj& state) override;
 
   private:
     //! The answer to one line from flight software (with the lock held); empty for none
@@ -372,6 +413,19 @@ void $Name::onBytes(const Wsts::Bytes& tx, Wsts::ByteSink& reply) {
     }
 }
 
+// What the device holds, for a reset of the computer, which leaves the device powered: its
+// parameters are set again, and need not be here
+bool $Name::save(Wsts::JsonObj& state) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    state.set("line", m_line);
+    return true;
+}
+
+void $Name::restore(const Wsts::JsonObj& state) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_line = state.str("line");
+}
+
 std::string $Name::answer(const std::string& line, double value) {
     // TODO: the device's commands and answers, from its ICD
     if (line == "*IDN?") {
@@ -402,6 +456,7 @@ class $Name : public Wsts::Model, public Wsts::GpioDevice {
     bool set(const std::string& key, const std::string& value) override;
     void onTick(std::uint64_t tick) override;
     void onWrite(bool level) override;
+    bool save(Wsts::JsonObj& state) override;
 
   private:
     std::mutex m_mutex;
@@ -421,6 +476,13 @@ bool $Name::set(const std::string& key, const std::string& value) {
         return Wsts::parseUInt(value, m_delay);
     }
     return false;
+}
+
+bool $Name::save(Wsts::JsonObj& state) {
+    // Asked when the computer is reset and the device stays powered. The pin drops then, so what
+    // this device holds goes with it. TODO: anything that stays, and restore() to take it up
+    (void)state;
+    return true;
 }
 
 void $Name::onWrite(bool level) {
@@ -483,6 +545,8 @@ class $Name : public Wsts::RegisterFile {
 
     bool set(const std::string& key, const std::string& value) override;
     void onTick(std::uint64_t tick) override;
+    bool save(Wsts::JsonObj& state) override;
+    void restore(const Wsts::JsonObj& state) override;
 
   private:
     std::mutex m_stateMutex;
@@ -519,6 +583,20 @@ bool $Name::set(const std::string& key, const std::string& value) {
         return Wsts::parseUInt(value, m_busyTicks);
     }
     return Wsts::RegisterFile::set(key, value);
+}
+
+// What the block holds, for a reset of the computer, which leaves the block powered: its
+// parameters are set again, and need not be here
+bool $Name::save(Wsts::JsonObj& state) {
+    std::lock_guard<std::mutex> lock(m_stateMutex);
+    state.setNum("countdown", static_cast<std::int64_t>(m_countdown));
+    return Wsts::RegisterFile::save(state);
+}
+
+void $Name::restore(const Wsts::JsonObj& state) {
+    Wsts::RegisterFile::restore(state);
+    std::lock_guard<std::mutex> lock(m_stateMutex);
+    m_countdown = state.unum("countdown");
 }
 
 void $Name::onTick(std::uint64_t tick) {

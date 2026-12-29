@@ -36,7 +36,7 @@ class EndpointControl final : public EndpointControlComponentBase {
     }
 
     void FAULT_SET_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, WSTS_ADAPTED_ENUM_ARG(PayloadFaultTargets) endpoint, WSTS_ADAPTED_ENUM_ARG(Wsts::SimFaultKind) kind, WSTS_ADAPTED_ENUM_ARG(Wsts::SimFaultDir) direction, U32 arg, U32 count, U32 ticks) override {
-        static const char* const NAMES[] = {"fpgaRegs", "fpgaRegs:irq", "heaterPin", "hubDriver", "i2cBus", "sensorUart", "spiBus", "spw", "switchPin"};
+        static const char* const NAMES[] = {"fpgaRegs", "fpgaRegs:irq", "heaterPin", "hubDriver", "i2cBus", "sensorUart", "spiBus", "spw", "switchPin", "watchdogPin"};
         const auto index = static_cast<FwSizeType>(endpoint.e);
         if (!endpoint.isValid() || index >= sizeof(NAMES) / sizeof(NAMES[0])) {
             this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::VALIDATION_ERROR);
@@ -52,7 +52,7 @@ class EndpointControl final : public EndpointControlComponentBase {
     }
 
     void FAULT_CLEAR_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, WSTS_ADAPTED_ENUM_ARG(PayloadFaultTargets) endpoint) override {
-        static const char* const NAMES[] = {"fpgaRegs", "fpgaRegs:irq", "heaterPin", "hubDriver", "i2cBus", "sensorUart", "spiBus", "spw", "switchPin"};
+        static const char* const NAMES[] = {"fpgaRegs", "fpgaRegs:irq", "heaterPin", "hubDriver", "i2cBus", "sensorUart", "spiBus", "spw", "switchPin", "watchdogPin"};
         const auto index = static_cast<FwSizeType>(endpoint.e);
         if (!endpoint.isValid() || index >= sizeof(NAMES) / sizeof(NAMES[0])) {
             this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::VALIDATION_ERROR);
@@ -91,7 +91,7 @@ class EndpointControl final : public EndpointControlComponentBase {
     }
 
     void GPIO_FORCE_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, WSTS_ADAPTED_ENUM_ARG(PayloadGpioPins) endpoint, WSTS_ADAPTED_ENUM_ARG(Fw::Logic) level) override {
-        static const char* const NAMES[] = {"heaterPin", "switchPin"};
+        static const char* const NAMES[] = {"heaterPin", "switchPin", "watchdogPin"};
         const auto index = static_cast<FwSizeType>(endpoint.e);
         if (!endpoint.isValid() || index >= sizeof(NAMES) / sizeof(NAMES[0])) {
             this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::VALIDATION_ERROR);

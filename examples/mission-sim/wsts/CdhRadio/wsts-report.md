@@ -87,7 +87,7 @@ F´ components that the simulation adds to the topology. They are not in the fli
 - `SensorLink.uart.BytesRecv`
 - `SensorLink.uart.BytesSent`
 
-**Added (WSTS):** 78
+**Added (WSTS):** 81
 - `Cdh.wstsControl.FAULT_CLEAR`
 - `Cdh.wstsControl.FAULT_SET`
 - `Cdh.wstsControl.GPIO_FORCE`
@@ -135,6 +135,9 @@ F´ components that the simulation adds to the topology. They are not in the fli
 - `Cdh.wstsControl.SimResumed`
 - `Cdh.wstsControl.UnansweredTraffic`
 - `Cdh.wstsControl.ActiveFaults`
+- `Cdh.wstsControl.BootCause`
+- `Cdh.wstsControl.BootKind`
+- `Cdh.wstsControl.BootNumber`
 - `Cdh.wstsControl.BusBytes`
 - `Cdh.wstsControl.BusErrors`
 - `Cdh.wstsControl.BusTransactions`

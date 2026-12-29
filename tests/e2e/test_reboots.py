@@ -5,6 +5,7 @@ rebooted in real time, with the ground system connected."""
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,10 @@ from fprime_wsts.snapshots import SnapshotError, take
 ELEMENTS = ("cdh", "payload")
 #: Flight work slow enough to fill the queue of Payload's FPGA monitor, on whose overflow it asserts
 OVERLOAD = {"op": "fault_set", "endpoint": "task:Payload.fpga", "kind": "slow", "arg": 400_000}
+
+
+#: What the log of a boot says when the devices have kept what they held: every one of Payload's
+KEPT = "devices that kept what they held: PayloadSim.powerSim, fpga, imu, sunSensor, tempSensor, watchdog"
 
 
 @pytest.fixture
@@ -40,6 +45,13 @@ def start(mission, tmp_path):
     yield begin
     for system in running:
         system.stop()
+
+
+def wait_for(condition, seconds=T):
+    deadline = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < deadline, "it did not happen in time"
+        time.sleep(0.05)
 
 
 def recordings(directory):
@@ -143,8 +155,46 @@ def test_a_crash_is_a_reboot_where_the_manifest_says_so(start, tmp_path):
         assert set(system.stop().values()) == {0}
         causes = [boot["cause"] for boot in system.elements["payload"].boots[1:]]
         assert causes and all("assert" in cause and "FpgaMonitor" in cause for cause in causes)
+        log = (tmp_path / name / "logs" / "payload" / "sim.boot2.log").read_text()
+        assert KEPT in log, "the devices had power all along"
         runs.append((causes, recordings(tmp_path / name)))
     assert runs[0] == runs[1]
+
+
+def test_a_missed_watchdog_resets_the_computer_and_repeats_to_the_byte(start, tmp_path):
+    runs = []
+    for name in ("first", "second"):
+        system = start(name)
+        with system.connect() as client:
+            client.step(seconds=10)
+            assert client["payload"].status()["boot"] == 1, "flight software services it"
+            # What flight software writes to the pin no longer arrives, until the computer has been reset
+            client["payload"].fault_set("watchdogPin", "drop", ticks=80)
+            client.step(seconds=8)
+            status = client["payload"].status()
+            assert status["boot"] == 2 and status["boot_kind"] == "watchdog"
+            assert status["boot_cause"] == "watchdog on watchdogPin not serviced for 3000 ms"
+        assert set(system.stop().values()) == {0}
+        assert KEPT in (tmp_path / name / "logs" / "payload" / "sim.boot2.log").read_text()
+        runs.append(recordings(tmp_path / name))
+    assert runs[0] == runs[1]
+
+
+def test_a_power_cycle_takes_the_devices_power_too_and_a_reset_does_not(mission, tmp_path):
+    with Simulation(mission / "payload", auto_ports=True, log_dir=tmp_path / "logs", stepped=True) as simulation:
+        with simulation.connect() as sim:
+            sim.pause()
+
+            def heartbeat():
+                return int(sim.request("reg_get", endpoint="fpgaRegs", offset=0x10)["value"], 0)
+
+            sim.step(100)
+            before = heartbeat()
+            assert before >= 40, "the driver has written it ten times a second"
+            for reset, kept in ((True, before), (False, 0)):
+                sim.reboot(reset=reset)
+                assert heartbeat() == kept, "paused: flight software has not written it again"
+                sim.request("reg_set", endpoint="fpgaRegs", offset=0x14, value=1)
 
 
 def test_a_computer_that_keeps_crashing_is_a_boot_loop(start):
@@ -198,7 +248,7 @@ def test_the_run_command_reboots_and_says_so(mission, tmp_path):
     assert done.returncode == 0, done.stderr
     assert summary["sim_seconds"] == 6 and summary["final_status"]["scenario_state"] == "completed"
     assert summary["final_status"]["active_faults"] == 1, "set while it was down"
-    assert summary["boots"] == [{"boot": 1, "tick": 0}, {"boot": 2, "tick": 60, "cause": "watchdog"}]
+    assert summary["boots"] == [{"boot": 1, "tick": 0}, {"boot": 2, "tick": 60, "kind": "power cycle", "cause": "watchdog"}]
 
 
 # ---- The session's system, with the ground system connected ----
@@ -219,8 +269,29 @@ def test_commands_get_through_after_a_reboot(gds, wsts_system, element):
 
 def test_a_command_from_the_ground_reboots_the_computer(gds, wsts_system):
     before = wsts_system["payload"].status()["boot"]
-    gds.send_command("Payload.wstsControl.SIM_REBOOT", [])
+    gds.send_command("Payload.wstsControl.SIM_REBOOT", ["POWER_CYCLE"])
     gds.assert_event("Payload.wstsControl.SimBooted", [before + 1, "ground command"], timeout=T)
+
+
+@pytest.mark.parametrize("command, kind, cause", [
+    ("Payload.watchdog.STOP_SERVICE", "WATCHDOG", "watchdog on watchdogPin not serviced for 3000 ms"),
+    ("Payload.watchdog.RESTART", "SOFTWARE", "flight software called reboot()"),
+    ("Payload.wstsControl.SIM_REBOOT", "RESET", "ground command"),
+])
+def test_a_reset_leaves_the_registers_flight_software_wrote(gds, wsts_system, command, kind, cause):
+    """A missed watchdog, flight software's own reboot(), and a command: the FPGA's LEDs stay as they were set"""
+    before = wsts_system["payload"].status()["boot"]
+    pattern = 0x50 + before
+    gds.send_command("Payload.fpga.FPGA_SET_LEDS", [pattern])
+    leds = lambda: int(wsts_system["payload"].request("reg_get", endpoint="fpgaRegs", offset=0x14)["value"], 0)  # noqa: E731
+    wait_for(lambda: leds() == pattern)
+    gds.send_command(command, ["RESET"] if "SIM_REBOOT" in command else [])
+    gds.assert_event("Payload.wstsControl.SimBooted", [before + 1, cause], timeout=T)
+    gds.assert_telemetry("Payload.wstsControl.BootKind", kind, timeout=T)
+    gds.assert_telemetry("Payload.wstsControl.BootNumber", before + 1, timeout=T)
+    gds.assert_telemetry("Payload.wstsControl.BootCause", cause, timeout=T)
+    wait_for(lambda: wsts_system.down() == [] and wsts_system.links_up())
+    assert leds() == pattern
 
 
 def test_a_reboot_in_lockstep_of_the_running_system(gds, wsts_system):

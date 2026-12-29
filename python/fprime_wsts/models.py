@@ -11,6 +11,10 @@ the handlers then answer for as long as the deployment runs. The launcher starts
 deployment paused, runs this module, and resumes once every file's `serve` has returned,
 so a model is on its endpoint before flight software's first tick.
 
+A reset of the simulated computer (docs/user-guide/reboots.md) leaves its devices powered: this
+process stays, connects to the next boot and serves on, with whatever its handlers hold. After a
+power cycle the launcher starts a new one.
+
     python -m fprime_wsts.models --bridge tcp:50100 models/thermo.py [...]
 """
 
@@ -18,13 +22,38 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import os
 import sys
+import time
 import traceback
 from pathlib import Path
 
 from .bridge import BridgeError, WstsBridge
 
 READY = "[models] ready"
+#: Seconds between two tries to reach a computer that is down
+RETRY_S = 0.05
+
+
+def boot_of(sim: WstsBridge) -> int:
+    return int(sim.status().get("boot", 1))
+
+
+def serve_on(sim: WstsBridge) -> None:
+    """Serve the next boot too, whenever this one ends. The launcher ends this process when there is
+    none, or when the devices lost their power"""
+    parent = os.getppid()
+    while True:
+        sim.wait_closed()
+        while True:
+            if os.getppid() != parent:
+                return  # the launcher is gone
+            try:
+                sim.reconnect(timeout=RETRY_S)
+                print(f"{READY} (boot {boot_of(sim)})", flush=True)
+                break
+            except BridgeError:
+                time.sleep(RETRY_S)
 
 
 def load(path: Path):
@@ -60,9 +89,9 @@ def main(argv=None) -> int:
         traceback.print_exc()
         print(f"[models] error: {file} failed (see above)", flush=True)
         return 2
-    print(READY, flush=True)
+    print(f"{READY} (boot {boot_of(sim)})", flush=True)
     try:
-        sim.wait_closed()
+        serve_on(sim)
     except KeyboardInterrupt:
         pass
     return 0

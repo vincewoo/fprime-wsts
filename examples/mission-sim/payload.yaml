@@ -67,6 +67,15 @@ models:
       "irq.status": "0x04"
       "irq.bits": "0x1"          # frame ready
 
+  # The board's watchdog circuit: it resets the computer when its pin has not changed for three
+  # seconds. The devices keep their registers then (docs/user-guide/reboots.md)
+  - name: watchdog
+    class: Wsts::Watchdog
+    endpoint: watchdogPin
+    kind: gpio
+    params:
+      timeout_ms: "3000"
+
   # The sun sensor on the SpaceWire network: the toolkit's RMAP target at the sensor's
   # logical address, with its key. Its memory holds the integration time (100 ms) and the sun
   # angle in millidegrees, which swings between 15 and 45 degrees over a minute.

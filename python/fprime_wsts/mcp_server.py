@@ -784,13 +784,13 @@ class Session:
         return {"quiescent": True, "status": self._brief(run, element)}
 
     def reboot(self, target: Optional[str] = None, element: Optional[str] = None, cause: Optional[str] = None,
-               timeout: float = 60.0) -> dict:
+               reset: bool = False, timeout: float = 60.0) -> dict:
         run = self.run(target)
         bridge = self._bridge(run, element)
         name = run.element(element)
         before = bridge.status()
         self._touch(run)
-        bridge.request("reboot", **({"cause": cause} if cause else {}))
+        bridge.request("reboot", **({"cause": cause} if cause else {}), **({"reset": True} if reset else {}))
         if before.get("paused") and before.get("lockstep"):
             return {"rebooting": name, "note": "the run is paused: the computer goes down, and boots again after its "
                                                "boot time, once it is resumed"}
@@ -1174,11 +1174,13 @@ def _tools(session: Session) -> List[Callable]:
         error names the queues that still hold work."""
         return s.wait_quiescent(run, element, timeout)
 
-    def reboot(run: Optional[str] = None, element: Optional[str] = None, cause: Optional[str] = None) -> dict:
+    def reboot(run: Optional[str] = None, element: Optional[str] = None, cause: Optional[str] = None,
+               reset: bool = False) -> dict:
         """Power-cycle a simulated computer (on a system, give element) and wait until it is up again. The
         others go on without it. Its files stay; memory, queues and device registers are lost; faults that
-        are armed and values set from outside stay. cause: a text for the boot's event."""
-        return s.reboot(run, element, cause)
+        are armed and values set from outside stay. With reset, as a watchdog or a reset button does it: the
+        devices stay powered and keep their registers. cause: a text for the boot's event."""
+        return s.reboot(run, element, cause, reset)
 
     def fault_set(endpoint: str, kind: str, arg: int = 0, count: int = 0, ticks: int = 0,
                   direction: str = "both", run: Optional[str] = None, element: Optional[str] = None) -> dict:

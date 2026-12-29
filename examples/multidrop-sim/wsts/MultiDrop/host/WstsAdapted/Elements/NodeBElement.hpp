@@ -149,9 +149,10 @@ class NodeBElement final : public NodeBElementComponentBase {
         this->forward(opCode, cmdSeq, "FAULT_CLEAR_ALL", action);
     }
 
-    void SIM_REBOOT_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) override {
+    void SIM_REBOOT_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, WSTS_ADAPTED_ENUM_ARG(Wsts::SimRebootKind) kind) override {
         Wsts::JsonObj action;
         action.set("op", "reboot").set("cause", "ground command");
+        action.setBool("reset", kind.e == Wsts::SimRebootKind::RESET);
         this->forward(opCode, cmdSeq, "SIM_REBOOT", action);
     }
 

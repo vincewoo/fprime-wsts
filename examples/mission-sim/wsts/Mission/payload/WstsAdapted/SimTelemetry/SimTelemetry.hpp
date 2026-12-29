@@ -155,6 +155,22 @@ class SimTelemetry final : public SimTelemetryComponentBase {
             m_last[7][0] = t.bytesToDevice;
             m_last[7][1] = t.bytesToFlight;
         }
+        {
+            const auto found = traffic.find("watchdogPin");
+            const Wsts::EndpointTraffic t = (found == traffic.end()) ? Wsts::EndpointTraffic() : found->second;
+            this->tlmWrite_watchdogPin_FromFlight(t.toDevice);
+            this->tlmWrite_watchdogPin_ToFlight(t.toFlight);
+            this->tlmWrite_watchdogPin_BytesOut(t.bytesToDevice);
+            this->tlmWrite_watchdogPin_BytesIn(t.bytesToFlight);
+            this->tlmWrite_watchdogPin_Errors(t.errors);
+            this->tlmWrite_watchdogPin_Unanswered(t.unanswered);
+            if (seconds > 0.0) {
+                this->tlmWrite_watchdogPin_RateOut(rate(t.bytesToDevice, m_last[8][0], seconds));
+                this->tlmWrite_watchdogPin_RateIn(rate(t.bytesToFlight, m_last[8][1], seconds));
+            }
+            m_last[8][0] = t.bytesToDevice;
+            m_last[8][1] = t.bytesToFlight;
+        }
         const Wsts::SimStatus status = Wsts::Control::get().status();
         this->tlmWrite_SimSeconds(status.simSeconds);
         this->tlmWrite_BusyTicks(status.busyTicks);
@@ -188,7 +204,7 @@ class SimTelemetry final : public SimTelemetryComponentBase {
     bool m_published = false;
     std::uint64_t m_lastNs = 0;
     std::chrono::steady_clock::time_point m_lastWall;
-    std::array<std::array<std::uint64_t, 2>, 8> m_last{};
+    std::array<std::array<std::uint64_t, 2>, 9> m_last{};
 };
 
 }  // namespace WstsAdapted

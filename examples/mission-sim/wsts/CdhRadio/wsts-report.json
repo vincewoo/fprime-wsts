@@ -535,6 +535,9 @@
       ],
       "channels": [
         "Cdh.wstsControl.ActiveFaults",
+        "Cdh.wstsControl.BootCause",
+        "Cdh.wstsControl.BootKind",
+        "Cdh.wstsControl.BootNumber",
         "Cdh.wstsControl.BusBytes",
         "Cdh.wstsControl.BusErrors",
         "Cdh.wstsControl.BusTransactions",

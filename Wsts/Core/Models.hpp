@@ -19,6 +19,7 @@
 #include <Wsts/Core/Bus.hpp>
 #include <Wsts/Core/Control.hpp>
 #include <Wsts/Core/Signal.hpp>
+#include <Wsts/Core/Watchdog.hpp>
 
 namespace Wsts {
 
@@ -26,6 +27,7 @@ namespace Wsts {
 class LoopbackByteStream : public Model, public ByteStreamDevice {
   public:
     void onBytes(const Bytes& tx, ByteSink& reply) override;
+    bool save(JsonObj& state) override;
 };
 
 //! Emits a fixed message every `period` ticks, like a free-running serial sensor.
@@ -37,6 +39,8 @@ class ScriptedByteStream : public Model, public ByteStreamDevice {
     bool get(const std::string& key, std::string& value) override;
     void onTick(std::uint64_t tick) override;
     void onBytes(const Bytes& tx, ByteSink& reply) override;
+    bool save(JsonObj& state) override;
+    void restore(const JsonObj& state) override;
     //! Bytes flight software has sent to this device so far
     Bytes received();
 
@@ -62,6 +66,8 @@ class RegisterMapI2c : public Model, public I2cDevice {
     void onTick(std::uint64_t tick) override;
     int transact(std::uint32_t addr, const Bytes& write, Bytes& read) override;
     bool pokeRegister(std::uint8_t reg, std::uint8_t value) override;
+    bool save(JsonObj& state) override;
+    void restore(const JsonObj& state) override;
     std::uint8_t peekRegister(std::uint8_t reg);
     //! Store every signal's value at `ns` of simulated time (onTick does it at the tick's time)
     void update(std::uint64_t ns);
@@ -80,6 +86,7 @@ class RegisterMapI2c : public Model, public I2cDevice {
 class LoopbackSpi : public Model, public SpiDevice {
   public:
     int transfer(const Bytes& write, Bytes& read) override;
+    bool save(JsonObj& state) override;
 };
 
 //! A block of 32-bit memory-mapped registers: the starting point for the model of an FPGA
@@ -112,6 +119,14 @@ class LoopbackSpi : public Model, public SpiDevice {
 //!   irq.status       offset of the status register that gets `irq.bits` set before the
 //!                    interrupt is raised (default: none)
 //!   irq.bits         bits set in `irq.status` (default 1)
+//!   watchdog.timeout_ms  a watchdog in the block: the longest time between two services, in
+//!                    simulated milliseconds; 0 (default) for none (Watchdog.hpp)
+//!   watchdog.first_ms    the same for the first service after a boot (default: as timeout_ms);
+//!                    0: the watchdog starts with the first service
+//!   watchdog.service offset of the register whose write services it
+//!   watchdog.key     the value that has to be written there (default: any)
+//!   boot.kind        offset of a register that shows why the computer booted: 0 power on,
+//!                    1 power cycle, 2 reset, 3 watchdog, 4 flight software's reboot(), 5 crash
 class RegisterFile : public Model, public RegisterDevice {
   public:
     //! Runs after a flight access: `value` is what was read, or the register's new value
@@ -139,6 +154,9 @@ class RegisterFile : public Model, public RegisterDevice {
     bool poke(std::uint64_t offset, std::uint64_t value) override;
     //! A defined register's value (32 bits); false at an offset not defined
     bool peek(std::uint64_t offset, std::uint64_t& value) override;
+    bool save(JsonObj& state) override;
+    void restore(const JsonObj& state) override;
+    void onBoot(BootKind kind) override;
     //! Store every signal's value at `ns` of simulated time (onTick does it at the tick's time)
     void update(std::uint64_t ns);
 
@@ -167,6 +185,13 @@ class RegisterFile : public Model, public RegisterDevice {
     std::uint32_t m_irqBits = 1;
     bool m_irqHasStatus = false;
     std::uint64_t m_irqStatus = 0;
+    WatchdogTimer m_watchdog;
+    bool m_watchdogHasService = false;
+    std::uint64_t m_watchdogService = 0;
+    bool m_watchdogHasKey = false;
+    std::uint32_t m_watchdogKey = 0;
+    bool m_bootHasRegister = false;
+    std::uint64_t m_bootRegister = 0;
 };
 
 //! The RMAP CRC of ECSS-E-ST-50-52C: CRC-8, polynomial x^8 + x^2 + x + 1, bits reflected,
@@ -206,6 +231,8 @@ class RmapTarget : public Model, public PacketDevice {
     bool get(const std::string& key, std::string& value) override;
     void onTick(std::uint64_t tick) override;
     void onPacket(const Bytes& packet, PacketSink& reply) override;
+    bool save(JsonObj& state) override;
+    void restore(const JsonObj& state) override;
 
     //! Bytes of memory at an address; empty when the range is outside the target
     Bytes peek(std::uint64_t address, std::size_t count);

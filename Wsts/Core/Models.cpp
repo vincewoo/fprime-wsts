@@ -14,6 +14,22 @@ void LoopbackByteStream::onBytes(const Bytes& tx, ByteSink& reply) {
     reply.send(tx);
 }
 
+bool LoopbackByteStream::save(JsonObj& state) {
+    (void)state;
+    return true;  // it holds nothing
+}
+
+bool ScriptedByteStream::save(JsonObj& state) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    state.set("received", toHex(m_received));
+    return true;
+}
+
+void ScriptedByteStream::restore(const JsonObj& state) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    (void)fromHex(state.str("received"), m_received);
+}
+
 bool ScriptedByteStream::set(const std::string& key, const std::string& value) {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (key == "endpoint") {
@@ -194,9 +210,30 @@ bool RegisterMapI2c::get(const std::string& key, std::string& value) {
     return true;
 }
 
+bool RegisterMapI2c::save(JsonObj& state) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    state.setNum("pointer", m_pointer).set("registers", toHex(Bytes(m_registers.begin(), m_registers.end())));
+    return true;
+}
+
+void RegisterMapI2c::restore(const JsonObj& state) {
+    Bytes bytes;
+    if (!fromHex(state.str("registers"), bytes) || bytes.size() != m_registers.size()) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::copy(bytes.begin(), bytes.end(), m_registers.begin());
+    m_pointer = static_cast<std::uint8_t>(state.num("pointer"));
+}
+
 std::uint8_t RegisterMapI2c::peekRegister(std::uint8_t reg) {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_registers[reg];
+}
+
+bool LoopbackSpi::save(JsonObj& state) {
+    (void)state;
+    return true;  // it holds nothing
 }
 
 int LoopbackSpi::transfer(const Bytes& write, Bytes& read) {
@@ -261,6 +298,32 @@ bool RegisterFile::get(const std::string& key, std::string& value) {
     }
     value = std::to_string(word);
     return true;
+}
+
+bool RegisterFile::save(JsonObj& state) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const auto& entry : m_registers) {
+        state.setNum(std::to_string(entry.first), entry.second.value);
+    }
+    return true;
+}
+
+void RegisterFile::restore(const JsonObj& state) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const std::string& key : state.keys()) {
+        std::uint64_t offset = 0;
+        if (parseUInt(key, offset)) {
+            this->find(offset, true)->value = static_cast<std::uint32_t>(state.unum(key));
+        }
+    }
+}
+
+void RegisterFile::onBoot(BootKind kind) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_bootHasRegister) {
+        this->find(m_bootRegister, true)->value = static_cast<std::uint32_t>(kind);
+    }
+    m_watchdog.start(Control::get().elapsedNs());
 }
 
 void RegisterFile::setBits(std::uint64_t offset, std::uint32_t bits) {
@@ -337,6 +400,32 @@ bool RegisterFile::set(const std::string& key, const std::string& value) {
         (void)this->find(number, true);
         return true;
     }
+    if (key == "watchdog.timeout_ms" || key == "watchdog.first_ms") {
+        const std::uint64_t now = Control::get().elapsedNs();
+        if (key == "watchdog.timeout_ms") {
+            m_watchdog.timeout(number, now);
+        } else {
+            m_watchdog.first(number, now);
+        }
+        return true;
+    }
+    if (key == "watchdog.service") {
+        m_watchdogService = number;
+        m_watchdogHasService = true;
+        (void)this->find(number, true);
+        return true;
+    }
+    if (key == "watchdog.key") {
+        m_watchdogKey = static_cast<std::uint32_t>(number);
+        m_watchdogHasKey = true;
+        return true;
+    }
+    if (key == "boot.kind") {
+        m_bootRegister = number;
+        m_bootHasRegister = true;
+        (void)this->find(number, true);
+        return true;
+    }
     const std::size_t dot = key.find('.');
     std::uint64_t offset = 0;
     if (dot == std::string::npos || !parseUInt(key.substr(dot + 1), offset) || (offset % 4) != 0 ||
@@ -377,6 +466,16 @@ void RegisterFile::update(std::uint64_t ns) {
 void RegisterFile::onTick(std::uint64_t tick) {
     this->update(Control::get().elapsedNs());
     std::uint32_t number = 0;
+    std::string endpoint;
+    std::uint64_t expired = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        expired = m_watchdog.expired(Control::get().elapsedNs()) ? m_watchdog.limitMs() : 0;
+        endpoint = m_endpoint;
+    }
+    if (expired != 0) {
+        WatchdogTimer::reset(endpoint, expired);
+    }
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (m_irqPeriod == 0 || (tick % m_irqPeriod) != 0) {
@@ -409,6 +508,9 @@ int RegisterFile::write32(std::uint64_t offset, std::uint32_t value, std::uint32
     Register* reg = this->find(offset, !m_strict);
     if (reg == nullptr) {
         return RegisterStatus::NO_DEVICE;
+    }
+    if (m_watchdogHasService && offset == m_watchdogService && (!m_watchdogHasKey || value == m_watchdogKey)) {
+        m_watchdog.service(Control::get().elapsedNs());
     }
     if ((reg->flags & WRITE_1_TO_CLEAR) != 0) {
         reg->value &= ~(value & reg->writeMask);
@@ -516,6 +618,24 @@ RmapTarget::RmapTarget() : m_memory(4096, 0) {}
 
 bool RmapTarget::inside(std::uint64_t address, std::size_t count) const {
     return address >= m_base && address - m_base <= m_memory.size() && count <= m_memory.size() - (address - m_base);
+}
+
+bool RmapTarget::save(JsonObj& state) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    state.set("memory", toHex(m_memory));
+    state.setNum("commands", static_cast<std::int64_t>(m_commands.load()));
+    state.setNum("discarded", static_cast<std::int64_t>(m_discarded.load()));
+    return true;
+}
+
+void RmapTarget::restore(const JsonObj& state) {
+    Bytes bytes;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (fromHex(state.str("memory"), bytes) && bytes.size() == m_memory.size()) {
+        m_memory = bytes;
+    }
+    m_commands.store(state.unum("commands"));
+    m_discarded.store(state.unum("discarded"));
 }
 
 bool RmapTarget::get(const std::string& key, std::string& value) {

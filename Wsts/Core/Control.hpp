@@ -18,7 +18,7 @@
 //   reg_set         endpoint offset value
 //   irq_raise       endpoint [number]
 //   model_set       model key value
-//   reboot          [cause]
+//   reboot          [cause] [reset]: the computer alone, its devices stay powered
 //
 // The bridge also answers model_get (model key), reg_get (endpoint offset) and gpio_get,
 // which read without acting, and batch (actions: one action per line), which applies
@@ -47,6 +47,7 @@
 #include <ctime>
 
 #include <Wsts/Core/Activity.hpp>
+#include <Wsts/Core/Boot.hpp>
 #include <Wsts/Core/Bus.hpp>
 
 namespace Wsts {
@@ -73,6 +74,20 @@ class Model {
         (void)value;
         return false;
     }
+    //! Write what the device holds into `state` (registers, a pointer, a counter; any keys): a
+    //! reset of the computer leaves the device powered, and the next boot, a new process, gives it
+    //! back with restore() (docs/user-guide/reboots.md). Not its parameters, which are set again.
+    //! After a crash a thread of its own calls it. Return false if the model cannot (the
+    //! default): it starts afresh after a reset, and the simulation's log says so.
+    virtual bool save(JsonObj& state) {
+        (void)state;
+        return false;
+    }
+    //! Take up what save() of the last boot wrote. The parameters are set by now
+    virtual void restore(const JsonObj& state) { (void)state; }
+    //! The computer boots, for this reason: called on every boot, the first (POWER_ON) included,
+    //! after restore() and before flight software starts. For a register that shows why
+    virtual void onBoot(BootKind kind) { (void)kind; }
 };
 
 //! What arrives from another element of a system (the far end of a link). In lockstep it is
@@ -147,6 +162,8 @@ struct SimStatus {
     std::uint32_t scenarioSteps = 0;
     bool recording = false;
     std::uint64_t boot = 1;      //!< which boot of the computer this is
+    BootKind bootKind = BootKind::POWER_ON;
+    std::string bootCause;       //!< what the reboot that led to it was for
     std::string reboot;          //!< asked to reboot, for this cause: it ends when the tick is finished
     BusCounters counters;
     JsonObj toJson() const;
@@ -395,6 +412,20 @@ class Control : public BusObserver {
     //! End the process as a power cut does: nothing is shut down, but what the simulation has
     //! logged is written out
     [[noreturn]] void powerOff();
+    //! Have the computer reboot once the tick is finished, as the `reboot` action does: what a
+    //! model that resets it calls (Watchdog)
+    void requestReboot(BootKind kind, const std::string& cause);
+    //! Flight software resets the computer itself: the process ends here, in the middle of the tick
+    [[noreturn]] void rebootNow(BootKind kind, const std::string& cause);
+    //! Flight software switches the computer off, and nothing in it starts it again: the
+    //! deployment ends here
+    [[noreturn]] void switchOff(const std::string& how);
+    //! It is to reboot once the tick is finished
+    bool rebootRequested() const { return m_reboot.load(); }
+    //! Write out what the devices hold, for the next boot (Model::save). Once in a process
+    void saveDevices();
+    //! Tell every model that the computer boots, and why
+    void bootModels();
     //! Whoever asked for a reboot is told so before the process ends: held while true
     void holdPowerOff(bool hold) { m_powerOffHeld += hold ? 1 : -1; }
 
@@ -538,6 +569,8 @@ class Control : public BusObserver {
     std::atomic<int> m_powerOffHeld{0};
     std::mutex m_rebootMutex;           //!< the cause
     std::string m_rebootCause;
+    BootKind m_rebootKind = BootKind::POWER_CYCLE;
+    std::atomic<bool> m_devicesSaved{false};
     std::set<std::uint32_t> m_keptFaults;  //!< those the next boot arms again (m_rebootMutex)
     std::atomic<bool> m_paused{false};
     std::atomic<bool> m_stepped{false};
@@ -576,6 +609,9 @@ class Control : public BusObserver {
 
     std::mutex m_mutex;  //!< models, events, listeners, taps
     std::map<std::string, Model*> m_models;
+    std::map<std::string, Model*> models();
+    void restoreDevices();
+    [[noreturn]] void leave(BootKind kind);
     std::deque<SimEvent> m_events;
     //! Endpoints and addresses an UNANSWERED event has been posted for
     std::set<std::pair<std::string, std::uint64_t>> m_unanswered;

@@ -36,6 +36,7 @@ module Payload {
     instance adc
     instance imager
     instance sunSensor
+    instance watchdog
     instance hub
     instance hubGuard
     instance hubQueue
@@ -51,6 +52,7 @@ module Payload {
     instance sensorUart
     instance heaterPin
     instance switchPin
+    instance watchdogPin
     instance spiBus
     instance fpgaRegs
     instance spw
@@ -86,6 +88,7 @@ module Payload {
       rateGroup1Hz.RateGroupMemberOut[3] -> power.run
       rateGroup1Hz.RateGroupMemberOut[4] -> sensorUart.run
       rateGroup1Hz.RateGroupMemberOut[5] -> adc.run
+      rateGroup1Hz.RateGroupMemberOut[6] -> watchdog.run
       # bufferManager.schedIn is left unconnected: it reports telemetry, telemetry goes
       # through the hub, and the hub takes its buffers from that same buffer manager.
     }
@@ -153,6 +156,9 @@ module Payload {
       heater.heaterWrite      -> heaterPin.gpioWrite
       heater.switchRead       -> switchPin.gpioRead
       switchPin.gpioInterrupt -> heater.switchTripped
+
+      # The board's watchdog circuit
+      watchdog.serviceWrite -> watchdogPin.gpioWrite
 
       # Converter on the SPI bus
       adc.spiWriteRead -> spiBus.SpiWriteRead

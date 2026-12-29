@@ -22,15 +22,15 @@ STAND_IN = """#!{python}
 import json, os, socket, struct, sys, threading, time
 PERIOD = {period}
 number = int(os.environ.get("WSTS_BOOT", "1"))
-page = struct.Struct("<9Qq4Q1024s128s")
+page = struct.Struct("<9Qq5Q1024s128s")
 state = dict(tick=int(os.environ.get("WSTS_START_TICK", "0")), lockstep=int(os.environ.get("WSTS_LOCKSTEP", "0")),
-             paused=0, cause="", sent=0, peers=[])
+             paused=0, cause="", kind=0, sent=0, peers=[])
 print("[WSTS] boot", number, os.environ.get("WSTS_BOOT_CAUSE", ""), os.environ.get("WSTS_RECORD", ""),
       "scenario" if "WSTS_SCENARIO" in os.environ else "", flush=True)
 def save():
     with open(os.environ["WSTS_BOOT_FILE"], "wb") as file:
         file.write(page.pack(0x31544F4F42535457, state["tick"], PERIOD, 0, state["paused"], state["lockstep"],
-                             state["lockstep"], 1000000, 0, 0, 0, 0, 0, 0, b"", state["cause"].encode()))
+                             state["lockstep"], 1000000, 0, 0, 0, 0, 0, 0, state["kind"], b"", state["cause"].encode()))
 save()
 server = socket.socket()
 server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -57,7 +57,7 @@ def serve(connection):
         elif op == "link_peer":
             state["peers"].append(message["state"])
         elif op == "reboot":
-            state["cause"] = message.get("cause", "requested")
+            state.update(cause=message.get("cause", "requested"), kind=2 if message.get("reset") else 1)
         elif op in ("fault_set", "gpio_force"):
             print("applied", op, flush=True)
         save()
@@ -103,6 +103,10 @@ def test_the_state_file_is_read_as_the_runtime_writes_it():
         "<" + letters + "".join(f"{size}s" for size in texts)
     assert int(re.search(r"MAGIC = (0x[0-9a-f]+)", header).group(1), 16) == boots._MAGIC
     assert int(re.search(r"EXIT_CODE = (\d+)", header).group(1)) == boots.EXIT_CODE
+    kinds = re.findall(r"^    ([A-Z_]+) = (\d),", header[header.index("enum class BootKind"):header.index("struct BootPage {")],
+                       re.M)
+    assert [name.lower().replace("_", " ") for name, _ in kinds] == list(boots.KINDS)
+    assert [int(number) for _, number in kinds] == list(range(len(boots.KINDS)))
 
 
 def test_a_state_file_that_is_not_there_or_not_whole_is_zeros(tmp_path):
@@ -336,7 +340,7 @@ def test_the_conductor_reboots_a_computer_between_instants(system):
     client.step(seconds=0.3)
     assert not conductor.down and not simulations["payload"].down
     # Up at 1.32 s, between its ticks 26 and 27; its count of what it sent starts again
-    assert simulations["payload"].boots[1] == {"boot": 2, "tick": 26, "cause": "test"}
+    assert simulations["payload"].boots[1] == {"boot": 2, "tick": 26, "kind": "power cycle", "cause": "test"}
     assert conductor.state["payload"]["tick"] == 30 and conductor.state["payload"]["link_traffic"]["hub"]["sent"] == 8
     assert conductor.state["cdh"]["peers"] == "down up"
 
@@ -396,3 +400,43 @@ def test_a_run_of_another_process_is_not_rebooted_from_here(system, monkeypatch)
     monkeypatch.setattr(runner, "_supervised", {})
     with pytest.raises(BridgeError, match="this process cannot start it again"):
         client.step(seconds=0.5)
+
+
+def test_python_models_go_on_over_a_reset_and_start_again_after_a_power_cycle(tmp_path):
+    """The devices of a computer that is reset stay powered: the process that models them serves the next boot"""
+    model = tmp_path / "device.py"
+    model.write_text("import os\n\n\ndef serve(sim):\n    print('device', os.getpid(), flush=True)\n"
+                     "    sim.serve_i2c('bus', 0x48, lambda write, length: (0, bytes(length)))\n")
+    directory = make_stand_in(tmp_path / "sim", run={"models": [str(model)]}, reboot={"boot_ms": 10})
+    with Simulation(directory, bridge=f"tcp:{free_port()}", log_dir=tmp_path / "logs") as simulation:
+        first = simulation._model_process
+        with simulation.connect() as sim:
+            sim.reboot(reset=True, timeout=20)
+            _until(lambda: not simulation.down)
+            assert simulation.boots[1]["kind"] == "reset"
+            assert simulation._model_process is first and first.poll() is None
+            sim.reboot(timeout=20)
+            _until(lambda: not simulation.down)
+        assert simulation.boots[2]["kind"] == "power cycle"
+        assert simulation._model_process is not first and first.poll() is not None
+    log = (tmp_path / "logs" / "models.log").read_text()
+    assert log.count("device ") == 1 and "[models] ready (boot 2)" in log
+    assert "[models] ready (boot 3)" in (tmp_path / "logs" / "models.boot3.log").read_text()
+
+
+def _until(condition, seconds=20):
+    deadline = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+
+
+def test_a_model_that_does_not_save_what_it_holds_is_known(tmp_path):
+    header = tmp_path / "Model.hpp"
+    header.write_text("class A : public Wsts::Model { bool set(...); };")
+    assert boots.saves("Sim::A", header) is False
+    header.write_text("class A : public Wsts::Model { bool save(Wsts::JsonObj& state) override; };")
+    assert boots.saves("Sim::A", header) is True
+    header.write_text("class A : public Wsts::RegisterFile {};")
+    assert boots.saves("Sim::A", header) is True
+    assert boots.saves("Wsts::LoopbackSpi", None) is True and boots.saves("Sim::A", None) is None

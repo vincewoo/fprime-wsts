@@ -4,6 +4,8 @@
 // ======================================================================
 #include <PowerSim/PowerSim.hpp>
 
+#include <algorithm>
+
 namespace PowerSim {
 
 PowerSim::PowerSim(const char* const compName)
@@ -13,6 +15,23 @@ PowerSim::PowerSim(const char* const compName)
     m_registers[REGISTER_VOLTAGE + 1] = 0x60;
     m_registers[REGISTER_CURRENT] = 0x01;
     m_registers[REGISTER_CURRENT + 1] = 0xF4;
+    Wsts::registerModel(compName, this);
+}
+
+bool PowerSim::save(Wsts::JsonObj& state) {
+    std::lock_guard<std::mutex> lock(m_lock);
+    state.set("registers", Wsts::toHex(Wsts::Bytes(m_registers.begin(), m_registers.end())));
+    state.setNum("pointer", m_pointer);
+    return true;
+}
+
+void PowerSim::restore(const Wsts::JsonObj& state) {
+    Wsts::Bytes bytes;
+    std::lock_guard<std::mutex> lock(m_lock);
+    if (Wsts::fromHex(state.str("registers"), bytes) && bytes.size() == m_registers.size()) {
+        std::copy(bytes.begin(), bytes.end(), m_registers.begin());
+    }
+    m_pointer = static_cast<U8>(state.num("pointer") % static_cast<I64>(REGISTER_COUNT));
 }
 
 Drv::I2cStatus PowerSim::transaction_handler(FwIndexType portNum,

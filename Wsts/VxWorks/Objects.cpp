@@ -12,10 +12,12 @@
 #include <cstring>
 
 #include <Wsts/Core/Activity.hpp>
+#include <Wsts/Core/Control.hpp>
 
 #include <errnoLib.h>
 #include <intLib.h>
 #include <logLib.h>
+#include <rebootLib.h>
 #include <sysLib.h>
 #include <tickLib.h>
 
@@ -62,6 +64,14 @@ void put(msg_q& queue, std::vector<char> message, bool urgent) {
 }
 
 thread_local int t_intLocks = 0;
+
+}  // namespace
+
+namespace {
+
+const std::size_t MAX_REBOOT_HOOKS = 16;
+std::mutex s_rebootMutex;
+std::vector<FUNCPTR> s_rebootHooks;
 
 }  // namespace
 
@@ -456,6 +466,38 @@ void tick64Set(_Vx_ticks64_t ticks) {
 
 void tickSet(_Vx_ticks_t ticks) {
     tick64Set(static_cast<_Vx_ticks64_t>(ticks));
+}
+
+// ----------------------------------------------------------------------
+// rebootLib
+// ----------------------------------------------------------------------
+
+STATUS rebootHookAdd(FUNCPTR rebootHook) {
+    std::lock_guard<std::mutex> lock(s_rebootMutex);
+    if (rebootHook == nullptr || s_rebootHooks.size() >= MAX_REBOOT_HOOKS) {
+        return ERROR;
+    }
+    s_rebootHooks.push_back(rebootHook);
+    return OK;
+}
+
+STATUS sysToMonitor(int startType) {
+    if ((startType & BOOT_NO_AUTOBOOT) != 0) {
+        Wsts::Control::get().switchOff("BOOT_NO_AUTOBOOT: it stays in its boot loader");
+    }
+    Wsts::Control::get().rebootNow(Wsts::BootKind::SOFTWARE, "flight software called reboot()");
+}
+
+void wstsVxReboot(int startType) {
+    std::vector<FUNCPTR> hooks;
+    {
+        std::lock_guard<std::mutex> lock(s_rebootMutex);
+        hooks = s_rebootHooks;
+    }
+    for (auto hook = hooks.rbegin(); hook != hooks.rend(); ++hook) {
+        (void)(*hook)(startType);
+    }
+    (void)sysToMonitor(startType);
 }
 
 // ----------------------------------------------------------------------
