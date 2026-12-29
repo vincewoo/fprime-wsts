@@ -448,7 +448,8 @@ lockstep too, step the system in the background while they wait, as the `conduct
   the rest of the system reacts to a computer that has gone quiet. What it sends from
   other threads (events through a hub, for instance) still arrives.
 - **A computer that goes away and comes back** is a [reboot](reboots.md): the others keep running
-  without it, and find it again as their flight software would.
+  without it, and find it again as their flight software would. One computer can [switch another
+  off and on](power.md#a-computer-on-a-supply).
 - **Message boundaries are kept.** Each send is delivered whole to the other side, which a
   real UART or TCP stream does not guarantee, so missing framing does not show up. Give the link
   `merge_messages: true` to merge messages as TCP does ([Merging messages](../systems.md#merging-messages)):

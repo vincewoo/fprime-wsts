@@ -46,6 +46,7 @@ enum TopologyConstants {
     HEATER_PIN = 17,
     SWITCH_PIN = 27,
     WATCHDOG_PIN = 22,
+    IMU_POWER_PIN = 23,
     CAMERA_EXPOSURE_MS = 20,
     CAMERA_TICK_HZ = 48000,
 };
@@ -72,6 +73,11 @@ void configureDevices() {
     if (watchdogPin.open("/dev/gpiochip0", WATCHDOG_PIN, Drv::LinuxGpioDriver::GPIO_OUTPUT) != Os::File::OP_OK) {
         Fw::Logger::log("[ERROR] Failed to open watchdog pin\n");
     }
+    // The IMU's power switch
+    if (imuPower.open("/dev/gpiochip0", IMU_POWER_PIN, Drv::LinuxGpioDriver::GPIO_OUTPUT) != Os::File::OP_OK) {
+        Fw::Logger::log("[ERROR] Failed to open the pin of the IMU's power\n");
+    }
+    imuSwitch.configure(Fw::Logic::HIGH);
     // Instrument converter on SPI bus 0, chip select 0
     if (!spiBus.open(0, 0, Drv::SPI_FREQUENCY_1MHZ)) {
         Fw::Logger::log("[ERROR] Failed to open SPI bus\n");

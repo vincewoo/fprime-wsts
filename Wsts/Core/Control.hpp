@@ -19,6 +19,8 @@
 //   irq_raise       endpoint [number]
 //   model_set       model key value
 //   reboot          [cause] [reset]: the computer alone, its devices stay powered
+//   power_set       supply state (on, off, auto): hold a supply, or let its pin switch it again
+//   power_feed      supply on: whether a plant has anything for the supply to switch
 //
 // The bridge also answers model_get (model key), reg_get (endpoint offset) and gpio_get,
 // which read without acting, and batch (actions: one action per line), which applies
@@ -88,6 +90,12 @@ class Model {
     //! The computer boots, for this reason: called on every boot, the first (POWER_ON) included,
     //! after restore() and before flight software starts. For a register that shows why
     virtual void onBoot(BootKind kind) { (void)kind; }
+    //! The device's power went, or came back: the supply it is on was switched (Power.hpp). When it
+    //! goes, on the thread that switched it and after restore() has given the model back what it
+    //! held when it was set up: all a model that has save() and restore() needs. When it comes
+    //! back, at the start of the tick from which it answers. A device without power is not
+    //! called otherwise: no transactions, no onTick()
+    virtual void onPower(bool on) { (void)on; }
 };
 
 //! What arrives from another element of a system (the far end of a link). In lockstep it is
@@ -129,6 +137,7 @@ struct SimEvent {
         LOG,
         BOOTED,      //!< the computer has booted again (Boot.hpp)
         UNANSWERED,  //!< flight software's first access nothing answered, per endpoint and address
+        POWER,       //!< a supply was switched on (a = 1) or off (Power.hpp)
     };
     Code code = LOG;
     std::string endpoint;
@@ -439,6 +448,7 @@ class Control : public BusObserver {
     // ---- Models ----
 
     void addModel(const std::string& name, Model* model);
+    std::map<std::string, Model*> models();
     //! A model's value (Model::get). False, with `error`, for an unknown model or key.
     bool modelGet(const std::string& name, const std::string& key, std::string& value, std::string& error);
 
@@ -464,6 +474,9 @@ class Control : public BusObserver {
 
     void onRecord(const Record& record) override;
     void onFaultHit(const Fault& fault, bool first, bool expired) override;
+    void onPin(const std::string& endpoint, bool level) override;
+    //! A supply was switched (Power)
+    void powerSwitched(const std::string& supply, bool on, const std::string& why);
 
     //! Return to the initial state and reset the bus (unit tests)
     void reset();
@@ -609,7 +622,6 @@ class Control : public BusObserver {
 
     std::mutex m_mutex;  //!< models, events, listeners, taps
     std::map<std::string, Model*> m_models;
-    std::map<std::string, Model*> models();
     void restoreDevices();
     [[noreturn]] void leave(BootKind kind);
     std::deque<SimEvent> m_events;

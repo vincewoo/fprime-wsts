@@ -36,6 +36,7 @@ def test_manifest_in_the_flight_project(tmp_path):
         "Payload.sensorUart": ("Wsts.SimByteStream", "catalog"),
         "Payload.heaterPin": ("Wsts.SimGpio", "catalog"),
         "Payload.switchPin": ("Wsts.SimGpio", "catalog"),
+        "Payload.imuPower": ("Wsts.SimGpio", "catalog"),
         "Payload.watchdogPin": ("Wsts.SimGpio", "catalog"),
         "Payload.spiBus": ("Wsts.SimSpi", "catalog"),
         # The time source: the host's clock in real time, simulated time in stepped time

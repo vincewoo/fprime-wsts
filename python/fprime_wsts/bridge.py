@@ -110,6 +110,15 @@ def link_traffic(response: dict) -> dict:
     return response
 
 
+def power_status(response: dict) -> dict:
+    """Gather the flat `power.<supply>` of a status, there when the deployment has supplies, into
+    response["power"] = {supply: "on", "off" or "settling"}"""
+    keys = [key for key in response if key.startswith("power.")]
+    if keys:
+        response["power"] = {key[len("power."):]: response.pop(key) for key in keys}
+    return response
+
+
 def ground_relay_status(response: dict) -> dict:
     """Gather the flat `ground.<key>` of a status, there when the deployment has a ground relay, into
     response["ground"] = {"up", "endpoint", "connections", "uplink_bytes", "downlink_bytes", "held_bytes",
@@ -497,10 +506,11 @@ class WstsBridge:
         """Tick, run state, fault and scenario state, bus counters and endpoint names. What
         each link sent and received is under "link_traffic": {link: {"sent", "received"}}. A
         deployment with a ground relay has "ground": {"up", "endpoint", "connections",
-        "uplink_bytes", "downlink_bytes", "dropped_bytes"}."""
+        "uplink_bytes", "downlink_bytes", "dropped_bytes"}. A deployment with switched power
+        (docs/user-guide/power.md) has "power": {supply: "on", "off" or "settling"}."""
         response = self.request("status")
         response["endpoints"] = [e for e in response.get("endpoints", "").split(",") if e]
-        return ground_relay_status(link_traffic(response))
+        return power_status(ground_relay_status(link_traffic(response)))
 
     def bus_stats(self) -> Dict[str, dict]:
         """The traffic of every bus endpoint since start-up: {endpoint: {"transactions",
@@ -653,6 +663,16 @@ class WstsBridge:
         """A register of the block on an endpoint, read without a flight read: no read hook,
         nothing cleared, not on the bus"""
         return _number(self.request("reg_get", endpoint=endpoint, offset=hex(offset))["value"])
+
+    def power_set(self, supply: str, state) -> None:
+        """Switch a supply of the manifest's `power` section, or another computer that this one powers:
+        "on" (or True) and "off" (or False) whatever its pin says, "auto" as the pin says again"""
+        state = {True: "on", False: "off"}.get(state, state)
+        self.request("power_set", supply=supply, state=state)
+
+    def power(self) -> Dict[str, str]:
+        """The supplies, each "on", "off" or "settling" (its devices do not answer yet)"""
+        return self.status().get("power", {})
 
     def batch(self, actions: List[dict]) -> int:
         """Apply several actions in order between the same two ticks, in one round trip. Each

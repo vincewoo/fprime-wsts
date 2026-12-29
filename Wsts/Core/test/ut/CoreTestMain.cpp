@@ -45,6 +45,7 @@
 #include <Wsts/Core/LinkGpio.hpp>
 #include <Wsts/Core/Signal.hpp>
 #include <Wsts/Core/Models.hpp>
+#include <Wsts/Core/Power.hpp>
 #include <Wsts/Core/RegisterSurrogate.hpp>
 #include <Wsts/Core/Watchdog.hpp>
 
@@ -5520,6 +5521,340 @@ TEST_F(CoreTest, TheBridgeSaysWhetherSomeoneStartsTheComputerAgain) {
     EXPECT_FALSE(client.request(action, answer, error));
     EXPECT_NE(error.find("no link 'ghost'"), std::string::npos) << error;
     bridge.stop();
+}
+
+// ----------------------------------------------------------------------
+// Power
+// ----------------------------------------------------------------------
+
+//! A model that counts its ticks, and is told of its power
+class PoweredModel : public Wsts::Model, public Wsts::GpioDevice {
+  public:
+    void onTick(std::uint64_t) override { ticks++; }
+    void onWrite(bool) override { writes++; }
+    void onPower(bool on) override { told.push_back(on); }
+    int ticks = 0;
+    int writes = 0;
+    std::vector<bool> told;
+};
+
+TEST_F(CoreTest, ADeviceWithoutPowerDoesNotAnswerAndLosesItsRegisters) {
+    Control& control = Control::get();
+    control.setTickPeriod(50000000);
+    Bus& bus = Bus::get();
+    Wsts::RegisterMapI2c monitor;
+    bus.attachI2c("i2c", 0x40, &monitor);
+    ASSERT_TRUE(imu.set("0x10", "7") && imu.set("0x20", "ramp(from=0, to=200, start=0, duration=10)"));
+    control.addModel("imu", &imu);
+    Wsts::Power& power = Wsts::Power::get();
+    power.addSupply("sensors", "sensorPower", true, 100);
+    power.addDevice("sensors", "i2c", 0x68);
+    power.addModel("sensors", "imu");
+    std::uint8_t value = 0;
+    EXPECT_EQ(this->readRegister(0x10, value), 0) << "nothing is switched before the set-up is done";
+    power.start();
+    // The pin is low when the computer starts
+    EXPECT_EQ(this->readRegister(0x10, value), 1);
+    Bytes read(1);
+    EXPECT_EQ(bus.i2cTransact("i2c", 0x40, Bytes{0}, read), 0) << "its neighbour has power";
+    EXPECT_EQ(bus.traffic()["i2c"].unanswered, 0u) << "there is a model there";
+    // On: it answers once it has settled, two ticks later
+    (void)bus.gpioWrite("sensorPower", true);
+    EXPECT_EQ(this->readRegister(0x10, value), 1);
+    control.onTick();
+    EXPECT_EQ(this->readRegister(0x10, value), 1);
+    control.onTick();
+    EXPECT_EQ(this->readRegister(0x10, value), 0);
+    EXPECT_EQ(value, 7);
+    // Flight software configures it, and a test sets a register
+    (void)bus.i2cTransact("i2c", 0x68, Bytes{0x10, 9}, read);
+    ASSERT_TRUE(run(R"({"op": "i2c_reg_set", "endpoint": "i2c", "addr": 104, "reg": 17, "value": 3})"));
+    ASSERT_TRUE(run(R"({"op": "model_set", "model": "imu", "key": "0x12", "value": "4", "via": "plant"})"));
+    // Off and on again, as fast as it goes: the registers are gone, what was set from outside is not
+    for (int i = 0; i < 18; i++) {
+        control.onTick();  // up to 1 s
+    }
+    (void)bus.gpioWrite("sensorPower", false);
+    (void)bus.gpioWrite("sensorPower", true);
+    EXPECT_EQ(this->readRegister(0x10, value), 1);
+    control.onTick();
+    control.onTick();
+    EXPECT_EQ(this->readRegister(0x10, value), 0);
+    EXPECT_EQ(value, 7);
+    (void)this->readRegister(0x11, value);
+    EXPECT_EQ(value, 3);
+    (void)this->readRegister(0x12, value);
+    EXPECT_EQ(value, 4);
+    (void)this->readRegister(0x20, value);
+    EXPECT_EQ(value, 22) << "a signal goes on with simulated time";
+    // The same level again switches nothing
+    (void)bus.i2cTransact("i2c", 0x68, Bytes{0x10, 9}, read);
+    (void)bus.gpioWrite("sensorPower", true);
+    (void)this->readRegister(0x10, value);
+    EXPECT_EQ(value, 9);
+    std::string said;
+    Wsts::SimEvent event;
+    while (control.popEvent(event)) {
+        if (event.code == Wsts::SimEvent::POWER) {
+            EXPECT_EQ(event.endpoint, "sensors");
+            said += event.text + (event.a != 0 ? ": on; " : ": off; ");
+        }
+    }
+    EXPECT_EQ(said, "sensorPower high: on; sensorPower low: off; sensorPower high: on; ");
+}
+
+TEST_F(CoreTest, EveryKindOfEndpointFallsSilentWithoutPower) {
+    Control& control = Control::get();
+    Bus& bus = Bus::get();
+    Wsts::LoopbackSpi spi;
+    Wsts::LoopbackByteStream serial;
+    Wsts::RegisterFile block;
+    Wsts::RmapTarget node;
+    PoweredModel led;
+    std::vector<std::uint32_t> interrupts;
+    int packets = 0;
+    ASSERT_TRUE(block.set("reg.0x00", "7") && node.set("size", "64"));
+    bus.attachSpi("spi", &spi);
+    bus.attachByteStream("uart", &serial);
+    bus.attachRegister("fpga", &block);
+    bus.attachPacket("spw", 0x50, &node);
+    bus.attachGpio("led", &led);
+    bus.bindRegister("fpga", [&](std::uint32_t number) { interrupts.push_back(number); });
+    bus.bindPacket("spw", [&](const Bytes&) { packets++; });
+    control.addModel("led", &led);
+    control.addModel("block", &block);
+    bus.gpioSetInput("pin", true);
+    edges.clear();
+    Wsts::Power& power = Wsts::Power::get();
+    power.addSupply("rail", "", true, 0);
+    for (const char* endpoint : {"spi", "uart", "fpga", "spw", "pin", "led"}) {
+        power.addDevice("rail", endpoint);
+    }
+    power.addModel("rail", "led");
+    power.addModel("rail", "block");
+    power.start();
+    const auto spiRead = [&]() {
+        Bytes read(1);
+        EXPECT_EQ(bus.spiTransfer("spi", Bytes{5}, read), 0);
+        return read[0];
+    };
+    control.onTick();
+    EXPECT_EQ(spiRead(), 5) << "a supply without a pin is on";
+    EXPECT_EQ(led.ticks, 1);
+    ASSERT_TRUE(run(R"({"op": "reg_set", "endpoint": "fpga", "offset": 8, "value": 2})"));
+
+    ASSERT_TRUE(run(R"({"op": "power_set", "supply": "rail", "state": "off"})"));
+    EXPECT_EQ(spiRead(), 0);
+    (void)bus.byteStreamSend("uart", text("hello"));
+    bus.byteStreamInject("uart", text("x"));
+    bus.byteStreamInject("uart", text("x"), "link");
+    EXPECT_TRUE(received.empty());
+    bus.byteStreamInject("uart", text("x"), "inject");
+    EXPECT_EQ(received.size(), 1u) << "what a test injects arrives";
+    std::uint64_t value = 0;
+    EXPECT_EQ(bus.registerRead("fpga", 0, 4, value), static_cast<int>(Wsts::RegisterStatus::NO_POWER));
+    EXPECT_EQ(value, 0xFFFFFFFFu);
+    (void)bus.registerWrite("fpga", 0, 4, 1);
+    bus.registerInterrupt("fpga", 1);
+    EXPECT_TRUE(interrupts.empty());
+    (void)bus.packetSend("spw", Bytes{0x50, 1, 2});
+    bus.packetInject("spw", Bytes{1});
+    EXPECT_EQ(packets, 0);
+    (void)bus.gpioWrite("led", true);
+    EXPECT_EQ(led.writes, 0);
+    bool level = true;
+    (void)bus.gpioRead("pin", level);
+    EXPECT_FALSE(level);
+    EXPECT_TRUE(edges.empty()) << "the interrupt comes at the next tick";
+    control.onTick();
+    EXPECT_EQ(edges, std::vector<bool>{false});
+    EXPECT_EQ(led.ticks, 1) << "no tick without power";
+    EXPECT_EQ(led.told, std::vector<bool>{false});
+    ASSERT_TRUE(run(R"({"op": "gpio_force", "endpoint": "pin", "level": false})"));
+    ASSERT_TRUE(run(R"({"op": "gpio_force", "endpoint": "pin", "level": true})"));
+    EXPECT_EQ(edges.size(), 1u) << "held until there is power";
+    for (const auto& entry : bus.traffic()) {
+        EXPECT_EQ(entry.second.unanswered, 0u) << entry.first;
+    }
+
+    ASSERT_TRUE(run(R"({"op": "power_set", "supply": "rail", "state": "auto"})"));
+    EXPECT_EQ(spiRead(), 5);
+    control.onTick();
+    EXPECT_EQ(edges, (std::vector<bool>{false, true}));
+    EXPECT_EQ(led.told, (std::vector<bool>{false, true}));
+    EXPECT_EQ(led.ticks, 2);
+    EXPECT_EQ(bus.registerRead("fpga", 0, 4, value), 0);
+    EXPECT_EQ(value, 7u);
+    EXPECT_EQ(block.peek(8), 2u) << "set from outside";
+    bus.registerInterrupt("fpga", 1);
+    EXPECT_EQ(interrupts.size(), 1u);
+    (void)bus.byteStreamSend("uart", text("hello"));
+    EXPECT_EQ(received.back(), text("hello"));
+}
+
+TEST_F(CoreTest, ADeviceWithoutPowerMayHoldItsBusDown) {
+    Bus& bus = Bus::get();
+    Wsts::RegisterMapI2c monitor;
+    bus.attachI2c("i2c", 0x40, &monitor);
+    Wsts::Power& power = Wsts::Power::get();
+    power.addSupply("sensors", "notPower", false, 0);
+    power.addDevice("sensors", "i2c", 0x68);
+    power.addJam("sensors", "i2c");
+    power.start();
+    Bytes read(1);
+    EXPECT_EQ(bus.i2cTransact("i2c", 0x40, Bytes{0}, read), 0) << "on while the pin is low";
+    (void)bus.gpioWrite("notPower", true);
+    EXPECT_EQ(bus.i2cTransact("i2c", 0x40, Bytes{0}, read), 5);
+    EXPECT_EQ(bus.i2cTransact("i2c", 0x68, Bytes{0}, read), 5);
+    (void)bus.gpioWrite("notPower", false);
+    EXPECT_EQ(bus.i2cTransact("i2c", 0x40, Bytes{0}, read), 0);
+    EXPECT_EQ(bus.i2cTransact("i2c", 0x68, Bytes{0}, read), 0);
+}
+
+TEST_F(CoreTest, ASupplyNeedsItsFeedAndAnActionGoesBeforeBoth) {
+    Wsts::Power& power = Wsts::Power::get();
+    std::string error;
+    EXPECT_FALSE(run(R"({"op": "power_set", "supply": "bus", "state": "on"})", &error));
+    EXPECT_NE(error.find("names none"), std::string::npos) << error;
+    power.addSupply("bus", "enable", true, 0);
+    power.start();
+    const auto state = [&]() {
+        JsonObj status;
+        power.addTo(status);
+        return status.str("power.bus");
+    };
+    EXPECT_EQ(state(), "off");
+    (void)Bus::get().gpioWrite("enable", true);
+    EXPECT_EQ(state(), "on");
+    ASSERT_TRUE(run(R"({"op": "power_feed", "supply": "bus", "on": false, "via": "battery"})"));
+    EXPECT_EQ(state(), "off");
+    ASSERT_TRUE(run(R"({"op": "power_set", "supply": "bus", "state": "on"})"));
+    EXPECT_EQ(state(), "on");
+    ASSERT_TRUE(run(R"({"op": "power_set", "supply": "bus", "state": "auto"})"));
+    EXPECT_EQ(state(), "off");
+    ASSERT_TRUE(run(R"({"op": "power_feed", "supply": "bus", "on": true, "via": "battery"})"));
+    EXPECT_EQ(state(), "on");
+    // A switch that is stuck does not switch
+    ASSERT_TRUE(run(R"({"op": "fault_set", "endpoint": "enable", "kind": "stuck", "arg": 1})"));
+    (void)Bus::get().gpioWrite("enable", false);
+    EXPECT_EQ(state(), "on");
+    EXPECT_FALSE(run(R"({"op": "power_set", "supply": "bus", "state": "high"})", &error));
+    EXPECT_FALSE(run(R"({"op": "power_set", "supply": "ghost", "state": "on"})", &error));
+    EXPECT_NE(error.find("There are: bus"), std::string::npos) << error;
+}
+
+//! Simulator components behind a bus device: one that is told of its power, and one that is not
+struct ToldComponent {
+    void wstsPower(bool on) { told.push_back(on); }
+    std::vector<bool> told;
+};
+struct OtherComponent {};
+
+TEST_F(CoreTest, ASimulatorComponentIsToldOfItsPower) {
+    ToldComponent component;
+    OtherComponent other;
+    Wsts::Power& power = Wsts::Power::get();
+    power.addSupply("rail", "enable", true, 0);
+    Wsts::powerComponent("rail", &component);
+    Wsts::powerComponent("rail", &other);
+    power.start();
+    EXPECT_TRUE(component.told.empty()) << "it has not had power yet: there is nothing to lose";
+    (void)Bus::get().gpioWrite("enable", true);
+    EXPECT_TRUE(component.told.empty()) << "at the next tick";
+    Control::get().onTick();
+    (void)Bus::get().gpioWrite("enable", false);
+    EXPECT_EQ(component.told, (std::vector<bool>{true, false}));
+    (void)Bus::get().gpioWrite("enable", true);
+    (void)Bus::get().gpioWrite("enable", false);
+    Control::get().onTick();
+    EXPECT_EQ(component.told, (std::vector<bool>{true, false, false})) << "gone before it was up";
+}
+
+TEST_F(CoreTest, TheStatusSaysWhetherAnotherComputerHasItsPower) {
+    Wsts::Power& power = Wsts::Power::get();
+    power.addSupply("computer", "off", false, 0);
+    power.addSupply("late", "on", true, 0);
+    power.addSupply("device", "x", true, 0);
+    power.addDevice("device", "i2c", 0x68);
+    power.start();
+    const auto status = [&]() {
+        JsonObj found;
+        power.addTo(found);
+        return found;
+    };
+    EXPECT_EQ(status().str("power.computer"), "on");
+    EXPECT_TRUE(status().flag("power_down.computer", false)) << "on while the pins are low";
+    EXPECT_FALSE(status().flag("power_down.late", true));
+    EXPECT_FALSE(status().has("power_cuts.device")) << "nobody but this computer needs to know";
+    (void)Bus::get().gpioWrite("off", true);
+    (void)Bus::get().gpioWrite("off", false);
+    EXPECT_EQ(status().str("power.computer"), "on");
+    EXPECT_EQ(status().num("power_cuts.computer"), 1) << "off and on again before anybody looked";
+    EXPECT_EQ(status().num("power_cuts.late"), 0);
+    ASSERT_TRUE(run(R"({"op": "power_set", "supply": "computer", "state": "off"})"));
+    EXPECT_FALSE(status().flag("power_down.computer", true)) << "held off over a reboot";
+}
+
+TEST_F(CoreTest, AResetOfTheComputerTurnsOffWhatItsPinsHeldOn) {
+    BootFiles files;
+    Control& control = Control::get();
+    ASSERT_TRUE(Boot::get().open(files.path, 1, ""));
+    const auto build = [&](Wsts::RegisterMapI2c& held, Wsts::RegisterMapI2c& always) {
+        control.addModel("held", &held);
+        control.addModel("always", &always);
+        Wsts::Power::get().addSupply("held", "a", true, 0);
+        Wsts::Power::get().addModel("held", "held");
+        Wsts::Power::get().addSupply("always", "b", false, 0);
+        Wsts::Power::get().addModel("always", "always");
+        Wsts::Power::get().addSupply("tested", "c", false, 0);
+    };
+    Wsts::RegisterMapI2c held;
+    Wsts::RegisterMapI2c always;
+    build(held, always);
+    Wsts::Power::get().start();
+    (void)Bus::get().gpioWrite("a", true);
+    Bytes none;
+    (void)held.transact(0, {1, 5}, none);
+    (void)always.transact(0, {1, 5}, none);
+    ASSERT_TRUE(run(R"({"op": "power_set", "supply": "tested", "state": "off"})"));
+    Boot::get().page().rebootKind.store(static_cast<std::uint64_t>(Wsts::BootKind::RESET));
+    control.saveDevices();
+    control.reset();
+    ASSERT_TRUE(Boot::get().open(files.path, 2, "test"));
+    control.resumeRun(5, false);
+    Wsts::RegisterMapI2c held2;
+    Wsts::RegisterMapI2c always2;
+    build(held2, always2);
+    Wsts::Power::get().start();
+    control.resumeWorld();
+    EXPECT_EQ(held2.peekRegister(1), 0);
+    EXPECT_EQ(always2.peekRegister(1), 5);
+    JsonObj status;
+    Wsts::Power::get().addTo(status);
+    EXPECT_EQ(status.str("power.held") + status.str("power.always") + status.str("power.tested"), "offonoff");
+}
+
+TEST_F(CoreTest, AWatchdogThatGetsItsPowerBackStartsAgain) {
+    Control& control = Control::get();
+    control.setTickPeriod(100000000);
+    Wsts::Watchdog dog;
+    ASSERT_TRUE(dog.set("timeout_ms", "300"));
+    control.addModel("dog", &dog);
+    Wsts::Power::get().addSupply("rail", "rail", false, 0);
+    Wsts::Power::get().addModel("rail", "dog");
+    Wsts::Power::get().start();
+    (void)Bus::get().gpioWrite("rail", true);
+    for (int i = 0; i < 10; i++) {
+        control.onTick();
+    }
+    EXPECT_FALSE(control.rebootRequested()) << "it has no power to reset anything with";
+    (void)Bus::get().gpioWrite("rail", false);
+    control.onTick();
+    control.onTick();
+    control.onTick();
+    EXPECT_FALSE(control.rebootRequested());
+    control.onTick();
+    EXPECT_TRUE(control.rebootRequested());
 }
 
 int main(int argc, char** argv) {

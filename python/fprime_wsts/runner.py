@@ -525,6 +525,9 @@ class Simulation:
         self.on_down: Callable[[], None] = lambda: None  # tell the rest of the system
         self.on_up: Callable[[], None] = lambda: None
         self.on_change: Callable[[], None] = self._write_run_file
+        # Whether another computer that switches its power has it on (docs/user-guide/power.md)
+        self.powered: Callable[[], bool] = lambda: True
+        self._cut: Optional[Tuple[subprocess.Popen, str]] = None  # the process whose power was cut, and the cause
         self._stopping = threading.Event()
         self._launching = threading.Lock()  # a process is started or the run is stopped, not both
         self._watcher: Optional[threading.Thread] = None
@@ -598,8 +601,30 @@ class Simulation:
             return False
         if not self.lockstep and (self._watcher is None or not self._watcher.is_alive()):
             return False
-        return self.sim.poll() == boots.EXIT_CODE or (
+        return self.sim.poll() == boots.EXIT_CODE or self._was_cut() or (
             self.reboot_settings["on_exit"] == "reboot" and self.crashes < self.reboot_settings["max_boots"])
+
+    def _was_cut(self) -> bool:
+        return self._cut is not None and self._cut[0] is self.sim
+
+    def cut_power(self, cause: str) -> None:
+        """Another computer cut its power: the deployment ends at once, whatever it is doing. `restarts()` then says
+        that it is to be started again. One that is down already loses what its devices held."""
+        from .bridge import BridgeError, WstsBridge
+
+        process = self.sim
+        if self.down or process.poll() is not None:
+            self.lose_power(cause)
+            return
+        self._cut = (process, cause)
+        try:
+            with WstsBridge(self.bridge, connect_timeout=2, request_timeout=2) as bridge:
+                bridge.submit("power_off", cause=cause)
+                process.wait(5)
+        except (BridgeError, subprocess.TimeoutExpired):
+            if process.poll() is None:
+                process.kill()
+                process.wait()
 
     def gone(self) -> bool:
         """The deployment has ended, and is not coming back"""
@@ -621,6 +646,8 @@ class Simulation:
     def cause_of_end(self) -> str:
         """Why the deployment that has just ended did, for the next boot's event"""
         code = self.sim.wait()
+        if self._was_cut():
+            return self._cut[1]
         if code == boots.EXIT_CODE:
             return boots.read_state(self.log_dir / boots.STATE_FILE)["cause"] or "requested"
         assertion = self.assertion()
@@ -633,14 +660,24 @@ class Simulation:
                 return f"signal {-code}"
         return f"exit code {code}"
 
+    def lose_power(self, cause: str) -> None:
+        """It is down, and its power is off: what boots next has lost all, its devices too"""
+        self.boot_kind = "power cycle"
+        boots.power_lost(self.log_dir / boots.STATE_FILE)
+        if self._model_process is not None:
+            end_group(self._model_process.pid)
+
     def go_down(self, asked: bool) -> str:
         """The deployment ends, or has: a reboot begins. `asked` is what a conductor that switches it
         off says; otherwise its exit code tells. Returns the cause."""
         self.down = True
         cause = self.cause_of_end()
-        if not asked and self.sim.returncode != boots.EXIT_CODE:
-            self.crashes += 1
-        self.boot_kind = boots.kind_of_end(self.log_dir / boots.STATE_FILE, self.sim.returncode)
+        if self._was_cut():
+            self.lose_power(cause)
+        else:
+            if not asked and self.sim.returncode != boots.EXIT_CODE:
+                self.crashes += 1
+            self.boot_kind = boots.kind_of_end(self.log_dir / boots.STATE_FILE, self.sim.returncode)
         if self._model_process is not None and self.boot_kind == "power cycle":
             end_group(self._model_process.pid)  # after a reset the devices go on, and serve the next boot
         self.on_change()
@@ -710,10 +747,16 @@ class Simulation:
                 # A boot that ended early may not have counted a tick yet
                 before["tick"] = max(before["tick"], self.boots[-1]["tick"])
                 tick = before["tick"] + boots.boot_ticks(self.reboot_settings["boot_ms"], period)
+                on_since = ended
+                while not self.powered():
+                    # Another computer has switched it off: its start-up begins when the power is back
+                    if self._stopping.wait(0.01):
+                        return
+                    on_since = time.monotonic()
                 if not before["stepped"] and not before["paused"] and period:
                     # Real time went on: the boot takes its time, and joins where the others have got to
                     rate = before["rate_micro"] / 1e6 or 1.0
-                    if self._stopping.wait(max(0.0, ended + down_ns / 1e9 / rate - time.monotonic())):
+                    if self._stopping.wait(max(0.0, on_since + down_ns / 1e9 / rate - time.monotonic())):
                         return
                     tick = before["tick"] + int((time.monotonic() - ended) * 1e9 * rate) // period
                 try:
@@ -1296,6 +1339,8 @@ class SystemSimulation:
         self.dictionary: Optional[Path] = None
         self.elements: Dict[str, Simulation] = {}
         self.reboot = dict(reboot or {})
+        self._power_stop = threading.Event()
+        self._power_watcher: Optional[threading.Thread] = None
         self._rebooting = threading.RLock()  # one element's reboot tells the others at a time
         self._stopping = False
         self._running = False  # everything has started
@@ -1443,6 +1488,9 @@ class SystemSimulation:
             self._wait_for_links()
             self._running = True
             self._write_run_file()
+            if self.feeds:
+                self._power_watcher = threading.Thread(target=self._watch_power, name="wsts-power", daemon=True)
+                self._power_watcher.start()
             self._merge_pending = bool(self.record_merged)
         except BaseException:
             self.stop()
@@ -1502,6 +1550,72 @@ class SystemSimulation:
         with self._rebooting:
             if self._running and not self._stopping:
                 write_run_file(self.log_dir, self.addresses())
+
+    @property
+    def feeds(self) -> Dict[str, Tuple[str, str]]:
+        """The elements whose power another one switches: name -> (that element, its supply)"""
+        return {element["name"]: (element["power"]["element"], element["power"]["supply"])
+                for element in self.description["elements"] if element.get("power")}
+
+    def _watch_power(self) -> None:
+        """In real time: switch off the computers whose power another one has cut, and let them boot when it is
+        back. In lockstep the conductor does this, between two instants."""
+        from .bridge import BridgeError, WstsBridge
+
+        feeds = self.feeds
+        on = {name: True for name in feeds}
+        cuts: Dict[str, int] = {}  # of the supply, as last seen
+        unswitched = {name: True for name in feeds}  # whether it is on while the computer that switches it is down
+        cut: Dict[str, object] = {}  # the process whose power was cut last
+        bridges: Dict[str, Tuple[int, WstsBridge]] = {}  # of the switching computers: the boot, and its bridge
+        counting: Dict[str, int] = {}  # the boot of each that `cuts` were counted in
+        for name in feeds:
+            self.elements[name].powered = functools.partial(on.__getitem__, name)
+
+        def status_of(feeder: str) -> Optional[dict]:
+            simulation = self.elements[feeder]
+            boot, bridge = bridges.get(feeder, (0, None))
+            if simulation.down or simulation.sim.poll() is not None:
+                return None
+            try:
+                if boot != simulation.boot:
+                    if bridge is not None:
+                        bridge.close()
+                    bridge = WstsBridge(simulation.bridge, connect_timeout=2, request_timeout=5)
+                    bridges[feeder] = (simulation.boot, bridge)
+                    if counting.get(feeder) != simulation.boot:
+                        counting[feeder] = simulation.boot
+                        cuts.update({name: 0 for name, (other, _) in feeds.items() if other == feeder})  # from its boot
+                return bridge.request("status")
+            except BridgeError:
+                if bridge is not None:
+                    bridge.close()
+                bridges.pop(feeder, None)  # asked again, over a new connection
+                return None
+
+        try:
+            while not self._power_stop.wait(0.02):
+                states = {feeder: status_of(feeder) for feeder in {feeder for feeder, _ in feeds.values()}}
+                for name, (feeder, supply) in feeds.items():
+                    simulation, state = self.elements[name], states[feeder]
+                    if simulation.lockstep:
+                        continue
+                    if state is None:
+                        if self.elements[feeder].down:
+                            on[name] = unswitched[name]
+                        counted = cuts.get(name, 0)
+                    else:
+                        on[name] = state.get(f"power.{supply}") != "off"
+                        unswitched[name] = bool(state.get(f"power_down.{supply}", True))
+                        counted = int(state.get(f"power_cuts.{supply}", 0))
+                    process = simulation.sim
+                    if (not on[name] and cut.get(name) is not process) or counted > cuts.get(name, 0):
+                        cut[name] = process
+                        simulation.cut_power(boots.POWER_CUT.format(feeder))
+                    cuts[name] = counted
+        finally:
+            for _, bridge in bridges.values():
+                bridge.close()
 
     def _tell_peers(self, name: str, state: str) -> None:
         """In real time: the elements linked to one that went down, or is up again, hear of it, and one that
@@ -1598,8 +1712,11 @@ class SystemSimulation:
 
     def stop(self) -> Dict[str, Optional[int]]:
         self._stopping = True
+        self._power_stop.set()
         for simulation in self.elements.values():
             simulation.end_reboots()
+        if self._power_watcher is not None:
+            self._power_watcher.join(20)
         self._pause_everything()
         codes = {name: simulation.stop() for name, simulation in reversed(list(self.elements.items()))}
         if self._merge_pending:

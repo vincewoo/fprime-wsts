@@ -111,6 +111,18 @@ def _links(report: dict) -> Dict[str, tuple]:
             for link in report.get("links") or []}
 
 
+#: What is compared of a supply (docs/user-guide/power.md)
+_SUPPLY = ("switch", "on_when", "settle_ms", "unpowered", "element", "devices")
+
+
+def _describe_supply(supply: tuple) -> str:
+    switch, on_when, settle_ms, unpowered, element, devices = supply
+    powers = f"computer {element}" if element else ", ".join(d["name"] for d in devices or [])
+    return (f"{powers}, " + (f"on while {switch} is {on_when}" if switch else "not switched by a pin")
+            + (f", settles in {settle_ms} ms" if settle_ms else "")
+            + (", jams its bus" if unpowered == "jams_bus" else ""))
+
+
 def _compare(area: str, old: Dict[str, Any], new: Dict[str, Any], describe: Callable[[Any], str] = str,
              decide_added: Callable[[str, Any], str] = lambda k, v: "",
              decide_removed: Callable[[str, Any], str] = lambda k, v: "") -> List[dict]:
@@ -278,6 +290,9 @@ def diff_reports(old: dict, new: dict) -> List[dict]:
     for key in sorted(set(before) | set(after)):
         if before.get(key) != after.get(key):
             changes.append(_change("reboot", "changed", key, f"{before.get(key)} -> {after.get(key)}"))
+    changes += _compare("power", _keyed(old.get("power"), "name", _SUPPLY), _keyed(new.get("power"), "name", _SUPPLY),
+                        _describe_supply,
+                        decide_added=lambda k, v: "a pin of flight software switches these devices: tests may do so too")
     changes += _compare("waits on the host",
                         {",".join(w.get("instances") or w.get("components") or []): ",".join(w.get("kinds", []))
                          for w in ot.get("waits_on_host", [])},
@@ -307,7 +322,8 @@ def diff_reports(old: dict, new: dict) -> List[dict]:
                         lambda v: "", decide_added=lambda k, v: "run check-host before building")
     covered = {"topology", "flight_toolchain", "bridge", "substitutions", "kept_hardware_instances", "models",
                "links", "skipped", "register_blocks", "simulators", "project_modules", "libraries", "stub_variants",
-               "testing_variants", "dictionary", "time", "reboot", "capacity", "warnings", "fidelity_notes",
+               "testing_variants", "dictionary", "time", "reboot", "power", "capacity",
+               "warnings", "fidelity_notes",
                "host_requirements", "_dir"}
     for key in sorted((set(old) | set(new)) - covered):
         if old.get(key) != new.get(key):

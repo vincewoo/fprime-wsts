@@ -13,6 +13,7 @@
 #include <Wsts/Core/Bus.hpp>
 #include <Wsts/Core/Control.hpp>
 #include <Wsts/Core/LinkRegistry.hpp>
+#include <Wsts/Core/Power.hpp>
 #include <WstsAdapted/SimTelemetry/SimTelemetryComponentAc.hpp>
 
 namespace WstsAdapted {
@@ -92,6 +93,22 @@ class SimTelemetry final : public SimTelemetryComponentBase {
             m_last[3][1] = t.bytesToFlight;
         }
         {
+            const auto found = traffic.find("imuPower");
+            const Wsts::EndpointTraffic t = (found == traffic.end()) ? Wsts::EndpointTraffic() : found->second;
+            this->tlmWrite_imuPower_FromFlight(t.toDevice);
+            this->tlmWrite_imuPower_ToFlight(t.toFlight);
+            this->tlmWrite_imuPower_BytesOut(t.bytesToDevice);
+            this->tlmWrite_imuPower_BytesIn(t.bytesToFlight);
+            this->tlmWrite_imuPower_Errors(t.errors);
+            this->tlmWrite_imuPower_Unanswered(t.unanswered);
+            if (seconds > 0.0) {
+                this->tlmWrite_imuPower_RateOut(rate(t.bytesToDevice, m_last[4][0], seconds));
+                this->tlmWrite_imuPower_RateIn(rate(t.bytesToFlight, m_last[4][1], seconds));
+            }
+            m_last[4][0] = t.bytesToDevice;
+            m_last[4][1] = t.bytesToFlight;
+        }
+        {
             const auto found = traffic.find("sensorUart");
             const Wsts::EndpointTraffic t = (found == traffic.end()) ? Wsts::EndpointTraffic() : found->second;
             this->tlmWrite_sensorUart_FromFlight(t.toDevice);
@@ -101,11 +118,11 @@ class SimTelemetry final : public SimTelemetryComponentBase {
             this->tlmWrite_sensorUart_Errors(t.errors);
             this->tlmWrite_sensorUart_Unanswered(t.unanswered);
             if (seconds > 0.0) {
-                this->tlmWrite_sensorUart_RateOut(rate(t.bytesToDevice, m_last[4][0], seconds));
-                this->tlmWrite_sensorUart_RateIn(rate(t.bytesToFlight, m_last[4][1], seconds));
+                this->tlmWrite_sensorUart_RateOut(rate(t.bytesToDevice, m_last[5][0], seconds));
+                this->tlmWrite_sensorUart_RateIn(rate(t.bytesToFlight, m_last[5][1], seconds));
             }
-            m_last[4][0] = t.bytesToDevice;
-            m_last[4][1] = t.bytesToFlight;
+            m_last[5][0] = t.bytesToDevice;
+            m_last[5][1] = t.bytesToFlight;
         }
         {
             const auto found = traffic.find("spiBus");
@@ -117,11 +134,11 @@ class SimTelemetry final : public SimTelemetryComponentBase {
             this->tlmWrite_spiBus_Errors(t.errors);
             this->tlmWrite_spiBus_Unanswered(t.unanswered);
             if (seconds > 0.0) {
-                this->tlmWrite_spiBus_RateOut(rate(t.bytesToDevice, m_last[5][0], seconds));
-                this->tlmWrite_spiBus_RateIn(rate(t.bytesToFlight, m_last[5][1], seconds));
+                this->tlmWrite_spiBus_RateOut(rate(t.bytesToDevice, m_last[6][0], seconds));
+                this->tlmWrite_spiBus_RateIn(rate(t.bytesToFlight, m_last[6][1], seconds));
             }
-            m_last[5][0] = t.bytesToDevice;
-            m_last[5][1] = t.bytesToFlight;
+            m_last[6][0] = t.bytesToDevice;
+            m_last[6][1] = t.bytesToFlight;
         }
         {
             const auto found = traffic.find("spw");
@@ -133,11 +150,11 @@ class SimTelemetry final : public SimTelemetryComponentBase {
             this->tlmWrite_spw_Errors(t.errors);
             this->tlmWrite_spw_Unanswered(t.unanswered);
             if (seconds > 0.0) {
-                this->tlmWrite_spw_RateOut(rate(t.bytesToDevice, m_last[6][0], seconds));
-                this->tlmWrite_spw_RateIn(rate(t.bytesToFlight, m_last[6][1], seconds));
+                this->tlmWrite_spw_RateOut(rate(t.bytesToDevice, m_last[7][0], seconds));
+                this->tlmWrite_spw_RateIn(rate(t.bytesToFlight, m_last[7][1], seconds));
             }
-            m_last[6][0] = t.bytesToDevice;
-            m_last[6][1] = t.bytesToFlight;
+            m_last[7][0] = t.bytesToDevice;
+            m_last[7][1] = t.bytesToFlight;
         }
         {
             const auto found = traffic.find("switchPin");
@@ -149,11 +166,11 @@ class SimTelemetry final : public SimTelemetryComponentBase {
             this->tlmWrite_switchPin_Errors(t.errors);
             this->tlmWrite_switchPin_Unanswered(t.unanswered);
             if (seconds > 0.0) {
-                this->tlmWrite_switchPin_RateOut(rate(t.bytesToDevice, m_last[7][0], seconds));
-                this->tlmWrite_switchPin_RateIn(rate(t.bytesToFlight, m_last[7][1], seconds));
+                this->tlmWrite_switchPin_RateOut(rate(t.bytesToDevice, m_last[8][0], seconds));
+                this->tlmWrite_switchPin_RateIn(rate(t.bytesToFlight, m_last[8][1], seconds));
             }
-            m_last[7][0] = t.bytesToDevice;
-            m_last[7][1] = t.bytesToFlight;
+            m_last[8][0] = t.bytesToDevice;
+            m_last[8][1] = t.bytesToFlight;
         }
         {
             const auto found = traffic.find("watchdogPin");
@@ -165,11 +182,11 @@ class SimTelemetry final : public SimTelemetryComponentBase {
             this->tlmWrite_watchdogPin_Errors(t.errors);
             this->tlmWrite_watchdogPin_Unanswered(t.unanswered);
             if (seconds > 0.0) {
-                this->tlmWrite_watchdogPin_RateOut(rate(t.bytesToDevice, m_last[8][0], seconds));
-                this->tlmWrite_watchdogPin_RateIn(rate(t.bytesToFlight, m_last[8][1], seconds));
+                this->tlmWrite_watchdogPin_RateOut(rate(t.bytesToDevice, m_last[9][0], seconds));
+                this->tlmWrite_watchdogPin_RateIn(rate(t.bytesToFlight, m_last[9][1], seconds));
             }
-            m_last[8][0] = t.bytesToDevice;
-            m_last[8][1] = t.bytesToFlight;
+            m_last[9][0] = t.bytesToDevice;
+            m_last[9][1] = t.bytesToFlight;
         }
         const Wsts::SimStatus status = Wsts::Control::get().status();
         this->tlmWrite_SimSeconds(status.simSeconds);
@@ -192,6 +209,10 @@ class SimTelemetry final : public SimTelemetryComponentBase {
                 this->tlmWrite_hub_Up(link->isUp());
             }
         }
+        Wsts::Power::State power = Wsts::Power::State::OFF;
+        if (Wsts::Power::get().state("imuRail", power)) {
+            this->tlmWrite_imuRail_Powered(power == Wsts::Power::State::ON);
+        }
         m_lastNs = now;
         m_published = true;
     }
@@ -204,7 +225,7 @@ class SimTelemetry final : public SimTelemetryComponentBase {
     bool m_published = false;
     std::uint64_t m_lastNs = 0;
     std::chrono::steady_clock::time_point m_lastWall;
-    std::array<std::array<std::uint64_t, 2>, 9> m_last{};
+    std::array<std::array<std::uint64_t, 2>, 10> m_last{};
 };
 
 }  // namespace WstsAdapted

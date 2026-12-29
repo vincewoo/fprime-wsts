@@ -5,6 +5,7 @@
 #include <Wsts/Core/Control.hpp>
 #include <Wsts/Core/Runtime.hpp>
 #include <Wsts/Core/Link.hpp>
+#include <Wsts/Core/Power.hpp>
 #include <Cdh/Top/CdhTopologyAc.hpp>
 
 namespace {
@@ -26,6 +27,7 @@ void setup() {
     // ::Cdh::chronoTime: SensorSim.SimTime does not use the bus
     ::Cdh::hubDriver.wstsBind("hubDriver", "");
     ::Cdh::vxTimer.wstsBind("vxTimer", "mode=thread tick_hz=60");
+    ::Cdh::payloadOff.wstsBind("payloadOff", "");
     ::SensorLink::uart.wstsBind("uart", "");
 
     // Simulator components: each adapter is the device on its endpoint
@@ -46,6 +48,12 @@ void setup() {
 
     // The simulation's own telemetry: bus traffic, timing, links
     Wsts::Control::get().addTelemetrySource([] { ::Cdh::wstsTlm.wstsPublish(); });
+
+    // Switched power (docs/user-guide/power.md)
+    {
+        Wsts::Power& power = Wsts::Power::get();
+        power.addSupply("payload", "payloadOff", false, 0);
+    }
 
     // Tasks of the simulation: a slowed task of flight software does not hold them up
     Wsts::Control::get().addSimulationTask("SensorSim.sensorSim");

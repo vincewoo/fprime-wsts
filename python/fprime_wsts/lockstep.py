@@ -43,8 +43,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
+from . import boots
 from .boots import STAYS_SET
-from .bridge import BridgeError, ConnectionLost, WstsBridge, link_traffic
+from .bridge import BridgeError, ConnectionLost, WstsBridge, link_traffic, power_status
 from .fpp import WstsError
 
 #: Wall-clock seconds an element may take over one instant before the conductor gives up.
@@ -70,10 +71,11 @@ class Stuck(LockstepError):
 class Down:
     """A computer that is down, on its way to its next boot"""
     cause: str
-    boot_ns: int  # the simulated time at which its start-up runs
+    boot_ns: Optional[int]  # the simulated time at which its start-up runs; None while its power is off
     period_ns: int  # of its ticks
     #: What was set on it meanwhile (boots.STAYS_SET), each with the time it was
     waiting: List[Tuple[int, dict]] = field(default_factory=list)
+    unpowered: bool = False  # another computer has cut its power
 
 
 def _seconds_to_ns(seconds: float) -> int:
@@ -176,6 +178,12 @@ class Conductor:
             self.ends.append((name, link["b"]["element"], link["a"]["element"]))
         self.state: Dict[str, dict] = {}  # of the elements that are up
         self.down: Dict[str, Down] = {}
+        # Computers that another one switches (docs/user-guide/power.md): element -> (that one, its supply)
+        self.feeds: Dict[str, Tuple[str, str]] = {
+            element["name"]: (element["power"]["element"], element["power"]["supply"])
+            for element in self.system.description["elements"] if element.get("power")}
+        self._cuts: Dict[str, int] = {}  # how often each has been switched off, as far as this conductor has acted on it
+        self._unswitched: Dict[str, bool] = {}  # whether it has power while the computer that switches it is down
         self._time_ns = 0  # of the last instant this conductor took
         self.instants = 0  # instants taken by this conductor
         self.exchange_in_grant = exchange_in_grant
@@ -346,30 +354,76 @@ class Conductor:
         return found
 
     def turn_over(self, until_ns: Optional[int] = None) -> None:
-        """Between two instants: switch off the elements that were asked to reboot, and start those whose
-        boot time is up before the next instant (and not after `until_ns`)"""
+        """Between two instants: switch off the elements that were asked to reboot or whose power another one
+        has cut, and start those whose boot time is up before the next instant (and not after `until_ns`)"""
         for name in self.up():
             if self.state[name].get("reboot"):
                 self._power_off(name)
+        self._switch_power()
         while self.down:
-            name = min(self.down, key=lambda element: self.down[element].boot_ns)
+            waiting = [name for name in self.down if self.down[name].boot_ns is not None]
+            if not waiting:
+                break
+            name = min(waiting, key=lambda element: self.down[element].boot_ns)
             boot_ns = self.down[name].boot_ns
             if boot_ns >= self.next_instant()[0] or (until_ns is not None and boot_ns > until_ns):
                 break
             self._boot(name, boot_ns)
+            self._switch_power()  # one that switches others has set its pins
 
-    def _power_off(self, name: str) -> None:
+    def _supply(self, name: str) -> Tuple[bool, int]:
+        """Whether the computer that switches an element has its power on, and how often it has been off"""
+        feeder, supply = self.feeds[name]
+        if feeder in self.down:
+            return self._unswitched.get(name, True), self._cuts.get(name, 0)
+        state = self.state[feeder]
+        return state.get("power", {}).get(supply) != "off", int(state.get(f"power_cuts.{supply}", 0))
+
+    def _switch_power(self) -> None:
+        """Take the power from the elements that another one has switched off, and start the boot time of those
+        it has switched on again"""
+        settled = False
+        while not settled:  # one that goes down may have switched others
+            settled = True
+            for name in self.feeds:
+                on, cuts = self._supply(name)
+                cut = cuts > self._cuts.setdefault(name, cuts)
+                self._cuts[name] = cuts
+                if name not in self.down:
+                    if on and not cut:
+                        continue
+                    self._power_off(name, boots.POWER_CUT.format(self.feeds[name][0]))
+                    settled = False
+                down = self.down[name]
+                if cut or not on:
+                    if down.boot_ns is not None and not down.unpowered:
+                        # Down already, for a reboot that left its devices on
+                        down.unpowered = True
+                        down.cause = boots.POWER_CUT.format(self.feeds[name][0])
+                        self._supervisor(name).lose_power(down.cause)
+                    down.boot_ns = None
+                if on and down.boot_ns is None:
+                    boot_ms = self._supervisor(name).reboot_settings["boot_ms"]
+                    down.boot_ns = self.time_ns + _seconds_to_ns(boot_ms / 1000)
+
+    def _power_off(self, name: str, cut: Optional[str] = None) -> None:
+        """`cut`: its power was cut, and why; otherwise it was asked to reboot, and says itself how"""
         simulation = self._supervisor(name)
-        simulation.down = True  # its process is about to end, and that is not the end of the run
-        try:
-            self.bridges[name].submit("power_off")
-        except BridgeError:
-            pass
-        try:
-            simulation.sim.wait(5)
-        except subprocess.TimeoutExpired:
-            simulation.sim.kill()
+        if cut is not None:
+            simulation.cut_power(cut)
+            simulation.down = True
+        else:
+            simulation.down = True  # its process is about to end, and that is not the end of the run
+            try:
+                self.bridges[name].submit("power_off")
+            except BridgeError:
+                pass
+            try:
+                simulation.sim.wait(5)
+            except subprocess.TimeoutExpired:
+                simulation.sim.kill()
         self._went_down(name, simulation, simulation.go_down(asked=True), self.time_ns)
+        self.down[name].unpowered = cut is not None
         self._link_peers(name, "down")
 
     def _crashed(self, lost: List[Tuple[str, BridgeError]], at: int) -> None:
@@ -393,6 +447,10 @@ class Conductor:
 
     def _went_down(self, name: str, simulation, cause: str, at: int) -> None:
         last = self.state.pop(name)
+        for fed, (feeder, supply) in self.feeds.items():
+            if feeder == name:
+                self._unswitched[fed] = bool(last.get(f"power_down.{supply}", True))
+                self._cuts[fed] = 0  # it counts from its boot
         self.answers.pop(name, None)
         self.down[name] = Down(cause, at + _seconds_to_ns(simulation.reboot_settings["boot_ms"] / 1000),
                                int(last["tick_period_ns"]))
@@ -578,7 +636,7 @@ class Conductor:
         lost = []
         for name, (request, queries) in pending.items():
             try:
-                answer = link_traffic(request.result(INSTANT_LIMIT + 5))
+                answer = power_status(link_traffic(request.result(INSTANT_LIMIT + 5)))
             except ConnectionLost as error:
                 lost.append((name, error))
                 continue

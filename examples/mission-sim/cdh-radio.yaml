@@ -69,6 +69,9 @@ substitute:
   - instance: chronoTime
     with: SensorSim.SimTime
     endpoint: none
+  # The board's GPIO driver is the project's own, written to F Prime's GPIO interface
+  - instance: payloadOff
+    with: Wsts.SimGpio
   - instance: comDriver
     with: Wsts.SimByteStream
     endpoint: radio

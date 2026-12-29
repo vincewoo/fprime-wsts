@@ -158,6 +158,7 @@ add_fprime_subdirectory("${WSTS_FLIGHT_PROJECT}/Components/Imager")
 add_fprime_subdirectory("${WSTS_FLIGHT_PROJECT}/Components/ImuManager")
 add_fprime_subdirectory("${WSTS_FLIGHT_PROJECT}/Components/Instrument")
 add_fprime_subdirectory("${WSTS_FLIGHT_PROJECT}/Components/PowerMonitor")
+add_fprime_subdirectory("${WSTS_FLIGHT_PROJECT}/Components/PowerSwitch")
 add_fprime_subdirectory("${WSTS_FLIGHT_PROJECT}/Components/SunSensor")
 add_fprime_subdirectory("${WSTS_FLIGHT_PROJECT}/Components/Watchdog")
 

@@ -35,6 +35,30 @@ module WstsAdapted {
     @ hubDriver: Bytes received or read back per simulated second
     telemetry hubDriver_RateIn: F32
 
+    @ payloadOff: Transactions flight software made: sends, reads, writes, transfers, pin writes
+    telemetry payloadOff_FromFlight: U64
+
+    @ payloadOff: What reached flight software unasked: received bytes, input levels, interrupts
+    telemetry payloadOff_ToFlight: U64
+
+    @ payloadOff: Bytes sent, written or shifted out
+    telemetry payloadOff_BytesOut: U64
+
+    @ payloadOff: Bytes received or read back
+    telemetry payloadOff_BytesIn: U64
+
+    @ payloadOff: Transactions that returned an error status
+    telemetry payloadOff_Errors: U64
+
+    @ payloadOff: Transactions nothing answered: no device, none at the address or offset
+    telemetry payloadOff_Unanswered: U64
+
+    @ payloadOff: Bytes sent, written or shifted out per simulated second
+    telemetry payloadOff_RateOut: F32
+
+    @ payloadOff: Bytes received or read back per simulated second
+    telemetry payloadOff_RateIn: F32
+
     @ uart: Transactions flight software made: sends, reads, writes, transfers, pin writes
     telemetry uart_FromFlight: U64
 
@@ -79,6 +103,9 @@ module WstsAdapted {
 
     @ Link hub: The other element is connected
     telemetry hub_Up: bool
+
+    @ Supply payload: it is on, and what it powers answers
+    telemetry payload_Powered: bool
 
   }
 

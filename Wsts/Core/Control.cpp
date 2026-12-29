@@ -8,6 +8,7 @@
 #include <Wsts/Core/Boot.hpp>
 #include <Wsts/Core/Clock.hpp>
 #include <Wsts/Core/LastCall.hpp>
+#include <Wsts/Core/Power.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -29,7 +30,7 @@ const char* const EVENT_NAMES[] = {
     "paused",           "resumed",           "rate_set",         "fault_armed",      "fault_triggered",
     "fault_expired",    "faults_cleared",    "scenario_loaded",  "scenario_started", "scenario_completed",
     "scenario_stopped", "scenario_error",    "record_started",   "record_stopped",   "injected",
-    "action_failed",    "log",               "booted",           "unanswered",
+    "action_failed",    "log",               "booted",           "unanswered",       "power",
 };
 
 const char* const SCENARIO_STATE_NAMES[] = {"idle", "loaded", "running", "completed", "failed"};
@@ -48,7 +49,8 @@ std::string resolvePath(const std::string& path) {
 //! Whether an action sets something outside the computer that a reboot does not change: the next
 //! boot applies it again. Faults are kept by themselves (Control::keepFaults), since they wear off
 bool staysSet(const std::string& op) {
-    return op == "gpio_force" || op == "model_set" || op == "i2c_reg_set" || op == "reg_set";
+    return op == "gpio_force" || op == "model_set" || op == "i2c_reg_set" || op == "reg_set" ||
+           op == "power_set";
 }
 
 //! The tick thread is applying scenario steps inside a tick (Control::scenarioRun)
@@ -237,6 +239,7 @@ void Control::reset() {
     m_tickPeriodNs.store(0);
     m_measuredPeriodNs.store(0);
     m_lastTickValid = false;
+    Power::get().reset();
     Bus::get().reset();
     Bus::get().setObserver(this);
 }
@@ -292,6 +295,7 @@ void Control::onTick() {
 
     this->scenarioRun();
 
+    Power::get().onTick();
     std::vector<Model*> models;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -300,7 +304,9 @@ void Control::onTick() {
         }
     }
     for (Model* model : models) {
-        model->onTick(tick);
+        if (Power::get().powered(model)) {
+            model->onTick(tick);
+        }
     }
     this->notifyListeners(false);
     this->grantClocks();
@@ -341,15 +347,19 @@ void Control::saveRun() {
 
 void Control::keepAction(const JsonObj& action) {
     const std::string op = action.str("op");
-    // What a plant sets, or the ground, comes again by itself
-    if (!Boot::get().supervised() || !staysSet(op) || action.has("via")) {
+    if (!staysSet(op) || !(Boot::get().supervised() || Power::get().any())) {
         return;
     }
     std::string key = op;
-    for (const char* field : {"endpoint", "model", "key", "addr", "reg", "offset"}) {
+    for (const char* field : {"endpoint", "model", "key", "addr", "reg", "offset", "supply"}) {
         if (action.has(field)) {
             key += "|" + action.str(field);
         }
+    }
+    Power::get().keepAction(key, action);
+    // What a plant sets, or the ground, comes again by itself
+    if (!Boot::get().supervised() || action.has("via")) {
+        return;
     }
     JsonObj kept = action;
     kept.remove("id");
@@ -489,7 +499,12 @@ void Control::restoreDevices() {
     }
     std::string kept;
     std::string afresh;
+    std::string off;
     for (const auto& entry : this->models()) {
+        if (Power::get().unpowered(entry.first)) {
+            off += (off.empty() ? "" : ", ") + entry.first;  // its supply's pin fell with the computer
+            continue;
+        }
         const auto found = boot.devices().find(entry.first);
         if (found == boot.devices().end()) {
             afresh += (afresh.empty() ? "" : ", ") + entry.first;
@@ -500,6 +515,10 @@ void Control::restoreDevices() {
     }
     if (!kept.empty()) {
         std::fprintf(stderr, "[WSTS] boot %llu: devices that kept what they held: %s\n", number, kept.c_str());
+    }
+    if (!off.empty()) {
+        std::fprintf(stderr, "[WSTS] boot %llu: devices that lost their power, since the computer's pins fell: %s\n",
+                     number, off.c_str());
     }
     if (!afresh.empty()) {
         std::fprintf(stderr, "[WSTS] boot %llu: devices that start afresh, though the reset left them powered (their "
@@ -1668,6 +1687,14 @@ void Control::onRecord(const Record& record) {
     this->recordLine(line);
 }
 
+void Control::onPin(const std::string& endpoint, bool level) {
+    Power::get().onPin(endpoint, level);
+}
+
+void Control::powerSwitched(const std::string& supply, bool on, const std::string& why) {
+    this->post(SimEvent::POWER, supply, why, on ? 1 : 0);
+}
+
 void Control::onFaultHit(const Fault& fault, bool first, bool expired) {
     // Report the first application only: a persistent fault on a polled bus would otherwise
     // produce an event per transaction. The running total is in telemetry.
@@ -1911,6 +1938,12 @@ bool Control::dispatch(const JsonObj& action, std::string& error) {
         this->requestReboot(action.flag("reset") ? BootKind::RESET : BootKind::POWER_CYCLE,
                             action.str("cause", "requested"));
         return true;
+    }
+    if (op == "power_set") {
+        return Power::get().set(action.str("supply"), action.str("state"), error);
+    }
+    if (op == "power_feed") {
+        return Power::get().feed(action.str("supply"), action.flag("on"), error);
     }
     if (op == "log") {
         this->post(SimEvent::LOG, "", action.str("text"));

@@ -52,7 +52,8 @@ SPEC_KEYS = {"name", "params", "step", "inputs", "outputs", *KINDS}
 #: Where an input is read from, and what each needs besides `element`
 INPUT_TARGETS = {"gpio": (), "model": ("key",), "register": ("offset",)}
 #: Where an output is written to
-OUTPUT_TARGETS = {"gpio": (), "model": ("key",), "register": ("offset",), "i2c": ("addr", "reg"), "bytes": ()}
+OUTPUT_TARGETS = {"gpio": (), "model": ("key",), "register": ("offset",), "i2c": ("addr", "reg"), "bytes": (),
+                  "supply": ()}
 INPUT_TRANSFORMS = {"scale", "add"}
 OUTPUT_TRANSFORMS = {"scale", "add", "round", "format", "above", "below", "hysteresis"}
 #: An output is a whole number for these targets: `round` is implied
@@ -149,6 +150,9 @@ def _mapping(where: str, entry, targets: Dict[str, tuple], transforms: set, elem
                     from None
     if target == "bytes" and "format" not in mapping:
         raise DynamicsError(f"{where}: bytes needs 'format': the text sent, e.g. \"$TEMP,{{:.1f}}\\n\"")
+    if target == "supply" and "format" in mapping:
+        raise DynamicsError(f"{where}: a supply is on or off, by a threshold ('above' or 'below') or while the output is "
+                            "not 0: it takes no 'format'")
     return mapping
 
 
@@ -286,6 +290,11 @@ def check_targets(specs: List[dict], where: str, reports: Dict[Optional[str], di
                         raise DynamicsError(f"{at}: no model '{mapping['model']}'"
                                             + (f" on element {mapping['element']}" if mapping.get("element") else "")
                                             + f" (models: {', '.join(sorted(models)) or 'none'})")
+                    supplies = sorted(supply["name"] for supply in report.get("power", []))
+                    if "supply" in mapping and mapping["supply"] not in supplies:
+                        raise DynamicsError(f"{at}: no supply '{mapping['supply']}'"
+                                            + (f" on element {mapping['element']}" if mapping.get("element") else "")
+                                            + f" (power: {', '.join(supplies) or 'none'})")
                     for target in ("gpio", "register", "i2c", "bytes"):
                         if target in mapping and mapping[target] not in endpoints:
                             raise DynamicsError(f"{at}: no endpoint '{mapping[target]}'"
@@ -450,7 +459,7 @@ class Output:
                 limit = mapping["below"] + (band if self.level else 0.0)
                 self.level = value < limit
             value = self.level
-        if self.target == "gpio":
+        if self.target in ("gpio", "supply"):
             return bool(value)
         if isinstance(value, bool):
             value = 1 if value else 0
@@ -474,6 +483,8 @@ class Output:
         if self.target == "i2c":
             return {"op": "i2c_reg_set", "endpoint": mapping["i2c"], "addr": int(mapping["addr"]),
                     "reg": int(mapping["reg"]), "value": int(converted) & 0xFF}
+        if self.target == "supply":
+            return {"op": "power_feed", "supply": mapping["supply"], "on": converted}
         return {"op": "inject_bytes", "endpoint": mapping["bytes"], "text": str(converted)}
 
 

@@ -226,6 +226,11 @@ void RegisterMapI2c::restore(const JsonObj& state) {
     m_pointer = static_cast<std::uint8_t>(state.num("pointer"));
 }
 
+void RegisterMapI2c::onPower(bool on) {
+    (void)on;
+    this->update(Control::get().elapsedNs());  // a signal's value is of now, not of the set-up
+}
+
 std::uint8_t RegisterMapI2c::peekRegister(std::uint8_t reg) {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_registers[reg];
@@ -310,6 +315,9 @@ bool RegisterFile::save(JsonObj& state) {
 
 void RegisterFile::restore(const JsonObj& state) {
     std::lock_guard<std::mutex> lock(m_mutex);
+    for (auto& entry : m_registers) {
+        entry.second.value = entry.second.reset;  // one that `state` has not came to be after it
+    }
     for (const std::string& key : state.keys()) {
         std::uint64_t offset = 0;
         if (parseUInt(key, offset)) {
@@ -324,6 +332,14 @@ void RegisterFile::onBoot(BootKind kind) {
         this->find(m_bootRegister, true)->value = static_cast<std::uint32_t>(kind);
     }
     m_watchdog.start(Control::get().elapsedNs());
+}
+
+void RegisterFile::onPower(bool on) {
+    this->update(Control::get().elapsedNs());
+    if (on) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_watchdog.start(Control::get().elapsedNs());
+    }
 }
 
 void RegisterFile::setBits(std::uint64_t offset, std::uint32_t bits) {
@@ -644,6 +660,11 @@ void RmapTarget::restore(const JsonObj& state) {
     }
     m_commands.store(state.unum("commands"));
     m_discarded.store(state.unum("discarded"));
+}
+
+void RmapTarget::onPower(bool on) {
+    (void)on;
+    this->storeSignals(Control::get().elapsedNs());
 }
 
 bool RmapTarget::get(const std::string& key, std::string& value) {

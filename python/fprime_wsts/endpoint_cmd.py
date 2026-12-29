@@ -16,7 +16,9 @@ of a system, where two definitions of one type name conflict):
   interrupts of each register endpoint (FAULT_SET, FAULT_CLEAR);
 - `<Deployment>ByteStreams` (INJECT_BYTES, INJECT_TEXT), `<Deployment>PacketEndpoints`
   (INJECT_PACKET), `<Deployment>GpioPins` (GPIO_FORCE), `<Deployment>I2cBuses` (I2C_REG_SET),
-  `<Deployment>RegisterBlocks` (REG_SET, IRQ_RAISE).
+  `<Deployment>RegisterBlocks` (REG_SET, IRQ_RAISE);
+- `<Deployment>Supplies` (POWER_SET): the supplies of the manifest's `power` section, which are not
+  endpoints, but are named by a command as they are.
 
 A command is there only where the deployment has an endpoint it acts on: an enumeration has at
 least one constant. `FAULT_CLEAR_ALL` takes the place of `FAULT_CLEAR *`.
@@ -27,7 +29,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from . import model_cmd
 from .registers import ADAPTED_MODULE
@@ -48,12 +50,13 @@ ENUMS = [
     ("gpio", "GpioPins", {"gpio"}, "GPIO endpoints"),
     ("i2c", "I2cBuses", {"i2c"}, "I2C endpoints"),
     ("register", "RegisterBlocks", {"register"}, "register endpoints"),
+    ("power", "Supplies", set(), "supplies"),
 ]
 
 #: Commands that name an endpoint: (name, opcode, role of the endpoint's enumeration or None, the
 #: other FPP parameters, description, C++ that builds the action from `endpointName` and the rest).
 #: Opcodes are those of the commands for another element (forward.py), which adds MODEL_SET (0x00),
-#: SIM_PAUSE (0x09) and SIM_RESUME (0x0A).
+#: SIM_PAUSE (0x09), SIM_RESUME (0x0A) and SIM_REBOOT (0x0D).
 COMMANDS = [
     ("FAULT_SET", 0x01, "fault",
      "kind: Wsts.SimFaultKind, direction: Wsts.SimFaultDir, arg: U32, count: U32, ticks: U32",
@@ -85,7 +88,17 @@ COMMANDS = [
      ['action.set("op", "inject_packet").set("endpoint", endpointName).set("data", data.toChar());']),
     ("FAULT_CLEAR_ALL", 0x0C, None, "", "Remove every fault",
      ['action.set("op", "fault_clear").set("endpoint", "*");']),
+    ("POWER_SET", 0x0E, "power", "$state: Wsts.SimPowerState", "Switch a supply, whatever the pin that switches it says",
+     ['action.set("op", "power_set").set("supply", supplyName);',
+      'action.set("state", (state.e == Wsts::SimPowerState::ON) ? "on"',
+      '                    : (state.e == Wsts::SimPowerState::OFF) ? "off"',
+      '                                                            : "auto");']),
 ]
+
+
+def argument(role: str) -> str:
+    """The parameter that names what a command of this role acts on"""
+    return "supply" if role == "power" else "endpoint"
 
 #: C++ types of the FPP parameter types, as a handler takes them
 CPP_PARAM = {
@@ -121,7 +134,7 @@ class Plan:
             enum = self.enums.get(role)
             if enum is None:
                 continue
-            first = f"endpoint: {enum.name}"
+            first = f"{argument(role)}: {enum.name}"
             found.append((name, opcode, role, f"{first}, {params}" if params else first, description, cpp))
         return found
 
@@ -134,9 +147,9 @@ def type_prefix(deployment: str) -> str:
     return re.sub(r"[^A-Za-z0-9_]", "_", deployment)
 
 
-def plan(deployment: str, endpoints: Dict[str, str]) -> Plan:
+def plan(deployment: str, endpoints: Dict[str, str], supplies: Iterable[str] = ()) -> Plan:
     """The enumerations of a deployment's endpoints (name -> kind: bytestream, packet, gpio, i2c,
-    spi, register, other). Raises ValueError when two would have the same constant."""
+    spi, register, other) and of its supplies. Raises ValueError when two would have the same constant."""
     found = Plan(deployment)
     prefix = type_prefix(deployment)
     for role, suffix, kinds, what in ENUMS:
@@ -146,6 +159,8 @@ def plan(deployment: str, endpoints: Dict[str, str]) -> Plan:
                 targets.append(name)
                 if endpoints[name] == "register":
                     targets.append(f"{name}:irq")
+        elif role == "power":
+            targets = sorted(supplies)
         else:
             targets = sorted(name for name, kind in endpoints.items() if kind in kinds)
         if not targets:
@@ -155,8 +170,8 @@ def plan(deployment: str, endpoints: Dict[str, str]) -> Plan:
         for target in targets:
             cpp = model_cmd.constant(target)
             if cpp in seen:
-                raise ValueError(f"endpoints '{seen[cpp]}' and '{target}' would both be {cpp} in {enum.name}: "
-                                 "endpoint names that differ only in characters other than letters, digits and _ "
+                raise ValueError(f"{'supplies' if role == 'power' else 'endpoints'} '{seen[cpp]}' and '{target}' would both be {cpp} in {enum.name}: "
+                                 "names that differ only in characters other than letters, digits and _ "
                                  "are not told apart")
             seen[cpp] = target
             enum.constants.append(cpp)
@@ -222,7 +237,7 @@ def lookup(argument: str, names: List[str], variable: str) -> List[str]:
 
 def action_lines(found: Plan, role: Optional[str], cpp: List[str]) -> List[str]:
     """C++ of a handler up to the action, built in `action`"""
-    lines = lookup("endpoint", found.enums[role].targets, "endpointName") if role else []
+    lines = lookup(argument(role), found.enums[role].targets, f"{argument(role)}Name") if role else []
     return lines + ["Wsts::JsonObj action;", *cpp]
 
 

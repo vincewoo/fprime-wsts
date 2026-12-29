@@ -81,6 +81,9 @@ module Cdh {
   @ The computer's heartbeat: a watchdog, a semaphore and a task of the VxWorks kernel
   instance heartbeat: Cdh.Heartbeat base id 0x10015000
 
+  @ The power of the payload computer
+  instance payloadSwitch: Components.PowerSwitch base id 0x1001D000
+
   # ----------------------------------------------------------------------
   # Hardware and operating system interfaces
   # ----------------------------------------------------------------------
@@ -93,6 +96,10 @@ module Cdh {
 
   @ Watchdog timer that drives the rate groups from interrupt context
   instance vxTimer: VxWorksSvc.VxWatchDogTimer base id 0x10022000
+
+  @ Cuts the power of the payload computer while it is high: a computer that is starting, or
+  @ is down, leaves it low and the payload computer on
+  instance payloadOff: Cdh.BoardGpio base id 0x10023000
 
   # The serial sensor's driver is not here: it is inside the SensorLink subtopology of
   # lib/sensor-lib

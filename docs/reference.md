@@ -176,6 +176,13 @@ reboot:                          # how the computer reboots (docs/user-guide/reb
   boot_ms: 1000                  # simulated milliseconds from going down to the start-up of flight software
   clock: keeps                   # flight software's clock has kept going; epoch: it starts again
   max_boots: 10                  # with on_exit: reboot, crashes before the run stops and reports a boot loop
+power:                           # supplies that are switched during a run (docs/user-guide/power.md)
+  - name: imuRail                # required: letters, digits, _ and -
+    switch: imuPower             # the GPIO endpoint flight software switches it with; default: none, it is on
+    on_when: high                # the level of that pin at which it is on: high (default) or low
+    settle_ms: 50                # simulated milliseconds from power to the devices' answers; default 0
+    devices: [imu]               # required: models, bus devices (`devices`) or endpoints
+    unpowered: absent            # or jams_bus: off, its I2C devices hold the bus and nothing on it answers
 
 catalogs: [wsts-catalog.yaml]    # project surrogate catalogs, searched before the built-in one
 sources:
@@ -671,6 +678,7 @@ dynamics:
 | `model: <name>`, `key` | `model_get`: a number where the text is one, else the text | `model_set` of the value as text |
 | `register: <endpoint>`, `offset` | `reg_get`: the register, without a flight read | `reg_set`, a whole number |
 | `i2c: <endpoint>`, `addr`, `reg` | | `i2c_reg_set`, a byte |
+| `supply: <name>` | | `power_feed`: whether a [supply](user-guide/power.md) has anything to give, by a threshold or a truth value |
 | `bytes: <endpoint>`, `format` | | `inject_bytes` of the formatted text, when it changes |
 
 Transforms, in this order: `scale` and `add` (value × scale + add); for an output then a
@@ -844,6 +852,10 @@ elements:                        # required: element name -> deployment manifest
     ids: [0x00000000, 0x1FFFFFFF]  # IDs routed to this element; its WSTS instances go inside
     bridge: tcp:50100            # default: the manifest's, else tcp:50100, tcp:50101, ...
   payload: payload.yaml         # short form
+  camera:
+    manifest: camera.yaml
+    power: {switch: cdh.cameraPower, on_when: high}   # the GPIO endpoint of another element that switches this
+                                 # computer (docs/user-guide/power.md); on_when: high (default) or low
   sensor:
     manifest: sensor.yaml
     gds: false                   # leave its dictionary out of the GDS's (and out of the version
@@ -939,6 +951,8 @@ Used identically by the bridge, scenario files and (through its commands) `Wsts.
 | `reg_set` | `endpoint`, `offset`, `value` | Set a register of the register block on an endpoint, without a flight write (no write mask, no hook). 64-bit values may be given as `"0x…"` strings |
 | `irq_raise` | `endpoint`, `number`=0 | Raise an interrupt of the register block on an endpoint |
 | `model_set` | `model`, `key`, `value` | Set a model parameter |
+| `power_set` | `supply`, `state`: `on`, `off` or `auto` | Switch a supply of the manifest's `power`, or another computer this one powers, whatever its pin and a plant say; `auto` gives it back to them. See [Switched power](user-guide/power.md) |
+| `power_feed` | `supply`, `on` | A plant's: whether there is anything to switch on. Off, the supply is off whatever its pin says |
 | `record_start` / `record_stop` | `path` | Record bus traffic and actions |
 | `scenario_load` | `path`, `mode`=`stimulus` | Load a scenario or recording |
 | `scenario_start` / `scenario_stop` | | |
@@ -1048,7 +1062,7 @@ Newline-delimited JSON. A client sends `{"id": n, "op": …}` and receives
 
 | `op` | Purpose |
 |---|---|
-| `status` | Tick, run state, fault and scenario state, bus counters, endpoint names, and `links` / `links_up` (link ends of a system element, and how many have a connected peer: a datagram link counts in `links` and never in `links_up`). Also what flight software has been given and not finished: `counting` (the deployment's queue counts it), `activity` (messages waiting for a task or being handled, and work of the simulation's own threads, now), `work` (the total since start-up) and `busy_ticks` (ticks taken while work of an earlier one was outstanding). `exchange_in_grant`: `advance` takes a plant's actions and queries (an element built by an older toolkit lacks it, and the conductor asks it separately). For stepped time: `lockstep`, `settled` (start-up has settled), `turn_passed_on` (the threads that blocked in the host in the middle of the run and were passed over, `<task> (<times>), …`; absent when there were none), `stuck` (where the work of a tick that did not finish is), and for each link `link.<name>.sent` and `link.<name>.received`, the messages its end sent (or holds for a peer not yet connected, in lockstep) and received (`WstsBridge.status()` gathers them into `link_traffic`). A link with timing adds, in microseconds of simulated time, `.busy_us` (the line has carried what this end sent for), `.queue_us` (until all it has sent is on its way) and `.longest_wait_us`, and the messages `.lost` (no room in the transmit buffer) and received garbled by `.collisions` |
+| `status` | Tick, run state, fault and scenario state, bus counters, endpoint names, and `links` / `links_up` (link ends of a system element, and how many have a connected peer: a datagram link counts in `links` and never in `links_up`). Also what flight software has been given and not finished: `counting` (the deployment's queue counts it), `activity` (messages waiting for a task or being handled, and work of the simulation's own threads, now), `work` (the total since start-up) and `busy_ticks` (ticks taken while work of an earlier one was outstanding). `power.<supply>`: `off`, `settling` or `on` (`WstsBridge.status()` gathers them into `power`); for one that powers another computer also `power_cuts.<supply>`, how often it went off since this computer booted, and `power_down.<supply>`, whether it is on while this computer is down. `exchange_in_grant`: `advance` takes a plant's actions and queries (an element built by an older toolkit lacks it, and the conductor asks it separately). For stepped time: `lockstep`, `settled` (start-up has settled), `turn_passed_on` (the threads that blocked in the host in the middle of the run and were passed over, `<task> (<times>), …`; absent when there were none), `stuck` (where the work of a tick that did not finish is), and for each link `link.<name>.sent` and `link.<name>.received`, the messages its end sent (or holds for a peer not yet connected, in lockstep) and received (`WstsBridge.status()` gathers them into `link_traffic`). A link with timing adds, in microseconds of simulated time, `.busy_us` (the line has carried what this end sent for), `.queue_us` (until all it has sent is on its way) and `.longest_wait_us`, and the messages `.lost` (no room in the transmit buffer) and received garbled by `.collisions` |
 | `advance` (`ticks`=1, `expect.<link>`, `timeout_ms`=30000, `actions`, `queries`) | Lockstep only: the conductor of a system grants ticks and waits until they are taken and finished. `expect.<link>`: the messages that link will have received before the tick (what the other end had sent); the tick waits for them, and if they do not come within `WSTS_STEP_LIMIT_MS` it does not finish (`stuck` names the link). Answers the status, with `done` and `applied`. It carries the exchange of the [plants](#dynamics) with the element: `actions`, applied before the grant as a `batch` is (if one fails, nothing is granted and `applied` says how many were), and `queries`, one per line (`gpio_get`, `model_get`, `reg_get` with their fields), answered after the ticks as `query.<i>`, from 0, as the query itself would answer (`level` or `value`). Both are checked before anything is applied or granted; a query that fails after the ticks fails the request, with the ticks taken |
 | `model_get` (`model`, `key`) | A model's value as text, `value` (`Model::get`: `text`, `hex`, `period` of `Wsts::ScriptedByteStream`; a register of `Wsts::RegisterMapI2c`, by number; `reg.<offset>` of `Wsts::RegisterFile`; `mem.<address>` of `Wsts::RmapTarget`, a byte). Reading changes nothing and is not recorded |
 | `reg_get` (`endpoint`, `offset`) | A register of the block on a register endpoint, as `"0x…"`, without a flight read: no read hook, a read-clears register not cleared, nothing on the bus. Fails at an offset the block has not defined |
@@ -1212,6 +1226,7 @@ offers only those (`Payload.wstsEndpoints.GPIO_FORCE  endpoint=[heaterPin ▾] l
 | `GPIO_FORCE` (0x05) | `<Deployment>GpioPins` | `gpio_force` |
 | `I2C_REG_SET` (0x06) | `<Deployment>I2cBuses` | `i2c_reg_set` |
 | `REG_SET` (0x07), `IRQ_RAISE` (0x08) | `<Deployment>RegisterBlocks` | `reg_set`, `irq_raise` |
+| `POWER_SET` (0x0E; `state`: `AUTO`, `ON` or `OFF`) | `<Deployment>Supplies`: the supplies of the manifest, and the computers it powers | `power_set` |
 
 The other arguments are `wstsControl`'s. The endpoints are those of the bound surrogates (not
 `Wsts.SimTick`'s), the GPIO ends of links declared without an instance and `gpio_endpoints`; a
@@ -1254,6 +1269,7 @@ has no room, they are left out with a warning. See [Systems](systems.md#commandi
 |---|---|---|
 | `bus` | `<endpoint>_FromFlight`, `_ToFlight`, `_BytesOut`, `_BytesIn`, `_Errors`, `_Unanswered` (U64) | The endpoint's traffic since start-up, as `bus_stats` counts it |
 | | `<endpoint>_RateOut`, `_RateIn` (F32) | Bytes per simulated second since the last publication |
+| | `<supply>_Powered` (bool) | A [supply](user-guide/power.md) is on and its devices answer |
 | `timing` | `SimSeconds` (F64), `BusyTicks` (U64) | Simulated time; ticks taken while work of an earlier one was outstanding |
 | | `LateTicks` (U64) | Real time: ticks taken after the next was already due, the host not keeping up (not the first after a pause) |
 | | `Speed` (F32) | Real time only: simulated seconds per second of the host's clock since the last publication. Not written in stepped time, where a system's telemetry crosses its links and two runs must send the same bytes |
@@ -1278,12 +1294,12 @@ Without `wstsControl` (`control: false`) there is no `wstsTlm`. The report's
 ## `Wsts.SimControl`
 
 Commands mirror the actions (see the README); `SIM_STEP` (`ticks`) is `step`,
-`SIM_SET_STEPPED` (`stepped`) is `set_stepped` and `SIM_REBOOT` (`kind`: `POWER_CYCLE` or `RESET`) is `reboot`; `REG_SET` (`endpoint`, `offset`, `value`,
+`SIM_SET_STEPPED` (`stepped`) is `set_stepped` and `SIM_REBOOT` (`kind`: `POWER_CYCLE` or `RESET`) is `reboot`; `POWER_SET` (`supply`, `state`: `AUTO`, `ON` or `OFF`) is `power_set`; `REG_SET` (`endpoint`, `offset`, `value`,
 both 64 bits) and `IRQ_RAISE` (`endpoint`, `number`) are those of the register kind. Events: `SimPaused`, `SimResumed`,
 `SimRateSet`, `FaultArmed`, `FaultTriggered` (first application of a fault only),
 `FaultExpired`, `FaultsCleared`, `Injected`, `ScenarioLoaded`, `ScenarioStarted`,
 `ScenarioCompleted`, `ScenarioStopped`, `ScenarioError`, `RecordStarted`,
-`RecordStopped`, `ActionFailed`, `SimLog`, `SimBooted` (`boot`, `cause`: at the start of every boot but the first), `UnansweredTraffic` (`endpoint`, `kind`: `i2c`, `spi` or
+`RecordStopped`, `ActionFailed`, `SimLog`, `SimBooted` (`boot`, `cause`: at the start of every boot but the first), `SupplySwitched` (`supply`, `state`, `cause`), `UnansweredTraffic` (`endpoint`, `kind`: `i2c`, `spi` or
 `register`, `address`: the first access of flight software that nothing answered at that endpoint and
 address, once each; `unanswered` on the bridge's event stream, with the address in `a` and its high
 32 bits in `b`). Telemetry, once a second: `SimTicks`,

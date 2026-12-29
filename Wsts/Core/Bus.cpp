@@ -65,6 +65,12 @@ std::uint64_t widthMask(unsigned width) {
     return (width >= 8) ? ~0ull : ((1ull << (8 * width)) - 1);
 }
 
+//! Whether what comes to flight software is sent by a device on the endpoint, which needs power for
+//! it, and not by a test or a recording
+bool fromDevice(const std::string& src) {
+    return src != "inject" && src != "replay";
+}
+
 void delay(std::uint32_t ms) {
     if (ms > 0) {
         std::this_thread::sleep_for(std::chrono::milliseconds(ms));
@@ -155,6 +161,8 @@ class Bus::PacketReplySink : public PacketSink {
     Bus& m_bus;
     const std::string& m_endpoint;
 };
+
+constexpr std::uint32_t Bus::WHOLE_ENDPOINT;
 
 Bus& Bus::get() {
     // Never destroyed: surrogates unbind from it in their destructors, which run when a deployment keeps its
@@ -671,7 +679,8 @@ int Bus::byteStreamSend(const std::string& endpoint, const Bytes& data) {
     ByteStreamDevice* device = nullptr;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        device = this->endpointLocked(endpoint).byteStream;
+        const Endpoint& ep = this->endpointLocked(endpoint);
+        device = ep.dead(WHOLE_ENDPOINT) ? nullptr : ep.byteStream;  // without power it hears nothing
     }
     // While responses are replayed a model is bypassed; the other end of a link is not
     if (device != nullptr && (!m_replay.load() || device->peer())) {
@@ -706,6 +715,9 @@ void Bus::byteStreamInject(const std::string& endpoint, const Bytes& data, const
     // Recorded model output is replaced by the recording while replaying responses. What a
     // linked element sent is part of that recording too.
     if (m_replay.load() && (std::string(src) == "model" || std::string(src) == "link")) {
+        return;
+    }
+    if (fromDevice(src) && this->dead(endpoint)) {
         return;
     }
     const Effects effects = this->applyFaults(endpoint, FaultDir::TO_FLIGHT);
@@ -766,6 +778,7 @@ int Bus::packetSend(const std::string& endpoint, const Bytes& packet) {
     std::size_t start = 0;
     std::uint32_t logical = 0;
     const bool routed = packetRoute(record.data, start, logical);
+    bool dead = false;  // the node is there and has no power
     PacketDevice* device = nullptr;
     if (routed) {
         record.addr = logical;
@@ -776,8 +789,9 @@ int Bus::packetSend(const std::string& endpoint, const Bytes& packet) {
             it = ep.packet.find(PACKET_ANY_ADDRESS);
         }
         device = (it != ep.packet.end()) ? it->second : nullptr;
+        dead = it != ep.packet.end() ? ep.dead(it->first) : ep.dead(WHOLE_ENDPOINT);
     }
-    const bool lost = effects.drop || effects.stuck;
+    const bool lost = effects.drop || effects.stuck || dead;
     record.unanswered = !lost && device == nullptr;
     this->emit(record);
     if (lost || device == nullptr) {
@@ -816,6 +830,10 @@ void Bus::packetInject(const std::string& endpoint, const Bytes& packet, const c
     Activity::Scope delivery;  // flight handlers may run on the calling thread
     // A node's output is replaced by the recording while replaying responses, as a link's is
     if (m_replay.load() && (std::string(src) == "model" || std::string(src) == "link")) {
+        return;
+    }
+    // Here only a network that has no power as a whole: a node without power is not called
+    if (fromDevice(src) && this->dead(endpoint)) {
         return;
     }
     const Effects effects = this->applyFaults(endpoint, FaultDir::TO_FLIGHT);
@@ -868,6 +886,8 @@ int Bus::i2cTransact(const std::string& endpoint, std::uint32_t addr, const Byte
         record.src = "replay";
     } else {
         I2cDevice* device = nullptr;
+        bool jammed = false;
+        bool dead = false;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             Endpoint& ep = this->endpointLocked(endpoint);
@@ -876,13 +896,19 @@ int Bus::i2cTransact(const std::string& endpoint, std::uint32_t addr, const Byte
                 it = ep.i2c.find(I2C_ANY_ADDRESS);
             }
             device = (it == ep.i2c.end()) ? nullptr : it->second;
+            jammed = ep.jammed > 0;
+            dead = (it == ep.i2c.end()) ? ep.dead(WHOLE_ENDPOINT) : ep.dead(it->first);
         }
         if (toDevice.corrupt) {
             corrupt(record.data, toDevice.mask);
         }
-        // 1 = I2C_ADDRESS_ERR: nothing answers at this address
-        record.status = (device == nullptr) ? 1 : device->transact(addr, record.data, read);
-        record.unanswered = (device == nullptr);
+        if (jammed) {
+            record.status = 5;  // I2C_OTHER_ERR: the lines are held low
+        } else {
+            // 1 = I2C_ADDRESS_ERR: nothing answers at this address
+            record.status = (device == nullptr || dead) ? 1 : device->transact(addr, record.data, read);
+            record.unanswered = (device == nullptr && !dead);
+        }
     }
 
     if (record.status == 0 && !read.empty()) {
@@ -931,16 +957,19 @@ int Bus::spiTransfer(const std::string& endpoint, const Bytes& write, Bytes& rea
         record.src = "replay";
     } else {
         SpiDevice* device = nullptr;
+        bool dead = false;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
-            device = this->endpointLocked(endpoint).spi;
+            const Endpoint& ep = this->endpointLocked(endpoint);
+            device = ep.spi;
+            dead = ep.dead(WHOLE_ENDPOINT);
         }
         if (toDevice.corrupt) {
             corrupt(record.data, toDevice.mask);
         }
-        // With no device attached MISO floats: the read comes back as zeros
-        record.status = (device == nullptr) ? 0 : device->transfer(record.data, read);
-        record.unanswered = (device == nullptr);
+        // With no device attached, or one without power, MISO floats: the read comes back as zeros
+        record.status = (device == nullptr || dead) ? 0 : device->transfer(record.data, read);
+        record.unanswered = (device == nullptr && !dead);
     }
 
     if (record.status == 0 && !read.empty()) {
@@ -1029,12 +1058,17 @@ int Bus::registerRead(const std::string& endpoint, std::uint64_t offset, unsigne
         record.src = "replay";
     } else {
         RegisterDevice* device = nullptr;
+        bool dead = false;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
-            device = this->endpointLocked(endpoint).reg;
+            const Endpoint& ep = this->endpointLocked(endpoint);
+            device = ep.reg;
+            dead = ep.dead(WHOLE_ENDPOINT);
         }
         // The device is called without the bus lock: it may raise an interrupt from here
-        record.status = (device == nullptr) ? static_cast<int>(RegisterStatus::NO_DEVICE) : device->read(offset, width, value);
+        record.status = dead                  ? static_cast<int>(RegisterStatus::NO_POWER)
+                        : (device == nullptr) ? static_cast<int>(RegisterStatus::NO_DEVICE)
+                                              : device->read(offset, width, value);
         record.unanswered = (record.status == RegisterStatus::NO_DEVICE);
     }
     if (record.status == 0 && effects.corrupt) {
@@ -1076,11 +1110,16 @@ int Bus::registerWrite(const std::string& endpoint, std::uint64_t offset, unsign
         // replay: flight software cannot tell any of these from a write that arrived
     } else {
         RegisterDevice* device = nullptr;
+        bool dead = false;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
-            device = this->endpointLocked(endpoint).reg;
+            const Endpoint& ep = this->endpointLocked(endpoint);
+            device = ep.reg;
+            dead = ep.dead(WHOLE_ENDPOINT);
         }
-        record.status = (device == nullptr) ? static_cast<int>(RegisterStatus::NO_DEVICE) : device->write(offset, width, value);
+        record.status = dead                  ? static_cast<int>(RegisterStatus::NO_POWER)
+                        : (device == nullptr) ? static_cast<int>(RegisterStatus::NO_DEVICE)
+                                              : device->write(offset, width, value);
         record.unanswered = (record.status == RegisterStatus::NO_DEVICE);
     }
     this->emit(record);
@@ -1091,6 +1130,9 @@ void Bus::registerInterrupt(const std::string& endpoint, std::uint32_t number, c
     Activity::Scope delivery;  // flight handlers may run on the calling thread
     // While responses are replayed the interrupts come from the recording
     if (m_replay.load() && std::string(src) == "model") {
+        return;
+    }
+    if (fromDevice(src) && this->dead(endpoint)) {
         return;
     }
     const Effects effects = this->applyFaults(interruptTarget(endpoint), FaultDir::TO_FLIGHT);
@@ -1171,7 +1213,11 @@ int Bus::gpioWrite(const std::string& endpoint, bool level) {
         std::lock_guard<std::mutex> lock(m_mutex);
         Endpoint& ep = this->endpointLocked(endpoint);
         ep.outLevel = level;
-        device = ep.gpio;
+        device = ep.dead(WHOLE_ENDPOINT) ? nullptr : ep.gpio;
+    }
+    BusObserver* observer = m_observer.load();
+    if (observer != nullptr) {
+        observer->onPin(endpoint, level);
     }
     if (device != nullptr && !m_replay.load()) {
         device->onWrite(level);
@@ -1194,9 +1240,82 @@ int Bus::gpioRead(const std::string& endpoint, bool& level) {
     }
     std::lock_guard<std::mutex> lock(m_mutex);
     const Endpoint& ep = this->endpointLocked(endpoint);
-    // A pin nobody drives reads back what flight software last wrote
-    level = ep.inDriven ? ep.inLevel : ep.outLevel;
+    level = this->inputLocked(ep);
     return 0;
+}
+
+bool Bus::inputLocked(const Endpoint& ep) const {
+    // A pin nobody drives reads back what flight software last wrote. One whose device has no
+    // power is low (while responses are replayed the recording says so)
+    return !ep.inDriven ? ep.outLevel : ep.inLevel && (m_replay.load() || !ep.dead(WHOLE_ENDPOINT));
+}
+
+bool Bus::dead(const std::string& endpoint, std::uint32_t addr) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const auto it = m_endpoints.find(endpoint);
+    return it != m_endpoints.end() && it->second.dead(addr);
+}
+
+void Bus::setPowered(const std::string& endpoint, std::uint32_t addr, bool powered) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Endpoint& ep = this->endpointLocked(endpoint);
+    if (!ep.edgePending) {
+        ep.edgePending = true;
+        ep.edgeFrom = this->inputLocked(ep);
+    }
+    if (!powered) {
+        ep.unpowered[addr]++;
+        return;
+    }
+    const auto off = ep.unpowered.find(addr);
+    if (off != ep.unpowered.end() && --off->second == 0) {
+        ep.unpowered.erase(off);
+    }
+}
+
+void Bus::setJammed(const std::string& endpoint, bool jammed) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Endpoint& ep = this->endpointLocked(endpoint);
+    if (jammed) {
+        ep.jammed++;
+    } else if (ep.jammed > 0) {
+        ep.jammed--;
+    }
+}
+
+void Bus::powerEdges() {
+    Activity::Scope delivery;  // flight handlers may run on the calling thread
+    struct Edge {
+        std::string endpoint;
+        bool level;
+        EdgeHandler handler;
+    };
+    std::vector<Edge> edges;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (auto& entry : m_endpoints) {
+            Endpoint& ep = entry.second;
+            if (!ep.edgePending) {
+                continue;
+            }
+            ep.edgePending = false;
+            const bool level = this->inputLocked(ep);
+            if (ep.inDriven && level != ep.edgeFrom && !m_replay.load()) {
+                edges.push_back(Edge{entry.first, level, ep.edge});
+            }
+        }
+    }
+    for (const Edge& edge : edges) {
+        Record record;
+        record.type = "gpio_in";
+        record.endpoint = edge.endpoint;
+        record.src = "model";
+        record.level = edge.level;
+        this->emit(record);
+        if (edge.handler) {
+            edge.handler(edge.level);
+        }
+    }
 }
 
 void Bus::gpioSetInput(const std::string& endpoint, bool level, const char* src) {
@@ -1214,9 +1333,15 @@ void Bus::gpioSetInput(const std::string& endpoint, bool level, const char* src)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         Endpoint& ep = this->endpointLocked(endpoint);
-        const bool before = ep.inDriven ? ep.inLevel : ep.outLevel;
+        const bool before = this->inputLocked(ep);
         ep.inLevel = level;
         ep.inDriven = true;
+        if (ep.dead(WHOLE_ENDPOINT) && !m_replay.load()) {
+            return;  // it reads low, and this level is there when its device has power again
+        }
+        if (ep.edgePending) {
+            ep.edgeFrom = level;  // told here
+        }
         changed = (before != level);
         handler = ep.edge;
     }

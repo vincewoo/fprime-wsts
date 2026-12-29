@@ -883,6 +883,17 @@ class Session:
         self._bridge(run, element).model_set(model, key, value)
         return {"model": model, key: value}
 
+    def power(self, supply: Optional[str] = None, state: Optional[str] = None, target: Optional[str] = None,
+              element: Optional[str] = None) -> dict:
+        run = self.run(target)
+        if (supply is None) != (state is None):
+            raise WstsError("give both supply and state (on, off, auto) to switch one, or neither to read them all")
+        if supply is not None:
+            self._touch(run)
+            self._bridge(run, element).power_set(supply, state)
+        found = {name: bridge.power() for name, bridge in self._bridges(run, element).items()}
+        return {"power": found if run.is_system else next(iter(found.values()))}
+
     def scenario_run(self, path: str, mode: str = "stimulus", wait: bool = True, timeout: float = 120.0,
                      target: Optional[str] = None, element: Optional[str] = None) -> dict:
         run = self.run(target)
@@ -1227,6 +1238,14 @@ def _tools(session: Session) -> List[Callable]:
         period=60)')."""
         return s.model_set(model, key, value, run, element)
 
+    def power(supply: Optional[str] = None, state: Optional[str] = None, run: Optional[str] = None,
+              element: Optional[str] = None) -> dict:
+        """Read the supplies of the simulated devices (the manifest's `power` section: on, off, settling), or
+        switch one: state on or off, whatever the pin that switches it says, or auto. A device without power
+        does not answer, and loses what flight software wrote to it. On a system, a computer that another one
+        powers is a supply of that element, named after the computer: off, it goes down."""
+        return s.power(supply, state, run, element)
+
     def scenario_run(path: str, mode: str = "stimulus", wait: bool = True, timeout: float = 120.0,
                      run: Optional[str] = None, element: Optional[str] = None) -> dict:
         """Play a scenario file (JSON lines of actions keyed on ticks) on a running simulation; with wait,
@@ -1292,7 +1311,7 @@ def _tools(session: Session) -> List[Callable]:
         return s.last_assert(run, element)
 
     return [build, run_start, run_stop, runs_list, snapshot, status, pause, resume, set_rate, step, wait_quiescent,
-            reboot, fault_set, fault_clear, inject, gpio, register_set, raise_irq, model_set, scenario_run, action,
+            reboot, fault_set, fault_clear, inject, gpio, register_set, raise_irq, model_set, power, scenario_run, action,
             bus_records, dictionary, send_command, wait_event, recent_events, read_telemetry, tail_log,
             last_assert]
 

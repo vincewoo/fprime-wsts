@@ -116,6 +116,17 @@ devices:
     endpoint: i2cBus
     options: "addr=0x40"
 
+# Power that flight software switches (docs/user-guide/power.md): the IMU's rail, by the pin
+# Payload's imuSwitch drives. Off, the IMU does not answer and the settings flight software wrote to
+# it are gone; the power monitor on the same bus goes on. The pin is low while the computer starts,
+# so a reset of the computer takes the IMU's power too.
+power:
+  - name: imuRail
+    switch: imuPower
+    on_when: high
+    settle_ms: 50
+    devices: [imu]
+
 cmake:
   # The camera's SDK exists for the flight board only. Components/Imager has a stub of the
   # camera for its unit tests, under if (BUILD_TESTING): that module alone is read with

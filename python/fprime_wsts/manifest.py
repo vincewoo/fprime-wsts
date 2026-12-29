@@ -277,6 +277,19 @@ class ModelSpec:
 
 
 @dataclass
+class SupplySpec:
+    """Power that is switched during a run (`power`, docs/user-guide/power.md)"""
+    name: str
+    switch: Optional[str] = None  # the GPIO endpoint flight software switches it with; None: always on
+    on_when: str = "high"
+    settle_ms: int = 0  # simulated time from the power being back to the devices answering
+    devices: List[str] = field(default_factory=list)  # models, bus devices or endpoints
+    unpowered: str = "absent"  # or jams_bus: the I2C bus hangs
+    # Another element of the system whose computer it powers (filled in by `generate_system`); no devices then
+    element: Optional[str] = None
+
+
+@dataclass
 class LinkEnd:
     """This deployment's end of a link to another element of a system. Not written in a
     deployment manifest: the system manifest declares links and `generate_system` fills
@@ -402,6 +415,8 @@ class Manifest:
     time_epoch: Optional[int] = None
     # How the computer reboots: the keys of `reboot` that were given (boots.DEFAULTS has the rest)
     reboot: Dict[str, object] = field(default_factory=dict)
+    # Supplies that flight software switches (`power`)
+    power: List[SupplySpec] = field(default_factory=list)
     # Which number is the most urgent task priority on the target ("low", as on VxWorks, or "high"); None: from
     # what the deployment uses (generate.lowest_priority_first)
     highest_priority: Optional[str] = None
@@ -498,7 +513,7 @@ KNOWN_KEYS = {
     "project", "deployment", "topology", "topology_dir", "output", "substitute", "keep", "models", "control", "bridge", "tick_hz",
     "catalogs", "sources", "main", "cmake", "libraries", "fpp_exclude", "defines", "simulators", "devices",
     "clocks", "run", "host", "setup", "time", "shims", "files", "ids", "gpio_endpoints", "telemetry", "dynamics",
-    "ground_relay", "requires", "reboot",
+    "ground_relay", "requires", "reboot", "power",
 }
 #: Operating system APIs the toolkit implements for project code that calls them (`shims`)
 SHIMS = {"vxworks": "Wsts/VxWorks"}
@@ -508,6 +523,10 @@ REBOOT_KEYS = {"on_exit", "boot_ms", "clock", "max_boots"}
 REBOOT_ON_EXIT = ("stop", "reboot")
 REBOOT_CLOCKS = ("keeps", "epoch")
 MAX_BOOT_MS = 24 * 3600 * 1000
+#: Keys of an entry of `power` (docs/user-guide/power.md)
+POWER_KEYS = {"name", "switch", "on_when", "settle_ms", "devices", "unpowered"}
+POWER_LEVELS = ("high", "low")
+POWER_UNPOWERED = ("absent", "jams_bus")
 #: Keys of `ground_relay`: the byte stream endpoint a Wsts::GroundRelay carries to the ground system
 GROUND_RELAY_KEYS = {"endpoint", "backlog", "model", "uplink_bps", "downlink_bps", "downlink_buffer", "passes"}
 #: Keys of `ground_relay.passes` given as a mapping: a periodic schedule, in seconds of simulated time
@@ -612,6 +631,53 @@ def _reboot(data: dict, where: str) -> Dict[str, object]:
         if isinstance(most, bool) or not isinstance(most, int) or most < 1:
             raise WstsError(f"{where}: reboot.max_boots must be a whole number, at least 1, not '{most}'")
         found["max_boots"] = most
+    return found
+
+
+def power_level(value, where: str) -> str:
+    """`on_when`: the level of the pin that gives power"""
+    level = str(value).lower()
+    if level not in POWER_LEVELS:
+        raise WstsError(f"{where}: on_when must be 'high' or 'low' (the level of the pin that gives power), not '{value}'")
+    return level
+
+
+def _power(data: dict, where: str) -> List[SupplySpec]:
+    """The `power` section: supplies that flight software switches"""
+    entries = data.get("power") or []
+    if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
+        raise WstsError(f"{where}: power must be a list of supplies, each with a name and its devices")
+    found: List[SupplySpec] = []
+    for entry in entries:
+        name = entry.get("name")
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][\w-]*", name):
+            raise WstsError(f"{where}: each supply under 'power' needs a 'name' of letters, digits, _ and -"
+                            + (f" ('{name}' is not one)" if name else ""))
+        if any(other.name == name for other in found):
+            raise WstsError(f"{where}: power: two supplies are called '{name}'")
+        at = f"{where}: power: {name}"
+        unknown = set(entry) - POWER_KEYS
+        if unknown:
+            raise WstsError(f"{at}: unknown key(s): {unknown_keys(unknown, POWER_KEYS)}")
+        devices = entry.get("devices")
+        devices = [devices] if isinstance(devices, str) else devices
+        if not isinstance(devices, list) or not devices or not all(isinstance(d, str) and d for d in devices):
+            raise WstsError(f"{at}: 'devices' must list what it powers: models, bus devices or endpoints")
+        if len(set(devices)) != len(devices):
+            raise WstsError(f"{at}: a device is named twice")
+        switch = entry.get("switch")
+        if switch is not None and (not isinstance(switch, str) or not switch):
+            raise WstsError(f"{at}: 'switch' must be the GPIO endpoint that switches it")
+        if switch is None and "on_when" in entry:
+            raise WstsError(f"{at}: 'on_when' is the level of the 'switch' pin, and there is none")
+        settle = _int(entry.get("settle_ms", 0), f"{at}: settle_ms")
+        if not 0 <= settle <= MAX_BOOT_MS:
+            raise WstsError(f"{at}: settle_ms must be whole milliseconds of simulated time, 0 to {MAX_BOOT_MS}, not {settle}")
+        unpowered = str(entry.get("unpowered", "absent"))
+        if unpowered not in POWER_UNPOWERED:
+            raise WstsError(f"{at}: unpowered must be 'absent' (a device without power does not answer) or 'jams_bus' (it "
+                            f"holds its I2C bus low), not '{unpowered}'")
+        found.append(SupplySpec(name, switch, power_level(entry.get("on_when", "high"), at), settle, list(devices), unpowered))
     return found
 
 
@@ -873,6 +939,7 @@ def parse_manifest(data: dict, path: Optional[Path] = None) -> Manifest:
     if manifest.time_journal and manifest.time_mode != "stepped":
         raise WstsError(f"{where}: time.journal needs time.mode: stepped: a journal replays only in stepped time")
     manifest.reboot = _reboot(data, where)
+    manifest.power = _power(data, where)
     manifest.tick_hz = _int(data.get("tick_hz", 10), f"{where}: tick_hz")
     manifest.catalogs = [str(c) for c in data.get("catalogs", [])]
     manifest.fpp_exclude = [str(g) for g in data.get("fpp_exclude", [])]

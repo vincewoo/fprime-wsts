@@ -769,6 +769,60 @@
         }
       }
     },
+    "power": {
+      "type": "array",
+      "description": "Supplies that flight software switches: a device without power does not answer, and loses what flight software wrote to it (docs/user-guide/power.md)",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "devices"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$",
+            "description": "What power_set, POWER_SET and a plant call the supply"
+          },
+          "switch": {
+            "type": "string",
+            "description": "The GPIO endpoint flight software switches it with. Without one it is on, unless power_set or a plant switches it"
+          },
+          "on_when": {
+            "enum": [
+              "high",
+              "low"
+            ],
+            "description": "The level of the pin that gives power (default high). Pins are low when the computer starts"
+          },
+          "settle_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 86400000,
+            "description": "Simulated milliseconds from the power being back to the devices answering (default 0)"
+          },
+          "devices": {
+            "type": [
+              "array",
+              "string"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "description": "What it powers: models (by name), bus devices (by instance) or whole endpoints. A device has one supply"
+          },
+          "unpowered": {
+            "enum": [
+              "absent",
+              "jams_bus"
+            ],
+            "description": "What a device without power does to its bus. absent (default): it does not answer. jams_bus: it holds its I2C bus low, and nothing on the bus answers"
+          }
+        }
+      }
+    },
     "shims": {
       "type": "array",
       "items": {
@@ -967,6 +1021,10 @@
                       "type": "string",
                       "description": "A byte stream endpoint: the 'format'ted text injected when it changes"
                     },
+                    "supply": {
+                      "type": "string",
+                      "description": "A supply of the element's manifest (power), or the name of another element it switches: fed while the value is past the threshold, or not 0"
+                    },
                     "scale": {
                       "type": "number",
                       "description": "value * scale + add"
@@ -1048,6 +1106,10 @@
                       "bytes": {
                         "type": "string",
                         "description": "A byte stream endpoint: the 'format'ted text injected when it changes"
+                      },
+                      "supply": {
+                        "type": "string",
+                        "description": "A supply of the element's manifest (power), or the name of another element it switches: fed while the value is past the threshold, or not 0"
                       },
                       "scale": {
                         "type": "number",

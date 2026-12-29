@@ -29,7 +29,7 @@ def test_watchdog_timer_surrogate_cycles_rate_groups(cdh):
 
 def test_endpoints(cdh):
     # The subtopology's UART and the hub link. SensorSim.SimTime has no bus endpoint.
-    assert set(cdh.status()["endpoints"]) == {"uart", "hubDriver"}
+    assert set(cdh.status()["endpoints"]) == {"uart", "hubDriver", "payloadOff"}
 
 
 # ----------------------------------------------------------------------

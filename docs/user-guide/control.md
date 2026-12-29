@@ -37,6 +37,7 @@ flowchart LR
 | `reg_set` | `REG_SET` | `reg_set(endpoint, offset, value)` | Set a register of a register block |
 | `irq_raise` | `IRQ_RAISE` | `raise_irq(endpoint, number)` | Raise an interrupt of a register block |
 | `model_set` | `MODEL_SET`, and `wstsModels.MODEL_SET` with the model from a list | `model_set(model, key, value)` | Set a model parameter |
+| `power_set` | `POWER_SET`, and `wstsEndpoints.POWER_SET` with the supply from a list | `power_set(supply, state)` | Switch a supply on or off, whatever its pin says ([Switched power](power.md)) |
 | `record_start`, `record_stop` | `RECORD_START`, `RECORD_STOP` | `record_start(path)`, `record_stop()` | Record bus traffic and actions |
 | `scenario_load`, `_start`, `_stop` | `SCENARIO_LOAD`, … | `scenario_load()`, `run_scenario()` | Play a scenario or recording |
 | `log` | | | A marker event (`SimLog`) |

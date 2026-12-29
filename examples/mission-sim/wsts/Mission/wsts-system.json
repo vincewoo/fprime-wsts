@@ -23,7 +23,11 @@
         536870912,
         805306367
       ],
-      "control_base_id": 788541440
+      "control_base_id": 788541440,
+      "power": {
+        "element": "cdh",
+        "supply": "payload"
+      }
     }
   ],
   "links": [

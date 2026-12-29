@@ -28,6 +28,7 @@ module Payload {
     instance imager
     instance sunSensor
     instance watchdog
+    instance imuSwitch
     instance hub
     instance hubGuard
     instance hubQueue
@@ -44,6 +45,7 @@ module Payload {
     instance heaterPin
     instance switchPin
     instance watchdogPin
+    instance imuPower
     instance spiBus
     instance fpgaRegs
     instance spw
@@ -133,7 +135,11 @@ module Payload {
     connections Devices {
       # IMU and power monitor on one I2C bus, at different addresses
       imu.i2cWriteRead   -> i2cBus.writeRead
+      imu.i2cWrite       -> i2cBus.write
       power.i2cWriteRead -> i2cBus.writeRead
+
+      # The IMU's power switch
+      imuSwitch.switchWrite -> imuPower.gpioWrite
 
       # Serial temperature sensor on a UART
       sensorUart.ready           -> sensor.drvConnected

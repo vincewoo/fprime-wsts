@@ -169,6 +169,7 @@ struct RegisterStatus {
         READ_ERR = 3,    //!< The read did not come back (a DROP fault)
         WIDTH_ERR = 4,   //!< The device does not support an access of this width
         OTHER_ERR = 5,   //!< An external model did not answer, or a recording is exhausted
+        NO_POWER = 6,    //!< The block is there and has no power (Power.hpp): it reads as all ones
     };
 };
 
@@ -236,6 +237,11 @@ class BusObserver {
     virtual void onRecord(const Record& record) = 0;
     //! A fault was applied. `first` on its first application, `expired` when it was its last.
     virtual void onFaultHit(const Fault& fault, bool first, bool expired) = 0;
+    //! Flight software drove a pin, and no fault kept it from doing so
+    virtual void onPin(const std::string& endpoint, bool level) {
+        (void)endpoint;
+        (void)level;
+    }
 };
 
 struct BusCounters {
@@ -282,6 +288,9 @@ class Bus {
     using InterruptHandler = std::function<void(std::uint32_t)>;
 
     static Bus& get();
+
+    //! An address that stands for every device on an endpoint (setPowered)
+    static constexpr std::uint32_t WHOLE_ENDPOINT = 0xFFFFFFFEu;
 
     // ---- Surrogate (flight software) side ----
 
@@ -391,6 +400,19 @@ class Bus {
     //! Name of the fault target for the interrupts of a register endpoint
     static std::string interruptTarget(const std::string& endpoint) { return endpoint + ":irq"; }
 
+    // ---- Power (Power.hpp) ----
+
+    //! Take the power from the device at `addr` of an endpoint (WHOLE_ENDPOINT: from all that is
+    //! on it), or give it back. Without power it does not answer, whichever model stands for it,
+    //! and what it sends is lost: a link's end and a ground relay too. What a test injects still
+    //! arrives. An input pin reads low, and has its level back with the power.
+    void setPowered(const std::string& endpoint, std::uint32_t addr, bool powered);
+    //! An I2C bus whose lines a device without power holds low: every transaction fails
+    void setJammed(const std::string& endpoint, bool jammed);
+    //! Tell flight software of the input pins that have changed because their devices lost their
+    //! power or have it back: at a tick, on the tick thread
+    void powerEdges();
+
     bool known(const std::string& endpoint);
     std::vector<std::string> endpoints();
 
@@ -453,6 +475,13 @@ class Bus {
         bool outLevel = false;
         bool inLevel = false;
         bool inDriven = false;
+        std::map<std::uint32_t, unsigned> unpowered;  //!< by address: supplies that are off
+        unsigned jammed = 0;
+        bool edgePending = false;  //!< power has changed since powerEdges()
+        bool edgeFrom = false;     //!< ... and the level flight software knows of
+        bool dead(std::uint32_t addr) const {
+            return !unpowered.empty() && (unpowered.count(WHOLE_ENDPOINT) != 0 || unpowered.count(addr) != 0);
+        }
         //! Recorded responses by device address (0 for SPI)
         std::map<std::uint32_t, std::deque<std::pair<int, Bytes>>> replayResponses;
         //! Recorded register reads by offset
@@ -478,6 +507,10 @@ class Bus {
 
     Bus() = default;
     Endpoint& endpointLocked(const std::string& name);
+    //! Whether the device at `addr` of an endpoint has no power
+    bool dead(const std::string& endpoint, std::uint32_t addr = WHOLE_ENDPOINT);
+    //! What an input pin reads (m_mutex held)
+    bool inputLocked(const Endpoint& ep) const;
     Effects applyFaults(const std::string& endpoint, FaultDir dir);
     //! The error faults (BIT_ERRORS, BURST_ERRORS) on `data` travelling in `dir`
     void applyErrors(const std::string& endpoint, FaultDir dir, Bytes& data);

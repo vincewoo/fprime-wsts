@@ -20,6 +20,9 @@ elements:
     manifest: payload.yaml
     # Cdh's command splitter sends opcodes from 0x20000000 through the hub
     ids: [0x20000000, 0x2FFFFFFF]
+    # Cdh's payloadSwitch cuts Payload's power with this pin (docs/user-guide/power.md): the computer
+    # goes down with its devices, and boots when the pin is low again
+    power: {switch: cdh.payloadOff, on_when: low}
 
 links:
   # Ends at the Ethernet driver instance of each element. Those instances are replaced by
