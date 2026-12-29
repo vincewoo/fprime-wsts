@@ -500,6 +500,7 @@
         "Cdh.wstsControl.SCENARIO_START",
         "Cdh.wstsControl.SCENARIO_STOP",
         "Cdh.wstsControl.SIM_PAUSE",
+        "Cdh.wstsControl.SIM_REBOOT",
         "Cdh.wstsControl.SIM_RESUME",
         "Cdh.wstsControl.SIM_SET_RATE",
         "Cdh.wstsControl.SIM_SET_STEPPED",
@@ -525,6 +526,7 @@
         "Cdh.wstsControl.ScenarioLoaded",
         "Cdh.wstsControl.ScenarioStarted",
         "Cdh.wstsControl.ScenarioStopped",
+        "Cdh.wstsControl.SimBooted",
         "Cdh.wstsControl.SimLog",
         "Cdh.wstsControl.SimPaused",
         "Cdh.wstsControl.SimRateSet",
@@ -914,7 +916,7 @@
       "constant": "CmdDispatcherComponentCommandPorts"
     },
     "command_table": {
-      "used": 55,
+      "used": 56,
       "size": 80,
       "source": "../../config/CommandDispatcherImplCfg.hpp"
     },

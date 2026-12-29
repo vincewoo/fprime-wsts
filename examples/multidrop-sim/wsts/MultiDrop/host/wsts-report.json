@@ -159,7 +159,8 @@
           "INJECT_TEXT",
           "SIM_PAUSE",
           "SIM_RESUME",
-          "FAULT_CLEAR_ALL"
+          "FAULT_CLEAR_ALL",
+          "SIM_REBOOT"
         ],
         "channels": 10,
         "endpoint_enums": {
@@ -189,7 +190,8 @@
           "INJECT_TEXT",
           "SIM_PAUSE",
           "SIM_RESUME",
-          "FAULT_CLEAR_ALL"
+          "FAULT_CLEAR_ALL",
+          "SIM_REBOOT"
         ],
         "channels": 10,
         "endpoint_enums": {
@@ -219,7 +221,8 @@
           "INJECT_TEXT",
           "SIM_PAUSE",
           "SIM_RESUME",
-          "FAULT_CLEAR_ALL"
+          "FAULT_CLEAR_ALL",
+          "SIM_REBOOT"
         ],
         "channels": 10,
         "endpoint_enums": {
@@ -292,6 +295,7 @@
         "Host.wstsControl.SCENARIO_START",
         "Host.wstsControl.SCENARIO_STOP",
         "Host.wstsControl.SIM_PAUSE",
+        "Host.wstsControl.SIM_REBOOT",
         "Host.wstsControl.SIM_RESUME",
         "Host.wstsControl.SIM_SET_RATE",
         "Host.wstsControl.SIM_SET_STEPPED",
@@ -308,6 +312,7 @@
         "Host.wstsNodeA.SIM_PAUSE",
         "Host.wstsNodeA.SIM_RESUME",
         "Host.wstsNodeA.FAULT_CLEAR_ALL",
+        "Host.wstsNodeA.SIM_REBOOT",
         "Host.wstsNodeB.FAULT_SET",
         "Host.wstsNodeB.FAULT_CLEAR",
         "Host.wstsNodeB.INJECT_BYTES",
@@ -315,13 +320,15 @@
         "Host.wstsNodeB.SIM_PAUSE",
         "Host.wstsNodeB.SIM_RESUME",
         "Host.wstsNodeB.FAULT_CLEAR_ALL",
+        "Host.wstsNodeB.SIM_REBOOT",
         "Host.wstsNodeC.FAULT_SET",
         "Host.wstsNodeC.FAULT_CLEAR",
         "Host.wstsNodeC.INJECT_BYTES",
         "Host.wstsNodeC.INJECT_TEXT",
         "Host.wstsNodeC.SIM_PAUSE",
         "Host.wstsNodeC.SIM_RESUME",
-        "Host.wstsNodeC.FAULT_CLEAR_ALL"
+        "Host.wstsNodeC.FAULT_CLEAR_ALL",
+        "Host.wstsNodeC.SIM_REBOOT"
       ],
       "events": [
         "Host.wstsControl.ActionFailed",
@@ -337,6 +344,7 @@
         "Host.wstsControl.ScenarioLoaded",
         "Host.wstsControl.ScenarioStarted",
         "Host.wstsControl.ScenarioStopped",
+        "Host.wstsControl.SimBooted",
         "Host.wstsControl.SimLog",
         "Host.wstsControl.SimPaused",
         "Host.wstsControl.SimRateSet",

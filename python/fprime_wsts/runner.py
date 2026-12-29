@@ -660,6 +660,10 @@ class Simulation:
                                             self.sim.poll(), self.log_dir)
                 time.sleep(0.02)
 
+    def end_reboots(self) -> None:
+        """The run is being stopped: what ends from here on is not started again"""
+        self._stopping.set()
+
     def is_up(self) -> None:
         """The reboot is over"""
         self.down = False
@@ -904,7 +908,7 @@ class Simulation:
 
     def stop(self) -> Optional[int]:
         code = None
-        self._stopping.set()
+        self.end_reboots()
         with self._launching:
             processes = list(reversed(self._processes))  # none is added from here on
         for process in processes:
@@ -1555,7 +1559,7 @@ class SystemSimulation:
     def stop(self) -> Dict[str, Optional[int]]:
         self._stopping = True
         for simulation in self.elements.values():
-            simulation._stopping.set()  # none that ends from here on is started again
+            simulation.end_reboots()
         self._pause_everything()
         codes = {name: simulation.stop() for name, simulation in reversed(list(self.elements.items()))}
         if self._merge_pending:

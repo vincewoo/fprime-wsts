@@ -59,6 +59,9 @@ module WstsAdapted {
     @ Remove every fault, on the element
     sync command FAULT_CLEAR_ALL opcode 0x0c
 
+    @ Power-cycle the element's computer: it goes down, and boots again after its boot time
+    sync command SIM_REBOOT opcode 0x0d
+
     @ A command was applied on element nodeA
     event Applied(commandName: string size 40) \
       severity activity low \
@@ -150,6 +153,9 @@ module WstsAdapted {
     @ Remove every fault, on the element
     sync command FAULT_CLEAR_ALL opcode 0x0c
 
+    @ Power-cycle the element's computer: it goes down, and boots again after its boot time
+    sync command SIM_REBOOT opcode 0x0d
+
     @ A command was applied on element nodeB
     event Applied(commandName: string size 40) \
       severity activity low \
@@ -240,6 +246,9 @@ module WstsAdapted {
 
     @ Remove every fault, on the element
     sync command FAULT_CLEAR_ALL opcode 0x0c
+
+    @ Power-cycle the element's computer: it goes down, and boots again after its boot time
+    sync command SIM_REBOOT opcode 0x0d
 
     @ A command was applied on element nodeC
     event Applied(commandName: string size 40) \

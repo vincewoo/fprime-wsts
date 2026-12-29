@@ -1067,6 +1067,9 @@ class WstsSystem:
         if target == "*":
             for bridge in self._up():
                 bridge.fault_clear("*")
+            if self._conductor is not None:  # those that are down have the ones armed on them again when they boot
+                for down in self._conductor.down.values():
+                    down.waiting.append({"op": "fault_clear", "endpoint": "*"})
             return
         element, endpoint, _ = self.resolve(target)
         self[element].fault_clear(endpoint)
