@@ -540,7 +540,9 @@ class Simulation:
 
     @property
     def lockstep(self) -> bool:
-        return self._env.get("WSTS_LOCKSTEP") == "1"
+        """Its ticks are a conductor's, now or when it ended: started so, or switched to it (`set_stepped`)"""
+        state = boots.read_state(self.log_dir / boots.STATE_FILE)
+        return bool(state["lockstep"]) if state["magic"] else self._env.get("WSTS_LOCKSTEP") == "1"
 
     @property
     def sim_log(self) -> Path:
@@ -673,7 +675,13 @@ class Simulation:
         """Start the deployment again whenever it reboots. Not in lockstep, where the conductor does it at
         an instant of the system's."""
         while True:
-            self.sim.wait()
+            process = self.sim
+            process.wait()
+            if self.lockstep:
+                while self.sim is process:
+                    if self._stopping.wait(0.02):
+                        return
+                continue
             if not self.restarts():
                 return
             ended = time.monotonic()
@@ -824,13 +832,12 @@ class Simulation:
 
             snapshots.start_replay(self, self.restore)
             # An element of a system in lockstep replays under the system's conductor
-            if not self.lockstep:
+            if env.get("WSTS_LOCKSTEP") != "1":
                 self.restored_status = snapshots.complete_restore(self, self.restore)
         if self.bridge != "none":
             _supervised[self.bridge] = self
-        if not self.lockstep:
-            self._watcher = threading.Thread(target=self._watch, name="wsts-reboots", daemon=True)
-            self._watcher.start()
+        self._watcher = threading.Thread(target=self._watch, name="wsts-reboots", daemon=True)
+        self._watcher.start()
         self._write_run_file()
         return self
 

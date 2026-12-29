@@ -737,6 +737,38 @@
         }
       }
     },
+    "reboot": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "How the simulated computer reboots (docs/user-guide/reboots.md)",
+      "properties": {
+        "on_exit": {
+          "enum": [
+            "stop",
+            "reboot"
+          ],
+          "description": "What a deployment that ends by itself does to the run (an F Prime assert, a crash, a call of exit). stop (default): the run stops and reports it. reboot: the computer starts again, as a watchdog would have it"
+        },
+        "boot_ms": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 86400000,
+          "description": "Simulated milliseconds from going down to the start-up of flight software (default 1000)"
+        },
+        "clock": {
+          "enum": [
+            "keeps",
+            "epoch"
+          ],
+          "description": "Flight software's clock after a reboot. keeps (default): it has kept going, as a clock with a battery does. epoch: it starts again at the epoch of the run"
+        },
+        "max_boots": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "With on_exit: reboot, how many times the computer is started again after it ended by itself, before the run stops and reports a boot loop (default 10). Reboots that were asked for do not count"
+        }
+      }
+    },
     "shims": {
       "type": "array",
       "items": {
