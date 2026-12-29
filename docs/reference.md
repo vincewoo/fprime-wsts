@@ -974,6 +974,10 @@ comes from a generator seeded with the endpoint's name and the fault's number, n
 host: two stepped runs get the same errors. They apply after `corrupt`, and not to what
 `drop` or `stuck` discarded.
 
+On a ground link an error can cost more than the frame it falls in: when it makes the frame's
+length field larger, the flight deframer waits for that many bytes, and takes the commands
+that follow for them.
+
 For I2C, status values are those of `Drv.I2cStatus` (1 address, 2 write, 3 read, 5 other).
 
 On a register endpoint a write travels `to_device`, and a read `to_flight`: a fault in one
