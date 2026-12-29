@@ -21,6 +21,10 @@ register_fprime_module(
 )
 target_include_directories(Wsts_VxWorks PUBLIC "${CMAKE_CURRENT_LIST_DIR}/include")
 
+# After F Prime v4.4 a test may not choose them: they are chosen for the whole build (Wsts/Os/Selection)
+if (EXISTS "${FPRIME_FRAMEWORK_PATH}/Os/Delegate.hpp")
+    set(WSTS_CHOOSES_QUEUE_TASK CHOOSES_IMPLEMENTATIONS Wsts_Os_Queue Wsts_Os_Task)
+endif()
 # Real time and stepped time, with the task of a simulated deployment
 register_fprime_ut(
         Wsts_VxWorks_ut
@@ -31,7 +35,5 @@ register_fprime_ut(
         Os
         Wsts_Core
         Wsts_VxWorks
-    CHOOSES_IMPLEMENTATIONS
-        Wsts_Os_Queue
-        Wsts_Os_Task
+    ${WSTS_CHOOSES_QUEUE_TASK}
 )

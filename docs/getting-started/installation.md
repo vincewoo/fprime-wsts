@@ -142,7 +142,11 @@ The simulated build uses the F´ framework that your flight project's `settings.
 names, not the toolkit's own, and works with **F´ v4.1 to v4.4**. The toolkit is developed on v4.4.2, and
 its examples are also built and tested on v4.3.0. On v4.2.0 and v4.1.1 the C++ unit tests run, and F´'s own `Ref`
 deployment is converted, built and run with the GDS. `fprime-wsts` warns when a project is on another release.
-Older releases may not compile, and newer ones are not tested.
+Older releases may not compile.
+
+F´'s development branch (`devel`), which the next release comes from, is tested at
+[one commit](https://github.com/vincewoo/fprime-wsts/blob/main/tests/release/prepare.sh): the C++ unit tests, and the
+Mission example with its end-to-end tests. Later commits may need changes here.
 
 <a id="flight-software-on-f-v43"></a>
 
@@ -171,6 +175,12 @@ Two things differ from v4.4:
 - `Os::RawTime` always reads the wall clock, since the releases before have no other source for it on Linux.
 - In v4.1 the command dispatcher's table has room for 100 commands, which the simulation's own may not fit in.
   `init` gives the simulated build a larger one, and `generate` says when it is too small.
+
+### Flight software on F´'s development branch
+
+Install the tools that the project pins, as above. No Java is needed. The FPP tools of this branch (FPP 4) have no
+`fpp-to-json`: `fprime-wsts` reads the model with the Python package `fprime-fpp-python` in its place, which F´'s
+`requirements.txt` installs. `fprime-wsts` has to be in the same virtual environment, or it says that the package is missing.
 
 ## Next
 

@@ -244,7 +244,7 @@ In `responses` replay the bus answers from the recording and the model is not ca
 
 1. **Analyse.** FPP files are found under the framework, the project's libraries, the
    project and this toolkit, then `fpp-locate-defs`, `fpp-depend` and `fpp-to-json` produce
-   the model. Nothing is built, so a deployment whose build cannot even be configured on
+   the model (from FPP 4 on, which has no `fpp-to-json`, the Python package `fprime-fpp-python`). Nothing is built, so a deployment whose build cannot even be configured on
    the host (VxWorks) is analysed like any other. Configuration FPP is chosen as the build
    would choose it (see [Configuration overrides](#configuration-overrides)).
 2. **Plan.** The topology's instances include those of every subtopology it imports,

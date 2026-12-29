@@ -194,8 +194,8 @@ jobs:
             ${{ matrix.directory }}/wsts-logs
             !${{ matrix.directory }}/wsts-logs/*Dictionary*.json
 
-  # The older F Prime releases that flight projects may be on: the toolkit and the examples in a
-  # copy of the checkout with that release and its tools
+  # The older F Prime releases that flight projects may be on, and the development branch: the toolkit
+  # and the examples in a copy of the checkout with that release and its tools
   release-core:
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.checks), 'release-core')
@@ -207,7 +207,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        release: [v4.3.0, v4.2.0, v4.1.1]
+        release: [v4.3.0, v4.2.0, v4.1.1, devel]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -272,6 +272,52 @@ jobs:
       - name: Show the simulation logs when something fails
         if: failure()
         run: tail -n 100 "$COPY/$REF"/wsts-logs/*.log || true
+
+  # F Prime's development branch, at the commit tests/release/prepare.sh names: what the next release
+  # changes (its FPP tools, how it selects Os implementations) is supported before it is out
+  release-devel:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.checks), 'release-devel')
+    name: F Prime devel, Mission system (${{ matrix.shard }} of 2)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      COPY: ${{ github.workspace }}/../wsts-devel
+      MISSION: examples/mission-sim/wsts/Mission
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: ./.github/actions/setup-release
+        with:
+          release: devel
+
+      - uses: ./.github/actions/ccache
+        with:
+          name: release-devel
+
+      - name: Generate and build
+        run: |
+          cd "$COPY"
+          fprime-wsts generate examples/mission-sim/wsts-system.yaml
+          fprime-wsts build "$MISSION"
+
+      - name: End-to-end tests
+        run: |
+          cd "$COPY"
+          files=$(ls tests/e2e/test_*.py | awk 'NR % 2 == ${{ matrix.shard }} % 2')
+          echo "$files"
+          pytest $files -p fprime_wsts.pytest_plugin --wsts-system "$MISSION" --wsts-auto-ports --wsts-gds \
+            --dictionary "$MISSION/wsts-logs/MissionDictionary.json"
+
+      - name: Show the simulation logs when something fails
+        if: failure()
+        run: tail -n 100 "$COPY/$MISSION"/wsts-logs/*.log "$COPY/$MISSION"/wsts-logs/*/*.log || true
 
   release:
     needs: changes

@@ -3,6 +3,7 @@
 // ======================================================================
 #include <Wsts/Os/SimDirectory.hpp>
 
+#include <Os/File.hpp>
 #include <Wsts/Core/Bus.hpp>
 #include <Wsts/Core/Storage.hpp>
 #include <Wsts/Os/SimFile.hpp>

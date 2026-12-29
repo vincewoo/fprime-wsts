@@ -9,3 +9,8 @@ project(FprimeWsts VERSION 0.1.0 LANGUAGES C CXX)
 find_package(FPrime REQUIRED PATHS "${CMAKE_CURRENT_LIST_DIR}/lib/fprime/cmake")
 
 include("${CMAKE_CURRENT_LIST_DIR}/library.cmake")
+
+# After F Prime v4.4 the Os implementations are chosen for a whole build, not by each unit test
+if (NOT EXISTS "${FPRIME_FRAMEWORK_PATH}/Os/Delegate.hpp")
+    add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/Wsts/Os/Selection")
+endif()

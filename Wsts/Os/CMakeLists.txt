@@ -5,6 +5,60 @@
 # outstanding (Wsts/Core/Activity). A simulated deployment chooses it with
 # CHOOSES_IMPLEMENTATIONS, which the generated overlay does.
 ####
+
+####
+# Registers the implementation NAME of the package IMPLEMENTS, whose code is in the module CODE.
+#
+# Up to F Prime v4.4 an implementation is linked: SOURCE defines the framework's getDelegate(). After it,
+# the implementation is selected when the framework is compiled, by a header for each service
+# (Selection/<service>Selection.hpp), and chosen for the whole build (Selection/CMakeLists.txt).
+####
+if (EXISTS "${FPRIME_FRAMEWORK_PATH}/Os/Delegate.hpp")
+    set(WSTS_OS_SELECTED_BY_HEADER OFF)
+else()
+    set(WSTS_OS_SELECTED_BY_HEADER ON)
+endif()
+# What a unit test adds to its registration to choose implementations: nothing where they are chosen
+# for the whole build, which a target may not do (the CMakeLists.txt of the toolkit adds Selection/)
+if (NOT WSTS_OS_SELECTED_BY_HEADER)
+    set(WSTS_CHOOSES_QUEUE CHOOSES_IMPLEMENTATIONS Wsts_Os_Queue)
+    set(WSTS_CHOOSES_QUEUE_TASK CHOOSES_IMPLEMENTATIONS Wsts_Os_Queue Wsts_Os_Task)
+    set(WSTS_CHOOSES_TASK CHOOSES_IMPLEMENTATIONS Wsts_Os_Task)
+    set(WSTS_CHOOSES_RAWTIME CHOOSES_IMPLEMENTATIONS Wsts_Os_RawTime)
+    set(WSTS_CHOOSES_FILE CHOOSES_IMPLEMENTATIONS Wsts_Os_File)
+endif()
+function(wsts_register_os_implementation NAME IMPLEMENTS CODE SOURCE)
+    if (WSTS_OS_SELECTED_BY_HEADER)
+        set(SELECTION_HEADERS)
+        foreach (SERVICE IN LISTS ARGN)
+            list(APPEND SELECTION_HEADERS "${CMAKE_CURRENT_LIST_DIR}/Selection/${SERVICE}Selection.hpp")
+        endforeach()
+        register_fprime_implementation(
+                "${NAME}"
+            IMPLEMENTS
+                "${IMPLEMENTS}"
+            INTERFACE
+            CONFIGURATION_HEADERS
+                ${SELECTION_HEADERS}
+        )
+        # As the framework does for its own: choosing the implementation links its code, which a
+        # deployment finds through FPRIME_DEPENDENCIES
+        target_link_libraries("${NAME}" INTERFACE "${CODE}")
+        append_list_property("${CODE}" TARGET "${NAME}" PROPERTY FPRIME_DEPENDENCIES)
+    else()
+        register_fprime_implementation(
+                "${NAME}"
+            SOURCES
+                "${CMAKE_CURRENT_LIST_DIR}/${SOURCE}"
+            IMPLEMENTS
+                "${IMPLEMENTS}"
+            DEPENDS
+                Fw_Types
+                "${CODE}"
+        )
+    endif()
+endfunction()
+
 register_fprime_module(
         Wsts_Os_CountedQueue
     SOURCES
@@ -16,16 +70,7 @@ register_fprime_module(
         Os_Generic_PriorityQueue_Implementation
         Wsts_Core
 )
-register_fprime_implementation(
-        Wsts_Os_Queue
-    SOURCES
-        "${CMAKE_CURRENT_LIST_DIR}/DefaultCountedQueue.cpp"
-    IMPLEMENTS
-        Os_Queue
-    DEPENDS
-        Fw_Types
-        Wsts_Os_CountedQueue
-)
+wsts_register_os_implementation(Wsts_Os_Queue Os_Queue Wsts_Os_CountedQueue DefaultCountedQueue.cpp Queue)
 
 # Wsts_Os_RawTime is the POSIX raw time, giving simulated time in stepped time
 register_fprime_module(
@@ -39,16 +84,7 @@ register_fprime_module(
         Os_RawTime_Posix_Implementation
         Wsts_Core
 )
-register_fprime_implementation(
-        Wsts_Os_RawTime
-    SOURCES
-        "${CMAKE_CURRENT_LIST_DIR}/DefaultSimRawTime.cpp"
-    IMPLEMENTS
-        Os_RawTime
-    DEPENDS
-        Fw_Types
-        Wsts_Os_SimRawTime
-)
+wsts_register_os_implementation(Wsts_Os_RawTime Os_RawTime Wsts_Os_SimRawTime DefaultSimRawTime.cpp RawTime)
 
 # Wsts_Os_Task is the POSIX task, taking its turn in stepped time before its routine runs
 register_fprime_module(
@@ -63,16 +99,7 @@ register_fprime_module(
         Os_Task_Posix_Implementation
         Wsts_Core
 )
-register_fprime_implementation(
-        Wsts_Os_Task
-    SOURCES
-        "${CMAKE_CURRENT_LIST_DIR}/DefaultSimTask.cpp"
-    IMPLEMENTS
-        Os_Task
-    DEPENDS
-        Fw_Types
-        Wsts_Os_SimTask
-)
+wsts_register_os_implementation(Wsts_Os_Task Os_Task Wsts_Os_SimTask DefaultSimTask.cpp Task)
 
 # Wsts_Os_File is the POSIX file system of the framework, with every path of flight
 # software mapped into the sandbox of the run (SimPath). One implementation covers
@@ -96,16 +123,11 @@ register_fprime_module(
         Os_File_Posix_Implementation
         Wsts_Core
 )
-register_fprime_implementation(
-        Wsts_Os_File
-    SOURCES
-        "${CMAKE_CURRENT_LIST_DIR}/DefaultSimFile.cpp"
-    IMPLEMENTS
-        Os_File
-    DEPENDS
-        Fw_Types
-        Wsts_Os_SimFile
-)
+if (WSTS_OS_SELECTED_BY_HEADER)
+    # Os_File, this module and Os need one another: once more round their static libraries when linking
+    set_target_properties(Wsts_Os_SimFile PROPERTIES LINK_INTERFACE_MULTIPLICITY 3)
+endif()
+wsts_register_os_implementation(Wsts_Os_File Os_File Wsts_Os_SimFile DefaultSimFile.cpp File FileSystem Directory)
 
 # The framework's own tests of an Os::Queue, and the counting, against this implementation
 register_fprime_ut(
@@ -121,8 +143,7 @@ register_fprime_ut(
         STest
         Wsts_Core
         Wsts_Os_CountedQueue
-    CHOOSES_IMPLEMENTATIONS
-        Wsts_Os_Queue
+    ${WSTS_CHOOSES_QUEUE}
 )
 if (TARGET Wsts_Os_CountedQueue_ut)
     target_compile_options(Wsts_Os_CountedQueue_ut PRIVATE -Wno-conversion)
@@ -139,9 +160,7 @@ register_fprime_ut(
         Wsts_Core
         Wsts_Os_CountedQueue
         Wsts_Os_SimTask
-    CHOOSES_IMPLEMENTATIONS
-        Wsts_Os_Queue
-        Wsts_Os_Task
+    ${WSTS_CHOOSES_QUEUE_TASK}
 )
 register_fprime_ut(
         Wsts_Os_SimTask_ut
@@ -154,8 +173,7 @@ register_fprime_ut(
         STest
         Wsts_Core
         Wsts_Os_SimTask
-    CHOOSES_IMPLEMENTATIONS
-        Wsts_Os_Task
+    ${WSTS_CHOOSES_TASK}
 )
 if (TARGET Wsts_Os_SimTask_ut)
     target_compile_options(Wsts_Os_SimTask_ut PRIVATE -Wno-conversion)
@@ -175,8 +193,7 @@ register_fprime_ut(
         STest
         Wsts_Core
         Wsts_Os_SimRawTime
-    CHOOSES_IMPLEMENTATIONS
-        Wsts_Os_RawTime
+    ${WSTS_CHOOSES_RAWTIME}
 )
 if (TARGET Wsts_Os_SimRawTime_ut)
     target_compile_options(Wsts_Os_SimRawTime_ut PRIVATE -Wno-conversion)
@@ -198,8 +215,7 @@ register_fprime_ut(
         STest
         Utils
         Wsts_Os_SimFile
-    CHOOSES_IMPLEMENTATIONS
-        Wsts_Os_File
+    ${WSTS_CHOOSES_FILE}
 )
 if (TARGET Wsts_Os_SimFile_ut)
     target_compile_options(Wsts_Os_SimFile_ut PRIVATE -Wno-conversion)
@@ -220,8 +236,7 @@ register_fprime_ut(
         Fw_Types
         STest
         Wsts_Os_SimFile
-    CHOOSES_IMPLEMENTATIONS
-        Wsts_Os_File
+    ${WSTS_CHOOSES_FILE}
 )
 if (TARGET Wsts_Os_SimDirectory_ut)
     target_compile_options(Wsts_Os_SimDirectory_ut PRIVATE -Wno-conversion)
@@ -236,8 +251,7 @@ register_fprime_ut(
         Fw_Types
         STest
         Wsts_Os_SimFile
-    CHOOSES_IMPLEMENTATIONS
-        Wsts_Os_File
+    ${WSTS_CHOOSES_FILE}
 )
 
 # The faults of storage, as flight software meets them (Wsts/Core/Storage.hpp)
@@ -250,8 +264,7 @@ register_fprime_ut(
         STest
         Wsts_Core
         Wsts_Os_SimFile
-    CHOOSES_IMPLEMENTATIONS
-        Wsts_Os_File
+    ${WSTS_CHOOSES_FILE}
 )
 
 # Wsts_Os_HostClock: flight software's wall clock, never the host's (HostClock.cpp). Linked
