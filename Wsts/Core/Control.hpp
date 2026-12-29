@@ -595,7 +595,8 @@ class Control : public BusObserver {
     bool nextSleeper(std::uint64_t beforeNs, std::uint64_t& dueNs);
     //! Wake the task whose delay ends first. False when none is waiting.
     //! `any`: also one that a hung task keeps from the processor for ever
-    bool wakeSleeper(bool any = false);
+    //! `abandoned`: only while there is no tick source that would end the delay
+    bool wakeSleeper(bool any = false, bool abandoned = false);
     //! Whether a tick source that brackets its ticks is there to end a delay
     bool stepperPresent() const;
     void watch(bool stalled);

@@ -63,6 +63,13 @@ def test_a_frame_the_host_does_not_wait_for_is_dropped(gds, wsts_system):
     assert counter_moved(gds, "Dropped") >= 1
 
 
+def test_noise_before_a_request_does_not_cost_the_reply(gds, wsts_system):
+    # As garbled frames leave it now and then: a byte that starts a frame, and nothing after it
+    wsts_system["host"].inject_bytes("busUart", bytes([0xA5]))
+    ping(gds, 1)
+    gds.assert_event("Host.busMaster.ReplyReceived", args=[1, None], timeout=T)
+
+
 def test_a_board_cut_off_by_a_fault_is_silent_and_the_others_answer(gds, wsts_system):
     wsts_system.fault_set("pwrbus.nodeB", "drop")
     ping(gds, 2)

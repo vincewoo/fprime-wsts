@@ -812,9 +812,12 @@ bool Control::nextSleeper(std::uint64_t beforeNs, std::uint64_t& dueNs) {
     return true;
 }
 
-bool Control::wakeSleeper(bool any) {
+bool Control::wakeSleeper(bool any, bool abandoned) {
     {
         std::lock_guard<std::mutex> lock(m_sleepMutex);
+        if (abandoned && this->stepperPresent()) {
+            return false;  // there is one again since the caller looked, and it ends the delays in their order
+        }
         Sleeper* sleeper = this->firstSleeperLocked(any);
         if (sleeper == nullptr) {
             return false;
@@ -1016,7 +1019,7 @@ void Control::watch(bool stalled) {
     }
     if (!this->stepperPresent()) {
         // The tick source has been stopped, or the deployment stops: no tick will end a delay
-        while (this->wakeSleeper(true)) {
+        while (this->wakeSleeper(true, true)) {
         }
         std::string name;
         (void)this->firstHung(name);
