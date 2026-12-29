@@ -20,6 +20,7 @@ Start with [README.md](README.md); the design is in [docs/design.md](docs/design
 | `examples/multidrop/`, `examples/multidrop-sim/` | The second example: a host and three boards on one shared serial line, joined by a `kind: bus` link; one board deployment serves three elements (`env` per element in the system manifest). Its `wsts/MultiDrop/` is **generated** and checked in |
 | `tests/e2e-multidrop/` | End-to-end tests of a bus link against `wsts/MultiDrop`, which CI runs in real time and with `--wsts-stepped` (the `gds` fixture then steps the system in the background: `conducted` in `conftest.py`) |
 | `tests/e2e-radio/` | End-to-end tests of the ground relay against `wsts/CdhRadio` (one deployment, `--wsts-deployment`) |
+| `tests/affected.py` | Which checks a change can affect: for CI's jobs, and as commands for a checkout |
 | `tests/release/prepare.sh` | Makes a copy of the checkout on another supported F´ release (v4.3.0), its examples written for it, to generate, build and test there. CI does |
 | `tests/e2e/` | End-to-end tests against the running Mission system and a GDS (`test_system.py`, `test_cdh.py`, `test_payload.py`, `test_spacewire.py`, `test_stepped.py`, `test_lockstep.py`, `test_snapshots.py`, `test_dynamics.py`, `test_reboots.py`, `test_power.py`, `test_storage.py`, `test_mcp.py`) |
 | `lib/` | Pinned submodules: `fprime` (v4.4.2), `fprime-vxworks` |
@@ -32,7 +33,11 @@ pip install -r lib/fprime/requirements.txt -e ./python     # once, in a virtual 
 ```
 
 ```bash
-pytest python/tests -n auto --dist worksteal            # generator, manifest, systems, bridge (about ten minutes on four cores; needs pytest-xdist)
+tests/affected.py            # the checks that what changed since main can affect, as commands: run these, not everything
+```
+
+```bash
+pytest python/tests -n auto --dist worksteal            # generator, manifest, systems, bridge (on four cores four to five minutes, and one and a half once the FPP tools' answers are there; needs pytest-xdist)
 ```
 
 ```bash
@@ -58,6 +63,14 @@ version, unset `JAVA_HOME` so the bundled JRE is used.
 
 ## Rules of thumb
 
+- What a change can affect is told by path in `tests/affected.py`, for a checkout and for CI's jobs on a pull request
+  (a push to main runs everything). A file no rule names affects every check. A rule may leave a check out only
+  where the file is no input of it; a new end-to-end suite goes in its `E2E`.
+- The Python tests keep what the FPP tools answered in `python/tests/build-fpp-cache/` (`fpp_cache.py`; found by the
+  content of everything the tools read, so it is never stale; `WSTS_TEST_FPP_CACHE=off` runs them every time). It wraps
+  `fpp.locate_defs`, `depend`, `check` and `analyze`: another function that runs a tool on the same models goes there
+  too, and what an answer depends on goes in its key. Tests of the command line in a process of its own can use
+  `cached_cli.py`.
 - Never edit files under `examples/mission-sim/wsts/` or `examples/multidrop-sim/wsts/`. CI runs
   `fprime-wsts generate --check` on them (`wsts-system.yaml`, `cdh-radio.yaml` and
   `multidrop-sim/wsts-system.yaml`).

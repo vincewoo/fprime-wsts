@@ -6,6 +6,8 @@ __pycache__/
 *.egg-info/
 /python/build/
 /python/dist/
+# Answers of the FPP tools the Python tests keep (python/tests/fpp_cache.py)
+/python/tests/build-fpp-cache/
 .pytest_cache/
 # WSTS run output
 wsts-logs/
