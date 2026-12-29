@@ -34,6 +34,9 @@ class WatchdogTimer {
     //! The computer boots: the time to the first service begins
     void start(std::uint64_t now);
     void service(std::uint64_t now);
+    //! Its time stands still up to now: nothing could have serviced it (the models are bypassed
+    //! while a recording's responses are replayed)
+    void hold(std::uint64_t now) { m_last = now; }
     //! Whether the time is up: true once
     bool expired(std::uint64_t now);
     //! Milliseconds left; 0 when it is off or has not started

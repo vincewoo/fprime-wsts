@@ -707,6 +707,8 @@ class Simulation:
                 period = before["period_ns"]
                 down_ns = int(round(self.reboot_settings["boot_ms"] * 1e6))
                 self.on_down()
+                # A boot that ended early may not have counted a tick yet
+                before["tick"] = max(before["tick"], self.boots[-1]["tick"])
                 tick = before["tick"] + boots.boot_ticks(self.reboot_settings["boot_ms"], period)
                 if not before["stepped"] and not before["paused"] and period:
                     # Real time went on: the boot takes its time, and joins where the others have got to
@@ -714,7 +716,13 @@ class Simulation:
                     if self._stopping.wait(max(0.0, ended + down_ns / 1e9 / rate - time.monotonic())):
                         return
                     tick = before["tick"] + int((time.monotonic() - ended) * 1e9 * rate) // period
-                self.boot_again(tick, cause)
+                try:
+                    self.boot_again(tick, cause)
+                except WstsError:
+                    # It has gone down again already: reboot() during start-up, or a client that asked at once
+                    if self.sim.poll() is None or not self.restarts():
+                        raise
+                    continue
                 self.on_up()
                 self.is_up()
             except Exception as error:

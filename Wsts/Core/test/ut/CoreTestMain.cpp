@@ -5211,6 +5211,46 @@ TEST_F(CoreTest, AWatchdogThatIsNotServicedResetsTheComputer) {
     EXPECT_EQ(control.status().reboot, "watchdog on wdt not serviced for 500 ms");
 }
 
+TEST_F(CoreTest, AWatchdogWaitsWhileNothingCanServiceIt) {
+    Control& control = Control::get();
+    control.setTickPeriod(100000000);
+    Wsts::Watchdog watchdog;
+    Wsts::RegisterFile block;
+    ASSERT_TRUE(watchdog.set("endpoint", "wdt") && watchdog.set("timeout_ms", "300"));
+    ASSERT_TRUE(block.set("endpoint", "soc") && block.set("watchdog.timeout_ms", "300"));
+    Bus::get().attachGpio("wdt", &watchdog);
+    Bus::get().attachRegister("soc", &block);
+    control.addModel("watchdog", &watchdog);
+    control.addModel("soc", &block);
+    control.bootModels();
+    // The models are bypassed while a recording's responses are replayed
+    Bus::get().setReplay(true);
+    for (int i = 0; i < 10; i++) {
+        control.onTick();
+    }
+    Bus::get().setReplay(false);
+    EXPECT_FALSE(control.rebootRequested());
+
+    // And a register block while a model outside the process answers in its place
+    struct Outside : public Wsts::RegisterDevice {
+        int read(std::uint64_t, unsigned, std::uint64_t&) override { return 0; }
+        int write(std::uint64_t, unsigned, std::uint64_t) override { return 0; }
+        bool remote() const override { return true; }
+    } outside;
+    ASSERT_TRUE(watchdog.set("timeout_ms", "0"));
+    (void)Bus::get().attachRegister("soc", &outside);
+    for (int i = 0; i < 10; i++) {
+        control.onTick();
+    }
+    EXPECT_FALSE(control.rebootRequested());
+    Bus::get().replaceRegister("soc", &outside, &block);
+    for (int i = 0; i < 3; i++) {
+        EXPECT_FALSE(control.rebootRequested());
+        control.onTick();
+    }
+    EXPECT_TRUE(control.rebootRequested()) << "it counts again";
+}
+
 TEST_F(CoreTest, AWatchdogHasATimeOfItsOwnForTheFirstService) {
     Wsts::WatchdogTimer timer;
     const std::uint64_t ms = 1000000;

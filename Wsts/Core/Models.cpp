@@ -470,8 +470,16 @@ void RegisterFile::onTick(std::uint64_t tick) {
     std::uint64_t expired = 0;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        expired = m_watchdog.expired(Control::get().elapsedNs()) ? m_watchdog.limitMs() : 0;
         endpoint = m_endpoint;
+    }
+    // Writes do not come here while responses are replayed, or a model outside the process stands in
+    const bool bypassed = Bus::get().replay() || Bus::get().registerIsRemote(endpoint);
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (bypassed) {
+            m_watchdog.hold(Control::get().elapsedNs());
+        }
+        expired = m_watchdog.expired(Control::get().elapsedNs()) ? m_watchdog.limitMs() : 0;
     }
     if (expired != 0) {
         WatchdogTimer::reset(endpoint, expired);

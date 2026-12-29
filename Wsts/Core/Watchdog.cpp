@@ -114,6 +114,10 @@ void Watchdog::onTick(std::uint64_t tick) {
     std::uint64_t limit = 0;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
+        if (Bus::get().replay()) {
+            m_timer.hold(Control::get().elapsedNs());
+            return;
+        }
         if (!m_timer.expired(Control::get().elapsedNs())) {
             return;
         }

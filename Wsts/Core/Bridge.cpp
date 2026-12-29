@@ -181,6 +181,7 @@ class Bridge::Client : public std::enable_shared_from_this<Bridge::Client> {
     class RemoteRegister : public RegisterDevice {
       public:
         RemoteRegister(Client& client, std::string endpoint) : m_client(client), m_endpoint(std::move(endpoint)) {}
+        bool remote() const override { return true; }
         int read(std::uint64_t offset, unsigned width, std::uint64_t& value) override {
             JsonObj request;
             request.set("ev", "reg_req").set("endpoint", m_endpoint).set("access", "read");

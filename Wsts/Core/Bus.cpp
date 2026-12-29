@@ -234,6 +234,12 @@ void Bus::replaceRegister(const std::string& endpoint, RegisterDevice* device, R
     }
 }
 
+bool Bus::registerIsRemote(const std::string& endpoint) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const auto it = m_endpoints.find(endpoint);
+    return it != m_endpoints.end() && it->second.reg != nullptr && it->second.reg->remote();
+}
+
 void Bus::detach(const std::string& endpoint) {
     std::lock_guard<std::mutex> lock(m_mutex);
     const auto it = m_endpoints.find(endpoint);

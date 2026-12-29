@@ -289,7 +289,8 @@ def test_a_reset_leaves_the_registers_flight_software_wrote(gds, wsts_system, co
     gds.assert_event("Payload.wstsControl.SimBooted", [before + 1, cause], timeout=T)
     gds.assert_telemetry("Payload.wstsControl.BootKind", kind, timeout=T)
     gds.assert_telemetry("Payload.wstsControl.BootNumber", before + 1, timeout=T)
-    gds.assert_telemetry("Payload.wstsControl.BootCause", cause, timeout=T)
+    # F Prime cuts the text of a channel at FW_TLM_STRING_MAX_SIZE
+    gds.assert_telemetry("Payload.wstsControl.BootCause", cause[:40], timeout=T)
     wait_for(lambda: wsts_system.down() == [] and wsts_system.links_up())
     assert leds() == pattern
 

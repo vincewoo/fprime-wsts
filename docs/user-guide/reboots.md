@@ -40,7 +40,8 @@ exits when it reboots.
 `cause` is a text of your own. After the boot, `wstsControl` tells flight software's ground system
 about it: the event `SimBooted` has the number of the boot (the first is 1) and the cause, and the
 channels `BootNumber`, `BootKind` (`POWER_ON`, `POWER_CYCLE`, `RESET`, `WATCHDOG`, `SOFTWARE`,
-`CRASH`) and `BootCause` hold them. `fprime-wsts status` shows them too.
+`CRASH`) and `BootCause` hold them. F´ cuts a text channel at `FW_TLM_STRING_MAX_SIZE` (40 characters by
+default), so a long cause is whole only in the event. `fprime-wsts status` shows them too.
 
 In real time and in plain stepped time `reboot()` returns when the computer is up again and its
 links are connected. In lockstep it returns at once, since time only runs when you step it: the
@@ -90,6 +91,9 @@ assert wsts_system["payload"].status()["boot_kind"] == "watchdog"
 
 Give such a fault an end, or the next boot is reset in turn: faults outlive a reboot. A computer
 that never services its watchdog reboots for as long as the run lasts, as it would on the bench.
+
+While the responses of a recording are replayed, the models are bypassed and a watchdog's time stands
+still. So does that of a register block while a model outside the process answers in its place.
 
 A watchdog of a device of your own calls
 `Wsts::Control::get().requestReboot(Wsts::BootKind::WATCHDOG, "why")`, for example from `onTick`.
