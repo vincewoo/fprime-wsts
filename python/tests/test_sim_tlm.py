@@ -64,12 +64,14 @@ def test_generated_deployment_publishes_its_simulation_telemetry(tmp_path):
     assert "Wsts::Control::get().addTelemetrySource([] { ::Payload::wstsTlm.wstsPublish(); });" in setup
     report = result.report["sim_telemetry"]
     # Generated alone, not in the system, its hub driver stays a real socket: no endpoint
-    assert report["endpoints"] == ["fpgaRegs", "heaterPin", "i2cBus", "sensorUart", "spiBus", "spw", "switchPin",
+    assert report["endpoints"] == ["fpgaRegs", "heaterPin", "i2cBus", "imuPower", "sensorUart", "spiBus", "spw", "switchPin",
                                    "watchdogPin"]
-    assert report["links"] == [] and report["timing"] and report["channels"] == 8 * 8 + 4
+    assert report["supplies"] == ["imuRail"]
+    assert report["links"] == [] and report["timing"] and report["channels"] == 9 * 8 + 4 + 1
     assert report["base_id"] == result.report["control"]["control_base_id"] + sim_tlm.BASE_OFFSET
     added = result.report["dictionary"]["added"]["channels"]
     assert "Payload.wstsTlm.i2cBus_Unanswered" in added and "Payload.wstsTlm.LateTicks" in added
+    assert "Payload.wstsTlm.imuRail_Powered" in added
     assert "Simulation telemetry" in (tmp_path / "out" / "wsts-report.md").read_text()
 
     # Every group off, or no control component: no wstsTlm

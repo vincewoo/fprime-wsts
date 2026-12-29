@@ -402,7 +402,8 @@ def test_module_added_by_another_appears_once(default):
     root = (default.output / "CMakeLists.txt").read_text()
     assert root.count("dep_config") == 0, "its parent adds it"
     assert root.count('add_fprime_subdirectory("${WSTS_FLIGHT_PROJECT}/config/project")') == 1
-    assert default.report["project_modules"] == ["Cdh/Heartbeat", "Components/CommandGate", "Components/HubGuard", "config/project"]
+    assert default.report["project_modules"] == [
+        "Cdh/BoardGpio", "Cdh/Heartbeat", "Components/CommandGate", "Components/HubGuard", "Components/PowerSwitch", "config/project"]
     assert default.report["nested_modules"] == [
         {"module": "config/project/dep_config", "added_by": "config/project", "in": "config/project/CMakeLists.txt"}]
     assert "`config/project/dep_config` is added by `config/project`" in (default.output / "wsts-report.md").read_text()
@@ -580,7 +581,7 @@ def test_flight_root_is_carried_into_the_generated_project(default):
     # wstsControl alone: the deployment would assert at start-up
     table, endpoints = default.report["warnings"]
     assert endpoints.startswith("wstsEndpoints ")
-    assert "registers 42 opcodes" in table and "table holds 36" in table and "control: false" in table
+    assert "registers 44 opcodes" in table and "table holds 36" in table and "control: false" in table
 
 
 @needs_fpp

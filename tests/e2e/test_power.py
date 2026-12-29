@@ -96,7 +96,10 @@ def test_a_snapshot_of_a_run_that_switched_a_device(start, mission, tmp_path):  
 # ---- The session's system, from the ground ----
 
 
-def test_the_imu_loses_its_settings_when_only_its_supply_is_cut(gds, payload):
+def test_the_imu_loses_its_settings_when_only_its_supply_is_cut(gds, wsts_system):
+    wsts_system.reboot("payload")  # a test before this one may have left the IMU without a model
+    gds.assert_event("Payload.imu.ImuDetected", timeout=T)
+    payload = wsts_system["payload"]
     wait_for(lambda: configuration(payload) == CONFIGURED)
     boot = payload.status()["boot"]
     gds.send_command("Payload.imuSwitch.POWER", ["OFF"])

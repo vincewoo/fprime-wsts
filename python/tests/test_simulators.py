@@ -184,7 +184,7 @@ def test_flight_numbering_is_unchanged(default, tmp_path):
     assert all(ids[s["instance"]] == s["base_id"] for s in flight_out.report["substitutions"])
     assert ids["Cdh.chronoTime"] == 0x10010000, "an instance substituted only here keeps its flight ID too"
     # The WSTS instances go above every ID in use, which now includes the simulators'
-    assert flight_out.report["control"]["setup_base_id"] == 0x10023000
+    assert flight_out.report["control"]["setup_base_id"] == 0x10024000
     assert default.report["control"]["setup_base_id"] == 0x18007000
     assert default.report["dictionary"]["flight_ids_unchanged"]
 
@@ -332,7 +332,7 @@ def test_rate_group_out_of_ports(project, tmp_path):
 @needs_fpp
 @pytest.mark.parametrize("devices, models, message", [
     ([{"instance": "SensorSim.sensorPort", "endpoint": "radio"}], None,
-     r"no surrogate is bound to endpoint 'radio'. Endpoints: uart, vxTimer"),
+     r"no surrogate is bound to endpoint 'radio'. Endpoints: payloadOff, uart, vxTimer"),
     ([{"instance": "SensorSim.sensorPort", "endpoint": "vxTimer"}], None,
      r"endpoint 'vxTimer' \(Cdh.vxTimer\) has no kind a device adapter serves"),
     ([{"instance": "SensorSim.sensorPort", "endpoint": "uart"}],

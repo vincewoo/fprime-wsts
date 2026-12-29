@@ -290,6 +290,11 @@ def is_buffer_driver(component: fpp.Component) -> bool:
     return re.search(r"^\s*import\s+Drv\s*\.\s*\w*BufferDriver\b", component.file.read_text(errors="replace"), re.M) is not None
 
 
+def is_gpio_driver(component: fpp.Component) -> bool:
+    """A driver on F Prime's GPIO interface, named by its FPP"""
+    return re.search(r"^\s*import\s+Drv\s*\.\s*Gpio\b", component.file.read_text(errors="replace"), re.M) is not None
+
+
 def code_lines(deployment: Path, instance_base: str) -> List[str]:
     """Lines of the deployment's hand-written code that set up an instance"""
     lines = []
@@ -409,6 +414,9 @@ def analyse(project: Path, settings: fpp.ProjectSettings, deployment: Path, cata
         if not in_framework and not surrogate and "action" not in entry and is_buffer_driver(component):
             entry["action"] = "decide: buffer driver, as SpaceWire drivers are (Wsts.SimSpaceWire)"
             entry["stand_in"] = "Wsts.SimSpaceWire"
+        if not in_framework and not surrogate and "action" not in entry and is_gpio_driver(component):
+            entry["action"] = "decide: GPIO driver (Wsts.SimGpio)"
+            entry["stand_in"] = "Wsts.SimGpio"
         if restricted and not surrogate:
             entry["action"] = entry.get("action") or "decide: cannot build on Linux, needs a surrogate"
             notes.append(restricted)
@@ -763,7 +771,10 @@ def starter_manifest(project_root: Path, d: dict, sim_dir: Path, system: bool,
     why = {"Wsts.SimRegister": ["# A register interface component: the generator writes Wsts.SimRegister",
                                 "# again with its port types; the flight drivers run unchanged"],
            "Wsts.SimSpaceWire": ["# A driver on F Prime's buffer driver interface, as SpaceWire drivers are: each buffer is a",
-                                 "# packet on its endpoint. If it is no packet link, take this entry out."]}
+                                 "# packet on its endpoint. If it is no packet link, take this entry out."],
+           "Wsts.SimGpio": ["# A driver of the project's own on F Prime's GPIO interface: its pin is a bus endpoint. A pin",
+                            "# that switches the power of devices, or of another computer, can do so in the simulation too:",
+                            "# docs/user-guide/power.md"]}
     substitutes = [(h, h["stand_in"], why[h["stand_in"]]) for h in settled]
     if relay is not None and not keep and "surrogate" not in relay:
         substitutes.append((relay, "Wsts.SimByteStream", [

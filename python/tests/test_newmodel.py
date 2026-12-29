@@ -222,16 +222,17 @@ def test_init_with_models_answers_every_endpoint(tmp_path, capsys):
     report = json.loads(capsys.readouterr().out)
     assert str(sim / "library.cmake") in report["starters_written"]
     assert sorted(p.name for p in (sim / "Models").glob("*.hpp")) == [
-        "FpgaRegsModel.hpp", "HeaterPinModel.hpp", "I2cBusModel.hpp", "SensorUartModel.hpp", "SpiBusModel.hpp",
+        "FpgaRegsModel.hpp", "HeaterPinModel.hpp", "I2cBusModel.hpp", "ImuPowerModel.hpp", "PayloadOffModel.hpp", "SensorUartModel.hpp", "SpiBusModel.hpp",
         "SpwModel.hpp", "SwitchPinModel.hpp", "UartModel.hpp", "WatchdogPinModel.hpp"]
     payload = load_manifest(sim / "payload.yaml")
     assert {(m.endpoint, m.kind) for m in payload.models} == {
         ("i2cBus", "i2c"), ("sensorUart", "bytestream"), ("heaterPin", "gpio"), ("switchPin", "gpio"),
-        ("watchdogPin", "gpio"), ("spiBus", "spi"), ("fpgaRegs", "register"), ("spw", "packet")}
+        ("imuPower", "gpio"), ("watchdogPin", "gpio"), ("spiBus", "spi"), ("fpgaRegs", "register"), ("spw", "packet")}
     assert next(m for m in payload.models if m.kind == "i2c").address == I2C_ANY_ADDRESS
     assert payload.extra_depends == ["Models"]
     cdh = load_manifest(sim / "cdh.yaml")
-    assert [(m.name, m.endpoint) for m in cdh.models] == [("uartModel", "uart")], "a hub link end has no model"
+    assert [(m.name, m.endpoint) for m in cdh.models] == [
+        ("payloadOffModel", "payloadOff"), ("uartModel", "uart")], "a hub link end has no model"
     # Run again, the manifests are the user's: no model is written that they would not name
     shutil.rmtree(sim / "Models")
     assert main(["init", str(MISSION), "--output", str(sim), "--no-trial", "--models"]) == 0

@@ -4,22 +4,24 @@ The real ones are in tests/e2e/test_power.py."""
 
 import copy
 import json
+import threading
+import time
 
 import pytest
 
 from fprime_wsts import boots
-from fprime_wsts.bridge import WstsSystem, power_status
+from fprime_wsts.bridge import BridgeError, WstsBridge, WstsSystem, power_status
 from fprime_wsts.drift import diff_reports
 from fprime_wsts.dynamics import DynamicsError, Output, check_targets, parse_specs
 from fprime_wsts.fpp import MissingFlightName, WstsError
 from fprime_wsts.generate import generate
 from fprime_wsts.manifest import I2C_ANY_ADDRESS, parse_manifest
 from fprime_wsts.power import plan_supplies, setup_lines
-from fprime_wsts.runner import Simulation
+from fprime_wsts.runner import Simulation, SystemSimulation
 from fprime_wsts.simulators import SimulatorPlan
 from fprime_wsts.system import generate_system, load_system, parse_system
 from mission import MISSION, copy_sim, element_manifest, needs_fpp
-from test_reboots import make_stand_in
+from test_reboots import eventually, make_stand_in
 
 KINDS = {"i2cBus": "i2c", "enable": "gpio", "uart": "bytestream", "fpga": "register", "led": "gpio"}
 
@@ -289,6 +291,41 @@ def test_power_that_goes_while_the_computer_resets_takes_its_devices(switched):
     client["cdh"].power_set("payload", "on")
     client.step(seconds=0.5)
     assert [boot.get("kind") for boot in simulations["payload"].boots] == [None, "power cycle"]
+
+
+def test_in_real_time_who_runs_the_system_switches_the_computer(tmp_path, monkeypatch):
+    for name in ("cdh", "payload"):
+        (tmp_path / name).mkdir()
+        make_stand_in(tmp_path / name, reboot={"boot_ms": 100})
+    (tmp_path / "wsts-system.json").write_text(json.dumps({"system": "S", "ground": "cdh", "links": [], "elements": [
+        {"name": "cdh", "directory": "cdh", "bridge": "tcp:50100"},
+        {"name": "payload", "directory": "payload", "bridge": "tcp:50101", "power": {"element": "cdh", "supply": "payload"}}]}))
+    with SystemSimulation(tmp_path, auto_ports=True) as system:
+        payload = system.elements["payload"]
+        with WstsBridge(system.elements["cdh"].bridge) as cdh:
+            cdh.power_set("payload", "off")
+            eventually(lambda: payload.down)
+            time.sleep(0.3)
+            assert payload.down and system.exited() == [], "it waits for its power, and that is not the end of the run"
+            cdh.power_set("payload", "on")
+            eventually(lambda: not payload.down)
+            assert payload.boots[1]["kind"] == "power cycle" and payload.boots[1]["cause"] == "power switched off by cdh"
+            # Off and on again before anybody has looked
+            cdh.power_set("payload", "off on")
+            eventually(lambda: payload.boot == 3 and not payload.down)
+            # A connection that is lost and made again says nothing about the power
+            lost, request = [], WstsBridge.request
+
+            def lose_one(self, op, **fields):
+                if threading.current_thread().name == "wsts-power" and op == "status" and not lost:
+                    lost.append(op)
+                    raise BridgeError("lost")
+                return request(self, op, **fields)
+
+            monkeypatch.setattr(WstsBridge, "request", lose_one)
+            eventually(lambda: lost)
+            time.sleep(0.3)
+            assert payload.boot == 3 and not payload.down
 
 
 # ---- A plant that switches a supply ----

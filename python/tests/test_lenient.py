@@ -271,6 +271,7 @@ def test_an_adapted_register_surrogate_survives_the_analysis_done_again(tmp_path
     result = generate(flight, parse_manifest(data, SIM / "payload.yaml"), tmp_path / "out")
     assert [(d["key"], d["name"]) for d in result.report["skipped"]] == [
         ("models", "imu"),
+        ("power", "imuRail"),
         ("devices", "PayloadSim.powerDevice"),
         ("simulators.instances", "PayloadSim.powerDevice"),
         ("simulators.connections", "PayloadSim.powerDevice.transact -> PayloadSim.powerSim.transaction"),

@@ -1568,6 +1568,7 @@ class SystemSimulation:
         unswitched = {name: True for name in feeds}  # whether it is on while the computer that switches it is down
         cut: Dict[str, object] = {}  # the process whose power was cut last
         bridges: Dict[str, Tuple[int, WstsBridge]] = {}  # of the switching computers: the boot, and its bridge
+        counting: Dict[str, int] = {}  # the boot of each that `cuts` were counted in
         for name in feeds:
             self.elements[name].powered = functools.partial(on.__getitem__, name)
 
@@ -1582,12 +1583,14 @@ class SystemSimulation:
                         bridge.close()
                     bridge = WstsBridge(simulation.bridge, connect_timeout=2, request_timeout=5)
                     bridges[feeder] = (simulation.boot, bridge)
-                    for name, (other, _) in feeds.items():
-                        if other == feeder:
-                            cuts[name] = 0  # it counts from its boot
+                    if counting.get(feeder) != simulation.boot:
+                        counting[feeder] = simulation.boot
+                        cuts.update({name: 0 for name, (other, _) in feeds.items() if other == feeder})  # from its boot
                 return bridge.request("status")
             except BridgeError:
-                bridges.pop(feeder, None)
+                if bridge is not None:
+                    bridge.close()
+                bridges.pop(feeder, None)  # asked again, over a new connection
                 return None
 
         try:

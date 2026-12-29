@@ -117,8 +117,10 @@ def test_the_ground_element_commands_an_element_the_gds_does_not_reach(tmp_path)
     assert item["commands"][0] == "MODEL_SET"
     assert "GPIO_FORCE" in item["commands"] and "INJECT_PACKET" in item["commands"]
     assert item["endpoint_enums"]["WstsAdapted.PayloadGpioPins"] == [
-        {"constant": "heaterPin", "endpoint": "heaterPin"}, {"constant": "switchPin", "endpoint": "switchPin"},
-        {"constant": "watchdogPin", "endpoint": "watchdogPin"}]
+        {"constant": "heaterPin", "endpoint": "heaterPin"}, {"constant": "imuPower", "endpoint": "imuPower"},
+        {"constant": "switchPin", "endpoint": "switchPin"}, {"constant": "watchdogPin", "endpoint": "watchdogPin"}]
+    assert "POWER_SET" in item["commands"]
+    assert item["endpoint_enums"]["WstsAdapted.PayloadSupplies"] == [{"constant": "imuRail", "endpoint": "imuRail"}]
     out = tmp_path / "out" / "cdh"
     assert "instance wstsPayload: WstsAdapted.PayloadElement base id" in (out / "Cdh" / "Top" / "wsts_instances.fpp").read_text()
     fpp = (out / "WstsAdapted" / "Elements" / "Elements.fpp").read_text()

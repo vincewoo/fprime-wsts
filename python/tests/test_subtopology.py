@@ -48,7 +48,7 @@ def two_uarts(tmp_path):
     instances = (top / "instances.fpp").read_text()
     (top / "instances.fpp").write_text(instances.replace(
         "  # The serial sensor's driver is not here",
-        "  instance uart: VxWorksDrv.VxWorksUartDriver base id 0x10023000\n\n  # The serial sensor's driver is not here"))
+        "  instance uart: VxWorksDrv.VxWorksUartDriver base id 0x10024000\n\n  # The serial sensor's driver is not here"))
     topology = (top / "topology.fpp").read_text()
     (top / "topology.fpp").write_text(
         topology.replace("    instance vxTimer\n", "    instance vxTimer\n    instance uart\n")
@@ -475,6 +475,7 @@ def test_subtopology_inside_the_flight_project(tmp_path):
     # The project module is still added from the flight project, and redirected to the
     # copy; the module that overrides its configuration comes after it
     names = [line.split("/")[-1].rstrip('")') for line in added]
-    assert sorted(names) == ["Cdh", "CommandGate", "Heartbeat", "HubGuard", "SensorLink", "SerialSensor", "SimTelemetry", "project"]
+    assert sorted(names) == ["BoardGpio", "Cdh", "CommandGate", "Heartbeat", "HubGuard", "PowerSwitch", "SensorLink",
+                             "SerialSensor", "SimTelemetry", "project"]
     assert names.index("project") > names.index("SensorLink")
     assert 'add_fprime_subdirectory("${WSTS_FLIGHT_PROJECT}/SensorLib/SensorLink")' in added

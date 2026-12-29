@@ -41,6 +41,8 @@ topology `.cpp`) and its `Main.cpp`:
       UART) is substituted, and a `ground_relay` carries it to the GDS.
 - [ ] **Project drivers.** Components of your project that reach hardware through ports of
       their own. Decide per driver (see the chart below).
+- [ ] **Pins that switch power.** A GPIO output that turns a sensor, an instrument or another
+      computer on and off can do the same in the simulation ([Switched power](power.md)).
 - [ ] **A register interface component.** A component that FPGA or SoC drivers read and
       write 32-bit registers through, and that delivers interrupts. Replace that, not the
       drivers above it.
@@ -115,6 +117,7 @@ For comparison, this is what the survey finds in the example's two computers:
     | `VxWorksSvc.VxWatchDogTimer` | Catalog: `Wsts.SimTick` |
     | `comDriver`, the ground link | `keep` |
     | A UART inside the `SensorLink` subtopology of a library | Catalog, by its qualified name `SensorLink.uart` |
+    | `payloadOff`, a GPIO driver of the project that cuts Payload's power | `substitute` with `Wsts.SimGpio`; `power` of Payload in `wsts-system.yaml` |
     | A project time source | `substitute` with a simulation component, `endpoint: none` |
     | An existing serial sensor simulator component | `simulators`, `devices` |
     | `hubDriver` to Payload | A system link |
