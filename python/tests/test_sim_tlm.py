@@ -66,7 +66,7 @@ def test_generated_deployment_publishes_its_simulation_telemetry(tmp_path):
     # Generated alone, not in the system, its hub driver stays a real socket: no endpoint
     assert report["endpoints"] == ["fpgaRegs", "heaterPin", "i2cBus", "sensorUart", "spiBus", "spw", "switchPin",
                                    "watchdogPin"]
-    assert report["links"] == [] and report["timing"] and report["channels"] == 7 * 8 + 4
+    assert report["links"] == [] and report["timing"] and report["channels"] == 8 * 8 + 4
     assert report["base_id"] == result.report["control"]["control_base_id"] + sim_tlm.BASE_OFFSET
     added = result.report["dictionary"]["added"]["channels"]
     assert "Payload.wstsTlm.i2cBus_Unanswered" in added and "Payload.wstsTlm.LateTicks" in added

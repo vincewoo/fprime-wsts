@@ -71,6 +71,7 @@ module Payload {
       rateGroup10Hz.RateGroupMemberOut[0] -> imu.run
       rateGroup10Hz.RateGroupMemberOut[1] -> fpga.run
       rateGroup10Hz.RateGroupMemberOut[2] -> sunSensor.run
+      rateGroup10Hz.RateGroupMemberOut[3] -> watchdog.run
 
       rateGroupDriver.CycleOut[Ports_RateGroups.rateGroup1Hz] -> rateGroup1Hz.CycleIn
       rateGroup1Hz.RateGroupMemberOut[0] -> instrument.run
@@ -79,7 +80,6 @@ module Payload {
       rateGroup1Hz.RateGroupMemberOut[3] -> power.run
       rateGroup1Hz.RateGroupMemberOut[4] -> sensorUart.run
       rateGroup1Hz.RateGroupMemberOut[5] -> adc.run
-      rateGroup1Hz.RateGroupMemberOut[6] -> watchdog.run
       # bufferManager.schedIn is left unconnected: it reports telemetry, telemetry goes
       # through the hub, and the hub takes its buffers from that same buffer manager.
     }
