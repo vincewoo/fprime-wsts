@@ -283,6 +283,22 @@ class WstsBridge:
                 raise BridgeError(f"the simulation at {self.address} did not boot again within {timeout:g} s")
             time.sleep(0.02)
 
+    def link_peer(self, link: str, state: str, timeout: float = 12.0) -> None:
+        """Tell one end of a link that the computer at the other end went `down`, or is `up` again (who
+        reboots a computer does). Returns once everything it had sent has arrived, or it is connected."""
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                self.request("link_peer", timeout, link=link, state=state)
+                return
+            except ConnectionLost:
+                raise
+            except BridgeError as error:
+                # A computer that is starting may not have come to its links yet
+                if "no link" not in str(error) or time.monotonic() >= deadline:
+                    raise
+            time.sleep(0.02)
+
     def close(self) -> None:
         self._left = True
         self._closed = True

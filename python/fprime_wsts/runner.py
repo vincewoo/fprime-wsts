@@ -8,6 +8,7 @@ no terminals to juggle and an exit code that means something.
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import os
 import re
@@ -17,10 +18,13 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import weakref
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
+from . import boots
 from .fpp import WstsError
 from .plant_socket import free_port
 
@@ -317,7 +321,10 @@ def auto_bridge(bridge: str) -> str:
 
 
 def write_run_file(log_dir: Path, content: dict) -> None:
-    (log_dir / RUN_FILE).write_text(json.dumps({"pid": os.getpid(), **content}, indent=2) + "\n")
+    # In one piece: it is written again when a computer reboots, while clients read it
+    written = log_dir / f"{RUN_FILE}.new"
+    written.write_text(json.dumps({"pid": os.getpid(), **content}, indent=2) + "\n")
+    written.replace(log_dir / RUN_FILE)
 
 
 def read_run_file(directory: Path) -> Optional[dict]:
@@ -428,8 +435,22 @@ def sandbox_directory(report: dict, directory: Path) -> Optional[Path]:
     return (expanded if expanded.is_absolute() else Path(directory) / expanded).resolve()
 
 
+#: The simulations this process runs, by the address of their bridge: a conductor finds here who
+#: starts a computer again (supervisor)
+_supervised: "weakref.WeakValueDictionary[str, Simulation]" = weakref.WeakValueDictionary()
+
+
+def supervisor(bridge: str) -> Optional["Simulation"]:
+    """The simulation this process runs at a bridge address, if it does: only who started a
+    deployment can start it again"""
+    return _supervised.get(bridge)
+
+
 class Simulation:
-    """A running simulated deployment, optionally with a GDS (headless, or with its browser GUI)"""
+    """A running simulated deployment, optionally with a GDS (headless, or with its browser GUI).
+
+    It starts the deployment again when that reboots (boots.py, docs/user-guide/reboots.md): by
+    itself in real time and in stepped time, and for a conductor in lockstep, which says when."""
 
     def __init__(self, directory: Path, gds: bool = False, gds_port: int = 50000,
                  gds_gui: Optional[int] = None, gds_gui_addr: str = "127.0.0.1",
@@ -438,7 +459,8 @@ class Simulation:
                  log_dir: Optional[Path] = None, files_dir: Optional[Path] = None,
                  dictionary: Optional[Path] = None, env: Optional[Dict[str, str]] = None,
                  auto_ports: bool = False, zmq_transport: Optional[List[str]] = None,
-                 stepped: Optional[bool] = None, journal: Optional[bool] = None, restore=None):
+                 stepped: Optional[bool] = None, journal: Optional[bool] = None, restore=None,
+                 reboot: Optional[dict] = None):
         self.directory = Path(directory).resolve()
         self.binary, self.dictionary, self.report = find_artifacts(self.directory)
         # Snapshots (docs/snapshots.md): a journal of the run's inputs, and a snapshot to start
@@ -489,15 +511,201 @@ class Simulation:
         self._processes: List[subprocess.Popen] = []
         self.sim: Optional[subprocess.Popen] = None
         self.started = 0.0
+        # Reboots (boots.py). `reboot` overrides the manifest's section, by key
+        self.reboot_settings = boots.settings(self.report, reboot)
+        self.boot = 1
+        self.boots: List[dict] = [{"boot": 1, "tick": 0}]  # of every boot: its number, the tick it began at, why
+        self.crashes = 0  # reboots nobody asked for
+        self.down = False  # it has ended, and is about to be started again
+        self.boot_error: Optional[str] = None  # a later boot did not come up
+        self.on_down: Callable[[], None] = lambda: None  # tell the rest of the system
+        self.on_up: Callable[[], None] = lambda: None
+        self.on_change: Callable[[], None] = self._write_run_file
+        self._stopping = threading.Event()
+        self._launching = threading.Lock()  # a process is started or the run is stopped, not both
+        self._watcher: Optional[threading.Thread] = None
+        self._env: Dict[str, str] = {}
+        self._arguments: List[str] = []
+        self._models: List[str] = []
+        self._model_process: Optional[subprocess.Popen] = None
+
+    def _write_run_file(self) -> None:
+        if self.owns_run_file and not self._stopping.is_set():
+            write_run_file(self.log_dir, self.addresses())
 
     def _start_gds(self, command: List[str], log) -> None:
         self._gds_process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT,
                                              cwd=self.log_dir, start_new_session=True)
         self._processes.append(self._gds_process)
 
+    @property
+    def lockstep(self) -> bool:
+        return self._env.get("WSTS_LOCKSTEP") == "1"
+
+    @property
+    def sim_log(self) -> Path:
+        """The log of the boot that runs, or ran last"""
+        return boots.numbered(self.log_dir / "sim.log", self.boot)
+
+    def _launch(self, env: Dict[str, str]) -> None:
+        """Start the deployment's process, in place of the one before it"""
+        with self._launching:
+            if self._stopping.is_set():
+                raise WstsError("the run is being stopped")
+            with open(self.sim_log, "w") as log:
+                process = subprocess.Popen([str(self.binary), *self._arguments], stdout=log, stderr=subprocess.STDOUT,
+                                           cwd=self.log_dir, env=env)
+            if self.sim in self._processes:
+                self._processes[self._processes.index(self.sim)] = process
+            else:
+                self._processes.append(process)
+            self.sim = process
+
+    def _wait_for_bridge(self) -> None:
+        opened = True
+        if self.bridge.startswith("tcp:"):
+            port = int(self.bridge.rsplit(":", 1)[-1])
+            opened = not port or _wait_for_port(port, 15, self.sim)
+        elif self.bridge.startswith("unix:") and (self._models or self.boot > 1):
+            opened = _wait_for_path(self.bridge[5:], 15, self.sim)
+        if not opened:
+            raise self._start_error(f"the simulation did not open its bridge on {self.bridge}", self.sim.poll(),
+                                    self.sim_log)
+
+    # ---- Reboots (docs/user-guide/reboots.md) ----
+
+    def restarts(self) -> bool:
+        """Whether the deployment, which has ended, is to be started again: it was asked to reboot, or
+        the manifest says that a crash is a reboot (`reboot.on_exit`), up to `max_boots` of them"""
+        if self._stopping.is_set() or self.boot_error or self.sim is None:
+            return False
+        if not self.lockstep and (self._watcher is None or not self._watcher.is_alive()):
+            return False
+        return self.sim.poll() == boots.EXIT_CODE or (
+            self.reboot_settings["on_exit"] == "reboot" and self.crashes < self.reboot_settings["max_boots"])
+
+    def gone(self) -> bool:
+        """The deployment has ended, and is not coming back"""
+        if self.sim is None:
+            return False
+        if self.boot_error:
+            return True
+        return not self.down and self.sim.poll() is not None and not self.restarts()
+
+    @property
+    def boot_loop(self) -> Optional[str]:
+        """What to say of a deployment that kept crashing after each of its reboots"""
+        limit = self.reboot_settings["max_boots"]
+        if self.reboot_settings["on_exit"] == "reboot" and self.crashes >= limit and self.gone():
+            return (f"boot loop: it ended by itself again after {self.crashes} reboots, as many as its manifest "
+                    f"allows (reboot.max_boots: {limit})")
+        return None
+
+    def cause_of_end(self) -> str:
+        """Why the deployment that has just ended did, for the next boot's event"""
+        code = self.sim.wait()
+        if code == boots.EXIT_CODE:
+            return boots.read_state(self.log_dir / boots.STATE_FILE)["cause"] or "requested"
+        assertion = self.assertion()
+        if assertion:
+            return f"assert {assertion['file']}:{assertion['line']}"
+        if code < 0:
+            try:
+                return signal.Signals(-code).name
+            except ValueError:
+                return f"signal {-code}"
+        return f"exit code {code}"
+
+    def go_down(self, asked: bool) -> str:
+        """The deployment ends, or has: a reboot begins. `asked` is what a conductor that switches it
+        off says; otherwise its exit code tells. Returns the cause."""
+        self.down = True
+        cause = self.cause_of_end()
+        if not asked and self.sim.returncode != boots.EXIT_CODE:
+            self.crashes += 1
+        if self._model_process is not None:  # the Python device models served the last boot
+            end_group(self._model_process.pid)
+        self.on_change()
+        return cause
+
+    def boot_again(self, tick: int, cause: str) -> None:
+        """Start the next boot, which joins the run at `tick`, and wait until it can be talked to"""
+        before = boots.read_state(self.log_dir / boots.STATE_FILE)
+        self.boot += 1
+        env = {key: value for key, value in self._env.items()
+               if key not in ("WSTS_SCENARIO", "WSTS_SCENARIO_MODE", "WSTS_GROUND_HOLD_TICK", "WSTS_START_PAUSED")}
+        env.update(WSTS_BOOT=str(self.boot), WSTS_BOOT_CAUSE=cause, WSTS_START_TICK=str(tick))
+        if self.reboot_settings["clock"] == "epoch":
+            env["WSTS_BOOT_CLOCK"] = "epoch"
+        if self.record:
+            env["WSTS_RECORD"] = str(boots.numbered(Path(self.record).resolve(), self.boot))
+        if self._models:
+            env["WSTS_START_PAUSED"] = "1"  # until they are on their endpoints
+        self.boots.append({"boot": self.boot, "tick": tick, "cause": cause})
+        self._launch(env)
+        self._wait_for_bridge()
+        if self._models:
+            self._start_models(self._models, resume=False)
+            with self.connect() as bridge:  # and then as it was driven before
+                if before["step_until"] > tick:
+                    bridge.request("step", ticks=before["step_until"] - tick)
+                elif not before["paused"] and not before["step_until"]:
+                    bridge.resume()
+        if self.gds:
+            # The GDS stayed up, and takes the ground link of the new boot
+            deadline = time.monotonic() + 15
+            while not _link_established(self.gds_port):
+                if self.sim.poll() is not None or time.monotonic() >= deadline:
+                    raise self._start_error(f"the deployment did not connect to the GDS again on port {self.gds_port}",
+                                            self.sim.poll(), self.log_dir)
+                time.sleep(0.02)
+
+    def is_up(self) -> None:
+        """The reboot is over"""
+        self.down = False
+        self.on_change()
+
+    def _watch(self) -> None:
+        """Start the deployment again whenever it reboots. Not in lockstep, where the conductor does it at
+        an instant of the system's."""
+        while True:
+            self.sim.wait()
+            if not self.restarts():
+                return
+            ended = time.monotonic()
+            try:
+                cause = self.go_down(asked=False)
+                before = boots.read_state(self.log_dir / boots.STATE_FILE)
+                period = before["period_ns"]
+                down_ns = int(round(self.reboot_settings["boot_ms"] * 1e6))
+                self.on_down()
+                tick = before["tick"] + boots.boot_ticks(self.reboot_settings["boot_ms"], period)
+                if not before["stepped"] and not before["paused"] and period:
+                    # Real time went on: the boot takes its time, and joins where the others have got to
+                    rate = before["rate_micro"] / 1e6 or 1.0
+                    if self._stopping.wait(max(0.0, ended + down_ns / 1e9 / rate - time.monotonic())):
+                        return
+                    tick = before["tick"] + int((time.monotonic() - ended) * 1e9 * rate) // period
+                self.boot_again(tick, cause)
+                self.on_up()
+                self.is_up()
+            except Exception as error:
+                if not self._stopping.is_set():
+                    self.boot_error = str(error)
+                    print(f"fprime-wsts: boot {self.boot} did not come up: {error}", file=sys.stderr)
+                self.down = False
+                return
+
     def start(self) -> "Simulation":
+        try:
+            return self._start()
+        except BaseException:
+            self.stop()
+            raise
+
+    def _start(self) -> "Simulation":
         self.log_dir.mkdir(parents=True, exist_ok=True)
-        arguments: List[str] = []
+        arguments = self._arguments
         if self.gds:
             executable = shutil.which("fprime-gds")
             if executable is None:
@@ -510,7 +718,7 @@ class Simulation:
             command = gds_command(executable, self.dictionary, self.gds_port, self.log_dir / "gds",
                                   self.gds_gui, self.gds_gui_addr, self.zmq_transport, client=self.gds_is_client,
                                   extra=self.report.get("run", {}).get("gds_args"))
-            arguments = ["-a", "127.0.0.1", "-p", str(self.gds_port)]
+            arguments += ["-a", "127.0.0.1", "-p", str(self.gds_port)]
             if not self.gds_is_client:
                 self._start_gds(command, gds_log)
         env = dict(os.environ)
@@ -567,28 +775,25 @@ class Simulation:
             env["WSTS_RECORD"] = str(Path(self.record).resolve())
         if self.journal:
             snapshots.write_journal_meta(self, env.get("WSTS_START_PAUSED") == "1", self.extra_env)
-        sim_log = open(self.log_dir / "sim.log", "w")
-        self.sim = subprocess.Popen([str(self.binary), *arguments], stdout=sim_log, stderr=subprocess.STDOUT,
-                                    cwd=self.log_dir, env=env)
-        self._processes.append(self.sim)
+        # What the next boot takes over from this one is kept outside the process (boots.py)
+        state = self.log_dir / boots.STATE_FILE
+        for left in (state, state.with_name(state.name + ".kept")):
+            left.unlink(missing_ok=True)
+        for path in (self.log_dir / "sim.log", *([Path(self.record).resolve()] if self.record else [])):
+            boots.forget(path)
+        env["WSTS_BOOT_FILE"] = str(state)
+        self._env, self._models = env, models
         self.started = time.monotonic()
-        if self.bridge.startswith("tcp:"):
-            port = int(self.bridge.rsplit(":", 1)[-1])
-            if port and not _wait_for_port(port, 15, self.sim):
-                code = self.sim.poll()
-                self.stop()
-                raise self._start_error(f"the simulation did not open its bridge on {self.bridge}", code,
-                                        self.log_dir / "sim.log")
+        self._launch(env)
+        self._wait_for_bridge()
         if models:
             self._start_models(models)
         if self.gds and self.gds_is_client:
             # The deployment listens, and the GDS connects: the GDS retries, but the deployment
             # takes a single client, so it starts once the port is open
             if not _wait_until_listening(self.gds_port, 30, self.sim):
-                code = self.sim.poll()
-                self.stop()
                 raise self._start_error(f"the deployment did not listen for the GDS on port {self.gds_port}",
-                                        code, self.log_dir)
+                                        self.sim.poll(), self.log_dir)
             self._start_gds(command, gds_log)
         if self.gds:
             # The deployment's TCP client retries until the GDS is listening
@@ -596,13 +801,10 @@ class Simulation:
             gds_process = self._gds_process
             while not _link_established(self.gds_port):
                 if gds_process.poll() is not None:
-                    self.stop()
                     raise WstsError(f"fprime-gds exited during start-up; see {self.log_dir / 'gds.log'}")
                 if self.sim.poll() is not None or time.monotonic() >= deadline:
-                    code = self.sim.poll()
-                    self.stop()
                     raise self._start_error(f"the deployment did not connect to the GDS on port {self.gds_port}",
-                                            code, self.log_dir)
+                                            self.sim.poll(), self.log_dir)
                 time.sleep(0.2)
             # The link is seen in the kernel's table as soon as the connection is made, which is a
             # little before fprime-gds has set up the rest of its pipeline behind it (its comm
@@ -616,16 +818,16 @@ class Simulation:
         if self.restore is not None:
             from . import snapshots
 
-            try:
-                snapshots.start_replay(self, self.restore)
-                # An element of a system in lockstep replays under the system's conductor
-                if self.extra_env.get("WSTS_LOCKSTEP") != "1":
-                    self.restored_status = snapshots.complete_restore(self, self.restore)
-            except BaseException:
-                self.stop()
-                raise
-        if self.owns_run_file:
-            write_run_file(self.log_dir, self.addresses())
+            snapshots.start_replay(self, self.restore)
+            # An element of a system in lockstep replays under the system's conductor
+            if not self.lockstep:
+                self.restored_status = snapshots.complete_restore(self, self.restore)
+        if self.bridge != "none":
+            _supervised[self.bridge] = self
+        if not self.lockstep:
+            self._watcher = threading.Thread(target=self._watch, name="wsts-reboots", daemon=True)
+            self._watcher.start()
+        self._write_run_file()
         return self
 
     def addresses(self) -> dict:
@@ -633,49 +835,51 @@ class Simulation:
         found: dict = {"bridge": self.bridge, "directory": str(self.directory)}
         if getattr(self, "conducted", False):
             found["conducted"] = True  # in lockstep, stepped with its plants by a conductor
+        if self.boot > 1 or self.down:
+            found.update(boot=self.boot, down=self.down)
         if self.gds:
             found.update(gds_port=self.gds_port, gds_gui=self.gds_gui_url, zmq_transport=self.zmq_transport,
                          dictionary=str(self.dictionary) if self.dictionary else None)
         return found
 
-    def _start_models(self, files: List[str], timeout: float = 20.0) -> None:
+    def _start_models(self, files: List[str], timeout: float = 20.0, resume: bool = True) -> None:
         """Start the Python device models, wait until they are on their endpoints, then let
         the deployment run"""
         from .bridge import BridgeError, WstsBridge
         from .models import READY
 
-        if self.bridge.startswith("unix:") and not _wait_for_path(self.bridge[5:], 15, self.sim):
-            code = self.sim.poll()
-            self.stop()
-            raise self._start_error(f"the simulation did not open its bridge on {self.bridge}", code,
-                                    self.log_dir / "sim.log")
-        log_path = self.log_dir / "models.log"
-        log = open(log_path, "w")
-        process = subprocess.Popen([sys.executable, "-u", "-m", "fprime_wsts.models", "--bridge", self.bridge, *files],
-                                   stdout=log, stderr=subprocess.STDOUT, cwd=self.log_dir, start_new_session=True)
-        self._processes.insert(0, process)  # stopped after the deployment, which it serves
+        log_path = boots.numbered(self.log_dir / "models.log", self.boot)
+        with self._launching:
+            if self._stopping.is_set():
+                raise WstsError("the run is being stopped")
+            with open(log_path, "w") as log:
+                process = subprocess.Popen([sys.executable, "-u", "-m", "fprime_wsts.models", "--bridge", self.bridge,
+                                            *files], stdout=log, stderr=subprocess.STDOUT, cwd=self.log_dir,
+                                           start_new_session=True)
+            if self._model_process in self._processes:
+                self._processes.remove(self._model_process)
+            self._model_process = process
+            self._processes.insert(0, process)  # stopped after the deployment, which it serves
         deadline = time.monotonic() + timeout
         while READY not in log_path.read_text(errors="replace"):
             if process.poll() is not None or time.monotonic() >= deadline:
                 why = "did not attach in time" if process.poll() is None else f"stopped (exit code {process.returncode})"
                 said = [line for line in log_path.read_text(errors="replace").splitlines() if line.strip()]
-                self.stop()
                 raise WstsError(f"the Python device models {why}" + (f": {said[-1]}" if said else "")
                                 + f"; see {log_path}")
             time.sleep(0.05)
-        if self.hold:
+        if self.hold or not resume:
             return
         try:
             with WstsBridge(self.bridge) as bridge:
                 bridge.resume()
         except BridgeError as error:
-            self.stop()
             raise WstsError(f"could not resume the simulation after attaching its Python models: {error}") from None
 
     def assertion(self) -> Optional[dict]:
         """The F Prime assert the deployment's log ends with, if any (see `explain_assert`)"""
         try:
-            log = (self.log_dir / "sim.log").read_text(errors="replace")
+            log = self.sim_log.read_text(errors="replace")
         except OSError:
             return None
         return explain_assert(self.directory, log, self.report)
@@ -700,7 +904,10 @@ class Simulation:
 
     def stop(self) -> Optional[int]:
         code = None
-        for process in reversed(self._processes):
+        self._stopping.set()
+        with self._launching:
+            processes = list(reversed(self._processes))  # none is added from here on
+        for process in processes:
             if process.poll() is None:
                 try:
                     if process is self.sim:
@@ -715,19 +922,29 @@ class Simulation:
                     process.kill()
                     process.wait()
             if process is self.sim:
-                code = process.returncode
+                code = None if self.down and process.returncode == boots.EXIT_CODE else process.returncode
             else:
                 # The GDS and the model server lead a process group of their own. Whether
                 # the leader went by itself, on the interrupt or by force, nothing of its
                 # group may outlive the run: a GDS child left behind keeps a processor busy.
                 end_group(process.pid)
         self._processes.clear()
+        if self._watcher is not None and self._watcher is not threading.current_thread():
+            self._watcher.join(20)
+        if _supervised.get(self.bridge) is self:
+            del _supervised[self.bridge]
         if self.owns_run_file:
             (self.log_dir / RUN_FILE).unlink(missing_ok=True)
         if self._zmq_dir:
             shutil.rmtree(self._zmq_dir, ignore_errors=True)
             self._zmq_dir = None
         return code
+
+    def boot_summary(self) -> dict:
+        """What the summary of a run says of its reboots, when there were any"""
+        loop = self.boot_loop
+        return {**({"boots": self.boots} if self.boot > 1 or loop else {}), **({"boot_loop": loop} if loop else {}),
+                **({"boot_error": self.boot_error} if self.boot_error else {})}
 
     def __enter__(self) -> "Simulation":
         return self.start()
@@ -811,15 +1028,16 @@ def merge_recordings(sources: Dict[str, Path], target: Path) -> int:
     target.parent.mkdir(parents=True, exist_ok=True)
     lines = 0
     with open(target, "w", newline="\n") as merged:
-        for name, path in sources.items():
-            for number, line in enumerate(Path(path).read_text().splitlines(), 1):
-                text = line.strip()
-                if not text:
-                    continue
-                if not text.startswith("{"):
-                    raise WstsError(f"{path}:{number}: not a line of a recording")
-                merged.write('{"element": ' + json.dumps(name) + "," + text[1:] + "\n")
-                lines += 1
+        for name, first in sources.items():
+            for path in boots.files(first):  # one per boot of the element
+                for number, line in enumerate(Path(path).read_text().splitlines(), 1):
+                    text = line.strip()
+                    if not text:
+                        continue
+                    if not text.startswith("{"):
+                        raise WstsError(f"{path}:{number}: not a line of a recording")
+                    merged.write('{"element": ' + json.dumps(name) + "," + text[1:] + "\n")
+                    lines += 1
     return lines
 
 
@@ -1011,7 +1229,8 @@ class SystemSimulation:
                  scenarios: Optional[Dict[str, str]] = None, scenario_mode: str = "stimulus",
                  records: Optional[Dict[str, str]] = None, stepped: Optional[bool] = None,
                  record_merged: Optional[str] = None, scenario_merged: Optional[str] = None,
-                 journal: Optional[bool] = None, restore=None):
+                 journal: Optional[bool] = None, restore=None, reboot: Optional[Dict[str, dict]] = None):
+        """`reboot`: over the elements' manifests, how they reboot: {"payload": {"on_exit": "reboot"}}"""
         from .system import load_description
 
         self.directory = Path(directory).resolve()
@@ -1032,6 +1251,10 @@ class SystemSimulation:
         self.description["log_dir"] = str(self.log_dir)  # where a conductor writes its plants' traces
         self.dictionary: Optional[Path] = None
         self.elements: Dict[str, Simulation] = {}
+        self.reboot = dict(reboot or {})
+        self._rebooting = threading.RLock()  # one element's reboot tells the others at a time
+        self._stopping = False
+        self._running = False  # everything has started
         self.started = 0.0
         self._link_dir: Optional[str] = None
         # NAME=VALUE for every element, <element>.NAME=VALUE for one
@@ -1162,15 +1385,20 @@ class SystemSimulation:
                     stepped=self.stepped,
                     journal=self.journal,
                     restore=self.restore.elements[name] if self.restore is not None else None,
+                    reboot=self.reboot.get(name),
                 )
                 simulation.owns_run_file = False
+                simulation.on_change = self._write_run_file
+                simulation.on_down = functools.partial(self._tell_peers, name, "down")
+                simulation.on_up = functools.partial(self._tell_peers, name, "up")
                 self.elements[name] = simulation
                 try:
                     simulation.start()
                 except WstsError as error:
                     raise WstsError(f"element '{name}': {error}") from None
             self._wait_for_links()
-            write_run_file(self.log_dir, self.addresses())
+            self._running = True
+            self._write_run_file()
             self._merge_pending = bool(self.record_merged)
         except BaseException:
             self.stop()
@@ -1216,11 +1444,50 @@ class SystemSimulation:
         """Where this run can be reached: each element's bridge, and the GDS on the ground element"""
         found: dict = {"elements": {name: simulation.bridge for name, simulation in self.elements.items()},
                        "directory": str(self.directory), "log_dir": str(self.log_dir)}
+        rebooted = {name: simulation.boot for name, simulation in self.elements.items() if simulation.boot > 1}
+        down = [name for name, simulation in self.elements.items() if simulation.down]
+        if rebooted or down:
+            found.update(boots=rebooted, down=down)
         ground = self.elements.get(self.ground)
         if self.gds and ground:
             found.update(gds_port=ground.gds_port, gds_gui=ground.gds_gui_url, zmq_transport=ground.zmq_transport,
                          dictionary=str(self.dictionary) if self.dictionary else None)
         return found
+
+    def _write_run_file(self) -> None:
+        with self._rebooting:
+            if self._running and not self._stopping:
+                write_run_file(self.log_dir, self.addresses())
+
+    def _tell_peers(self, name: str, state: str) -> None:
+        """In real time: the elements linked to one that went down, or is up again, hear of it, and one that
+        is up again hears of those that are down. In lockstep the conductor does this, between two instants."""
+        from .bridge import BridgeError, WstsBridge
+
+        def tell(element: str, link: str, what: str) -> None:
+            simulation = self.elements[element]
+            if simulation.bridge == "none" or simulation.sim is None or simulation.sim.poll() is not None:
+                return
+            try:
+                with WstsBridge(simulation.bridge, connect_timeout=2, request_timeout=12) as bridge:
+                    bridge.link_peer(link, what)
+            except BridgeError as error:
+                if not self._stopping and simulation.sim.poll() is None:
+                    print(f"fprime-wsts: warning: element '{element}': link {link}, {name} {state}: {error}",
+                          file=sys.stderr)
+
+        with self._rebooting:
+            for link in self.description["links"]:
+                ends = (link["a"]["element"], link["b"]["element"])
+                if name not in ends:
+                    continue
+                other = ends[1] if ends[0] == name else ends[0]
+                if not self.elements[other].down:
+                    tell(other, link["name"], state)
+                    if state == "up":
+                        tell(name, link["name"], "up")
+                elif state == "up":
+                    tell(name, link["name"], "down")
 
     def _wait_for_links(self, timeout: float = 20.0) -> None:
         from .bridge import BridgeError, WstsBridge, links_expected_started, links_expected_up
@@ -1244,15 +1511,15 @@ class SystemSimulation:
                         if time.monotonic() >= deadline:
                             raise WstsError(
                                 f"element '{name}': {status.get('links_up', 0)} of {up.get(name, 0)} link(s) "
-                                f"came up; see {simulation.log_dir / 'sim.log'}"
+                                f"came up; see {simulation.sim_log}"
                             )
                         time.sleep(0.1)
             except BridgeError as error:
-                raise WstsError(f"element '{name}': {error}; see {simulation.log_dir / 'sim.log'}") from None
+                raise WstsError(f"element '{name}': {error}; see {simulation.sim_log}") from None
 
     def exited(self) -> List[str]:
-        """Elements whose deployment is no longer running"""
-        return [name for name, simulation in self.elements.items() if simulation.sim and simulation.sim.poll() is not None]
+        """Elements whose deployment is no longer running, and is not rebooting"""
+        return [name for name, simulation in self.elements.items() if simulation.gone()]
 
     def connect(self):
         """Client for the whole system: one bridge per element"""
@@ -1286,6 +1553,9 @@ class SystemSimulation:
                 pass
 
     def stop(self) -> Dict[str, Optional[int]]:
+        self._stopping = True
+        for simulation in self.elements.values():
+            simulation._stopping.set()  # none that ends from here on is started again
         self._pause_everything()
         codes = {name: simulation.stop() for name, simulation in reversed(list(self.elements.items()))}
         if self._merge_pending:
@@ -1473,8 +1743,9 @@ def _run_system_cli(args) -> int:
         interrupted = True
     crashed = system.exited()
     asserts = {name: system.elements[name].assertion() for name in crashed}
+    rebooted = {name: simulation.boot_summary() for name, simulation in system.elements.items()}
     for name, simulation in system.elements.items():
-        if name in crashed or simulation.bridge == "none":
+        if name in crashed or simulation.down or simulation.bridge == "none":
             continue
         try:
             with simulation.connect() as bridge:
@@ -1513,6 +1784,7 @@ def _run_system_cli(args) -> int:
                 "logs": str(simulation.log_dir),
                 "final_status": statuses.get(name, {}),
                 **({"assert": _assert_summary(asserts[name])} if asserts.get(name) else {}),
+                **rebooted[name],
             }
             for name, simulation in system.elements.items()
         },
@@ -1544,7 +1816,7 @@ def _run_system_cli(args) -> int:
     if stuck:
         for name, why in stuck.items():
             print(f"lockstep: a tick of element '{name}' did not finish, and the system stopped at "
-                  f"{timing['sim_seconds']} s. Work outstanding: {why}; see {system.elements[name].log_dir / 'sim.log'}",
+                  f"{timing['sim_seconds']} s. Work outstanding: {why}; see {system.elements[name].sim_log}",
                   file=sys.stderr)
         return 1
     if lockstep_error:
@@ -1553,10 +1825,15 @@ def _run_system_cli(args) -> int:
     if crashed:
         for name in crashed:
             print(f"element '{name}' exited on its own"
-                  + (f": {asserts[name]['message']}" if asserts.get(name) else "")
-                  + f"; see {system.elements[name].log_dir / 'sim.log'}", file=sys.stderr)
+                  + (f": {asserts[name]['message']}" if asserts.get(name) else "") + _boot_note(rebooted[name])
+                  + f"; see {system.elements[name].sim_log}", file=sys.stderr)
         return 1
     return 0 if all(code in (0, None) for code in codes.values()) else 1
+
+
+def _boot_note(summary: dict) -> str:
+    said = summary.get("boot_loop") or summary.get("boot_error")
+    return f"; {said}" if said else ""
 
 
 def _assert_summary(assertion: dict) -> dict:
@@ -1687,7 +1964,7 @@ def _run_cli(args) -> int:
                       "lockstep")
             try:
                 stuck, lockstep_error = conduct_deployment(simulation, plants, args.duration,
-                                                           keep_going=lambda: simulation.sim.poll() is None,
+                                                           keep_going=lambda: not simulation.gone(),
                                                            restore=simulation.restore)
             except WstsError:
                 simulation.stop()  # a restore that differs from its snapshot: nothing is handed over
@@ -1714,13 +1991,18 @@ def _run_cli(args) -> int:
             ticks = max(1, -(-int(args.duration * 1e9) // period) - (0 if simulation.restore is not None else now["tick"]))
             watch.request("step", ticks=ticks)
         paused_at = None  # (tick, scenario step) a held run was first seen paused at, and when
-        while simulation.sim.poll() is None and not conducted:
+        while not simulation.gone() and not conducted:
             if watch is not None:
                 # Stepped time: the duration is simulated seconds, and a tick that cannot
                 # finish ends the run
                 try:
+                    if watch.lost and not simulation.down:
+                        watch.reconnect()  # it has booted again
                     now = watch.status()
                 except Exception:
+                    if simulation.down or simulation.restarts() or (watch.lost and simulation.sim.poll() is None):
+                        time.sleep(0.02)
+                        continue
                     break  # the deployment is going
                 if now.get("stuck"):
                     stuck = now["stuck"]
@@ -1745,21 +2027,22 @@ def _run_cli(args) -> int:
                 break
             time.sleep(0.1)
         if watch is not None:
-            if simulation.hold and not stuck and simulation.sim.poll() is None:
+            if simulation.hold and not stuck and not simulation.gone():
                 try:
                     watch.wait_quiescent(timeout=15)
                 except Exception:
                     pass
             watch.close()
-        crashed = simulation.sim.poll() is not None
+        crashed = simulation.gone()
     except KeyboardInterrupt:
         interrupted = True
-    if not crashed and simulation.bridge != "none":
+    if not crashed and not simulation.down and simulation.bridge != "none":
         try:
             with simulation.connect() as bridge:
                 status = with_traffic(bridge, bridge.status())
         except Exception:
             status = {}
+    rebooted = simulation.boot_summary()
     code = simulation.stop()
     assertion = simulation.assertion() if crashed else None
     wall = round(time.monotonic() - simulation.started, 2)
@@ -1787,6 +2070,7 @@ def _run_cli(args) -> int:
         **({"journal": str(simulation.log_dir / "journal.json")} if simulation.journal else {}),
         **timing,
         **({"assert": _assert_summary(assertion)} if assertion else {}),
+        **rebooted,
     }
     if args.json:
         print(json.dumps(summary, indent=2))
@@ -1803,14 +2087,14 @@ def _run_cli(args) -> int:
         print(f"stepped time: a tick did not finish, and the simulation paused. Work outstanding: {stuck}. A handler "
               "that waits for something no thread of this tick brings (a device of the host, a later tick) cannot be "
               "stepped: give the component a surrogate, or "
-              f"run in real time; see {simulation.log_dir / 'sim.log'}", file=sys.stderr)
+              f"run in real time; see {simulation.sim_log}", file=sys.stderr)
         return 1
     if lockstep_error:
         print(f"lockstep: {lockstep_error}", file=sys.stderr)
         return 1
     if crashed:
         print("the simulation exited on its own" + (f": {assertion['message']}" if assertion else "")
-              + f"; see {simulation.log_dir / 'sim.log'}", file=sys.stderr)
+              + _boot_note(rebooted) + f"; see {simulation.sim_log}", file=sys.stderr)
         return 1
     return 0 if code in (0, None) else 1
 

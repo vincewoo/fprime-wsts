@@ -26,6 +26,10 @@ time base, in simulated seconds:
     {"time": 2.0, "element": "payload", "op": "inject_bytes", "endpoint": "sensorUart", "text": "$TEMP,95.5\\n"}
     {"time": 3.0, "link": "hub", "op": "fault_set", "kind": "drop", "direction": "a_to_b"}
 
+A computer that reboots (docs/user-guide/reboots.md) goes down between two instants. The others go
+on without it, an instant still falls on each of its ticks (so plants keep their rhythm), and after
+its boot time it is started again and joins at the tick the system's time has got to.
+
 The conductor has bridge connections of its own: the requests that grant ticks block their
 connection until the ticks are finished.
 """
@@ -33,11 +37,15 @@ connection until the ticks are finished.
 from __future__ import annotations
 
 import json
+import subprocess
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-from .bridge import BridgeError, WstsBridge, link_traffic
+from .boots import STAYS_SET
+from .bridge import BridgeError, ConnectionLost, WstsBridge, link_traffic
+from .fpp import WstsError
 
 #: Wall-clock seconds an element may take over one instant before the conductor gives up.
 #: An element reports a tick that does not finish itself, after WSTS_STEP_LIMIT_MS (10 s).
@@ -56,6 +64,15 @@ class Stuck(LockstepError):
         self.time_ns = time_ns
         super().__init__("; ".join(f"{name}: {why}" for name, why in stuck.items())
                          + f" (at {time_ns / 1e9:g} s of simulated time)")
+
+
+@dataclass
+class Down:
+    """A computer that is down, on its way to its next boot"""
+    cause: str
+    boot_ns: int  # the simulated time at which its start-up runs
+    period_ns: int  # of its ticks
+    waiting: List[dict] = field(default_factory=list)  # what was set on it meanwhile (boots.STAYS_SET)
 
 
 def _seconds_to_ns(seconds: float) -> int:
@@ -156,7 +173,9 @@ class Conductor:
         for name, link in self.system.links.items():
             self.ends.append((name, link["a"]["element"], link["b"]["element"]))
             self.ends.append((name, link["b"]["element"], link["a"]["element"]))
-        self.state: Dict[str, dict] = {}
+        self.state: Dict[str, dict] = {}  # of the elements that are up
+        self.down: Dict[str, Down] = {}
+        self._time_ns = 0  # of the last instant this conductor took
         self.instants = 0  # instants taken by this conductor
         self.exchange_in_grant = exchange_in_grant
         # What the plants' queries last answered, by element and query (_query_key): given by
@@ -178,8 +197,15 @@ class Conductor:
                 self.system.close()
                 raise
 
-    def close(self) -> None:
+    def close(self, boot: bool = False) -> None:
+        """`boot`: start the elements that are down before their time is up, since nobody else will"""
         try:
+            if boot:
+                for name in list(self.down):
+                    try:
+                        self._boot(name, self.time_ns)
+                    except (WstsError, BridgeError):
+                        pass  # the run is being stopped
             for coupling in self.couplings:
                 coupling.stop()
         finally:
@@ -226,10 +252,19 @@ class Conductor:
         """Read the status of the elements (all of them by default). What their last grants
         answered for the plants is forgotten: the elements are read again because something
         else may have acted on them (a call from outside, a pause, a scenario's actions)."""
-        for name in names or list(self.bridges):
-            self.state[name] = self.bridges[name].status()
+        lost = []
+        for name in self.up() if names is None else names:
             self.answers.pop(name, None)
+            try:
+                self.state[name] = self.bridges[name].status()
+            except ConnectionLost as error:
+                lost.append((name, error))
+        self._crashed(lost, self.time_ns)
         return self.state
+
+    def up(self) -> List[str]:
+        """The elements that are not down, in the order of the system"""
+        return [name for name in self.bridges if name not in self.down]
 
     def check(self) -> None:
         """Raise LockstepError unless every element is in lockstep and knows its tick period"""
@@ -243,13 +278,14 @@ class Conductor:
         if problems:
             raise LockstepError("; ".join(problems))
 
-    def wait_ready(self, timeout: float = 20.0, alive: Callable[[], bool] = lambda: True) -> None:
+    def wait_ready(self, timeout: float = 20.0, alive: Callable[[], bool] = lambda: True,
+                   names: Optional[List[str]] = None) -> None:
         """Wait until every element is in lockstep, has settled after start-up and knows its
         tick period: the state the first instant must meet in every run"""
         deadline = time.monotonic() + timeout
         while True:
-            self.refresh()
-            waiting = [name for name, status in self.state.items()
+            self.refresh(names)
+            waiting = [name for name, status in self.state.items() if names is None or name in names
                        if not (status.get("tick_period_ns") and status.get("settled", True))]
             if not waiting:
                 break
@@ -267,14 +303,20 @@ class Conductor:
     def time_ns(self) -> int:
         """The system's simulated time: that of the last instant taken. Each element is at its
         own last tick, at or before it."""
-        return max(self.element_ns(name) for name in self.state)
+        return max([self._time_ns, *(self.element_ns(name) for name in self.state)])
+
+    def _next_tick_ns(self, name: str) -> int:
+        """The time of an element's next tick. One that is down keeps its place in time."""
+        if name in self.down:
+            period = self.down[name].period_ns
+            return (self.time_ns // period + 1) * period
+        return (int(self.state[name]["tick"]) + 1) * int(self.state[name]["tick_period_ns"])
 
     def next_instant(self) -> Tuple[int, List[str]]:
-        """The time of the next instant, and the elements that have a tick at it"""
-        upcoming = {name: (int(status["tick"]) + 1) * int(status["tick_period_ns"])
-                    for name, status in self.state.items()}
+        """The time of the next instant, and the elements that take a tick at it"""
+        upcoming = {name: self._next_tick_ns(name) for name in self.bridges if name in self.state or name in self.down}
         at = min(upcoming.values())
-        return at, [name for name in self.bridges if upcoming[name] == at]
+        return at, [name for name in self.up() if upcoming[name] == at]
 
     def expectations(self, name: str) -> Dict[str, int]:
         """What each link of an element will have received before its next tick: what the
@@ -282,12 +324,117 @@ class Conductor:
         found = {}
         for link, here, there in self.ends:
             if here == name:
-                sent = self.state[there].get("link_traffic", {}).get(link, {}).get("sent", 0)
+                sent = self.state.get(there, {}).get("link_traffic", {}).get(link, {}).get("sent", 0)
                 found[f"expect.{link}"] = int(sent)
         return found
 
     def paused(self) -> List[str]:
         return [name for name, status in self.state.items() if status.get("paused")]
+
+    # ---- Reboots (docs/user-guide/reboots.md) ----
+
+    def _supervisor(self, name: str):
+        """The runner.Simulation of an element: only who started a computer can start it again"""
+        from .runner import supervisor
+
+        found = supervisor(self.bridges[name].address)
+        if found is None:
+            raise LockstepError(f"element {name} was asked to reboot, and this process cannot start it again, since "
+                                "another one started the run. A run of `fprime-wsts run --stepped` reboots its "
+                                "computers itself while it runs freely: resume it, and do not step it from here")
+        return found
+
+    def turn_over(self, until_ns: Optional[int] = None) -> None:
+        """Between two instants: switch off the elements that were asked to reboot, and start those whose
+        boot time is up before the next instant (and not after `until_ns`)"""
+        for name in self.up():
+            if self.state[name].get("reboot"):
+                self._power_off(name)
+        while self.down:
+            name = min(self.down, key=lambda element: self.down[element].boot_ns)
+            boot_ns = self.down[name].boot_ns
+            if boot_ns >= self.next_instant()[0] or (until_ns is not None and boot_ns > until_ns):
+                break
+            self._boot(name, boot_ns)
+
+    def _power_off(self, name: str) -> None:
+        simulation = self._supervisor(name)
+        simulation.down = True  # its process is about to end, and that is not the end of the run
+        try:
+            self.bridges[name].submit("power_off")
+        except BridgeError:
+            pass
+        try:
+            simulation.sim.wait(5)
+        except subprocess.TimeoutExpired:
+            simulation.sim.kill()
+        self._went_down(name, simulation, simulation.go_down(asked=True), self.time_ns)
+        self._link_peers(name, "down")
+
+    def _crashed(self, lost: List[Tuple[str, BridgeError]], at: int) -> None:
+        """Elements that ended by themselves at `at`: a reboot each, where their manifest says so"""
+        from .runner import supervisor
+
+        for name, error in lost:
+            simulation = supervisor(self.bridges[name].address)
+            if simulation is not None:
+                try:
+                    simulation.sim.wait(10)  # it may still be writing its core
+                except subprocess.TimeoutExpired:
+                    pass
+            if simulation is None or simulation.sim.poll() is None or not simulation.restarts():
+                raise LockstepError(f"element {name} at {at / 1e9:g} s of simulated time: {error}") from None
+        for name, _ in lost:
+            simulation = supervisor(self.bridges[name].address)
+            self._went_down(name, simulation, simulation.go_down(asked=False), at)
+        for name, _ in lost:
+            self._link_peers(name, "down")
+
+    def _went_down(self, name: str, simulation, cause: str, at: int) -> None:
+        last = self.state.pop(name)
+        self.answers.pop(name, None)
+        self.down[name] = Down(cause, at + _seconds_to_ns(simulation.reboot_settings["boot_ms"] / 1000),
+                               int(last["tick_period_ns"]))
+
+    def _link_peers(self, name: str, state: str) -> None:
+        """Tell the elements linked to one that it went down or is up again, and read them again"""
+        touched = {name} if state == "up" else set()
+        for link, here, there in self.ends:
+            if there == name and here not in self.down:
+                touched.add(here)
+                self.bridges[here].link_peer(link, state)
+            elif here == name and state == "up":
+                self.bridges[name].link_peer(link, "down" if there in self.down else "up")
+        if touched:
+            self.refresh([element for element in self.bridges if element in touched])
+
+    def _boot(self, name: str, at: int) -> None:
+        down = self.down[name]
+        simulation = self._supervisor(name)
+        try:
+            simulation.boot_again(at // down.period_ns, down.cause)
+            self.bridges[name].reconnect()
+            del self.down[name]
+            alive = lambda: simulation.sim.poll() is None  # noqa: E731
+            self.wait_ready(names=[name], alive=alive)
+            self._link_peers(name, "up")
+            self.wait_ready(names=[element for element in self.up()], alive=alive)
+        except (WstsError, BridgeError) as error:
+            simulation.boot_error = str(error)
+            simulation.down = False
+            self.down.pop(name, None)
+            raise LockstepError(f"element {name} did not boot again at {at / 1e9:g} s of simulated time: {error}") from None
+        simulation.is_up()
+        # The world around it as it is now
+        actions = [action for coupling in self.couplings for action in coupling.restore_outputs(name)]
+        if actions:
+            self.bridges[name].request("batch", actions="\n".join(
+                json.dumps(action, separators=(",", ":")) for action in actions))
+        for action in down.waiting:
+            action = dict(action)
+            self.bridges[name].request(action.pop("op"), **action)
+        if actions or down.waiting:
+            self.refresh([name])
 
     # ---- Time ----
 
@@ -337,8 +484,10 @@ class Conductor:
                         touched |= set(early)
                         for name in early:
                             carried[name]["actions"] = []
-                    inputs = coupling.read_inputs()
+                    inputs = coupling.read_inputs(self.down)
                 for name, actions in coupling.step(at, inputs).items():
+                    if name in self.down:
+                        continue  # written when it is up again (_boot)
                     written.add(name)
                     if name in carried and self._in_grant(name):
                         carried[name]["actions"] += actions
@@ -352,8 +501,9 @@ class Conductor:
         if touched:
             self.refresh(sorted(touched))
         # What the next exchange of each plant reads, asked of the elements granted now
-        upcoming = min((int(status["tick"]) + (2 if name in due else 1)) * int(status["tick_period_ns"])
-                       for name, status in self.state.items())
+        upcoming = min([*((int(status["tick"]) + (2 if name in due else 1)) * int(status["tick_period_ns"])
+                          for name, status in self.state.items()),
+                        *((at // down.period_ns + 1) * down.period_ns for down in self.down.values())])
         for coupling in self.couplings:
             if not coupling.started or not coupling.due(at, upcoming):
                 continue
@@ -372,6 +522,9 @@ class Conductor:
         values = {}
         for name in coupling.inputs:
             element, query = coupling.query(name)
+            if element in self.down:
+                values[name] = coupling.without_power(name)
+                continue
             answers = self.answers.get(element)
             key = _query_key(query)
             if element in written or answers is None or key not in answers:
@@ -416,9 +569,13 @@ class Conductor:
                 fields["queries"] = "\n".join(json.dumps(query, separators=(",", ":")) for query in queries)
             pending[name] = (self.bridges[name].submit("advance", **fields), queries or [])
         stuck: Dict[str, str] = {}
+        lost = []
         for name, (request, queries) in pending.items():
             try:
                 answer = link_traffic(request.result(INSTANT_LIMIT + 5))
+            except ConnectionLost as error:
+                lost.append((name, error))
+                continue
             except BridgeError as error:
                 raise LockstepError(f"element {name} at {at / 1e9:g} s of simulated time: {error}") from None
             # Its status: the grant's answer, with the exchange taken out of it
@@ -431,6 +588,8 @@ class Conductor:
                 stuck[name] = answer["stuck"]
             elif not answer.get("done", False):
                 stuck[name] = f"its tick did not finish within {INSTANT_LIMIT:g} s"
+        self._time_ns = at
+        self._crashed(lost, at)
         if stuck:
             raise Stuck(stuck, at)
         self.instants += 1
@@ -450,13 +609,21 @@ class Conductor:
             else:
                 element = step.pop("element")
             op = step.pop("op")
+            if element in self.down:
+                if op in STAYS_SET:
+                    self.down[element].waiting.append({"op": op, **step})
+                continue  # nobody there to send bytes to, or to reboot
             try:
                 self.bridges[element].request(op, **step)
+            except ConnectionLost as error:
+                self._crashed([(element, error)], self.time_ns)
+                continue
             except BridgeError as error:
                 raise LockstepError(f"{op} on element {element}: {error}") from None
             touched.append(element)
+        touched = sorted(set(touched) - set(self.down))
         if touched:
-            self.refresh(sorted(set(touched)))
+            self.refresh(touched)
 
     def run(self, until_ns: Optional[int] = None, instants: Optional[int] = None,
             scenario: Optional[SystemScenario] = None, hold_while_paused: bool = False,
@@ -471,6 +638,8 @@ class Conductor:
         while keep_going():
             if scenario is not None:
                 self.apply(scenario.due(self.time_ns))
+            if not (hold_while_paused and self.paused()):
+                self.turn_over(until_ns)
             if instants is not None and taken >= instants:
                 break
             if hold_while_paused and self.paused():
