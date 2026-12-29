@@ -206,9 +206,10 @@ dictionary type FwSizeStoreType = FwSizeType
 `fprime-wsts build` and `run` compare the integer types in the dictionaries of linked computers and warn when
 they differ. A link that carries a protocol of your own, and not F´'s, is not affected.
 
-**2. Each computer is built with the F´ tools of its release.** Make a virtual environment for each. The
-one with `fprime-wsts` is that of the ground computer's release, since its GDS is the one that runs
-([Installation](../getting-started/installation.md)); the other needs only the tools:
+**2. Each computer is built with the F´ tools of its release.** Make a virtual environment for each.
+Install `fprime-wsts` with the tools of v4.4 ([Installation](../getting-started/installation.md)), whichever
+computer is on it: the GDS of v4.4 has been tested with either as the ground computer. The other environment
+needs only the tools:
 
 ```bash
 python3 -m venv venv-v4.3
