@@ -110,6 +110,7 @@ set(WSTS_FLIGHT_PROJECT "${CMAKE_CURRENT_LIST_DIR}/../../../../mission")
 add_fprime_subdirectory("${WSTS_FLIGHT_PROJECT}/Cdh/Heartbeat")
 add_fprime_subdirectory("${WSTS_FLIGHT_PROJECT}/Components/CommandGate")
 add_fprime_subdirectory("${WSTS_FLIGHT_PROJECT}/Components/HubGuard")
+add_fprime_subdirectory("${WSTS_FLIGHT_PROJECT}/Components/PowerSwitch")
 add_fprime_subdirectory("${WSTS_FLIGHT_PROJECT}/config/project")
 
 # Configuration overrides of the simulation: registered after the flight project's, so that
@@ -119,7 +120,7 @@ add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../../../config")
 
 # Headers of replaced flight drivers resolve to stand-ins (wsts-include/). A driver module that is
 # still part of this build compiles against its own header.
-foreach (WSTS_MODULE IN ITEMS Drv_TcpServer Svc_ChronoTime VxWorks_Drv_VxWorksUartDriver VxWorks_Svc_VxWatchDogTimer)
+foreach (WSTS_MODULE IN ITEMS Cdh_BoardGpio Drv_TcpServer Svc_ChronoTime VxWorks_Drv_VxWorksUartDriver VxWorks_Svc_VxWatchDogTimer)
     if (TARGET ${WSTS_MODULE})
         get_target_property(WSTS_MODULE_TYPE ${WSTS_MODULE} TYPE)
         if (NOT WSTS_MODULE_TYPE STREQUAL "INTERFACE_LIBRARY")

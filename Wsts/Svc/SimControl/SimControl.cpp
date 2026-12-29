@@ -157,6 +157,9 @@ void SimControl::drainEvents() {
             case SimEvent::INJECTED:
                 this->log_ACTIVITY_LO_Injected(endpoint, text, event.a, event.b);
                 break;
+            case SimEvent::POWER:
+                this->log_ACTIVITY_HI_SupplySwitched(endpoint, (event.a != 0) ? Fw::On::ON : Fw::On::OFF, text);
+                break;
             case SimEvent::SCENARIO_LOADED:
                 this->log_ACTIVITY_HI_ScenarioLoaded(text, event.a);
                 break;
@@ -329,6 +332,17 @@ void SimControl::MODEL_SET_cmdHandler(FwOpcodeType opCode,
     JsonObj action;
     action.set("op", "model_set").set("model", model.toChar()).set("key", key.toChar());
     this->run(opCode, cmdSeq, action.set("value", value.toChar()));
+}
+
+void SimControl::POWER_SET_cmdHandler(FwOpcodeType opCode,
+                                      U32 cmdSeq,
+                                      const Fw::CmdStringArg& supply,
+                                      WSTS_ENUM_ARG(Wsts::SimPowerState) state) {
+    JsonObj action;
+    action.set("op", "power_set").set("supply", supply.toChar());
+    this->run(opCode, cmdSeq, action.set("state", (state == SimPowerState::ON)    ? "on"
+                                                  : (state == SimPowerState::OFF) ? "off"
+                                                                                  : "auto"));
 }
 
 void SimControl::SCENARIO_LOAD_cmdHandler(FwOpcodeType opCode,

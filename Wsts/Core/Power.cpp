@@ -20,11 +20,11 @@ Power& Power::get() {
     return *power;
 }
 
-bool Power::Supply::wanted() const {
+bool Power::Supply::wanted(bool pinLevel) const {
     if (!forced.empty()) {
         return forced == "on";
     }
-    return fed && (pin.empty() || level == onWhenHigh);
+    return fed && (pin.empty() || pinLevel == onWhenHigh);
 }
 
 // ----------------------------------------------------------------------
@@ -48,6 +48,11 @@ void Power::addDevice(const std::string& supply, const std::string& endpoint, st
 void Power::addModel(const std::string& supply, const std::string& model) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_supplies[supply].models.push_back(model);
+}
+
+void Power::addListener(const std::string& supply, std::function<void(bool)> told) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_supplies[supply].listeners.push_back(std::move(told));
 }
 
 void Power::addJam(const std::string& supply, const std::string& endpoint) {
@@ -132,6 +137,9 @@ void Power::lose(const Supply& supply) {
         }
         model->second->onPower(false);
     }
+    for (const auto& told : supply.listeners) {
+        told(false);
+    }
     // What was set from outside the computer is there again, in the order it was set in
     std::vector<Kept> kept;
     {
@@ -181,6 +189,7 @@ void Power::apply(const std::string& name, const std::string& why) {
         live.state = !on ? State::OFF : live.settleNs > 0 ? State::SETTLING : State::ON;
         live.sinceNs = Control::get().elapsedNs();
         live.tellModels = on;
+        live.cuts += on ? 0u : 1u;
         supply = live;
     }
     if (supply.state == State::OFF) {
@@ -217,6 +226,7 @@ void Power::onTick() {
     }
     std::vector<Supply> settled;
     std::vector<std::string> told;
+    std::vector<std::function<void(bool)>> listeners;
     {
         std::lock_guard<std::recursive_mutex> switching(m_switching);
         {
@@ -231,6 +241,7 @@ void Power::onTick() {
                 if (supply.state == State::ON && supply.tellModels) {
                     supply.tellModels = false;
                     told.insert(told.end(), supply.models.begin(), supply.models.end());
+                    listeners.insert(listeners.end(), supply.listeners.begin(), supply.listeners.end());
                 }
             }
         }
@@ -246,6 +257,9 @@ void Power::onTick() {
                 model->second->onPower(true);
             }
         }
+    }
+    for (const auto& component : listeners) {
+        component(true);
     }
     // Input pins that a device drives, or no longer does. Here, not where flight software drove
     // the switch: their interrupts come from outside the call that made them
@@ -338,7 +352,12 @@ void Power::addTo(JsonObj& status) {
     }
     std::lock_guard<std::mutex> lock(m_mutex);
     for (const auto& entry : m_supplies) {
-        status.set("power." + entry.first, stateName(entry.second.state));
+        const Supply& supply = entry.second;
+        status.set("power." + entry.first, stateName(supply.state));
+        if (supply.devices.empty() && supply.models.empty() && supply.listeners.empty()) {
+            status.setNum("power_cuts." + entry.first, supply.cuts);
+            status.setBool("power_down." + entry.first, supply.wanted(false));
+        }
     }
 }
 

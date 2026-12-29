@@ -69,6 +69,9 @@ module Payload {
   @ Services the board's watchdog circuit
   instance watchdog: Components.Watchdog base id 0x2001B000
 
+  @ The power of the IMU
+  instance imuSwitch: Components.PowerSwitch base id 0x2001C000
+
   # ----------------------------------------------------------------------
   # The hub to the Cdh computer
   # ----------------------------------------------------------------------
@@ -136,5 +139,8 @@ module Payload {
   instance spw: Components.SpwDriver base id 0x20038000
 
   instance watchdogPin: Drv.LinuxGpioDriver base id 0x20039000
+
+  @ The IMU has power while this pin is high
+  instance imuPower: Drv.LinuxGpioDriver base id 0x2003A000
 
 }

@@ -24,10 +24,13 @@ STATE_FILE = "boot.state"
 DEFAULTS = {"on_exit": "stop", "boot_ms": 1000, "clock": "keeps", "max_boots": 10}
 #: Actions that set something outside the computer: one sent while it is down holds when it boots.
 #: The rest (bytes, packets, interrupts) goes to nobody
-STAYS_SET = ("gpio_force", "model_set", "i2c_reg_set", "reg_set", "fault_set", "fault_clear")
+STAYS_SET = ("gpio_force", "model_set", "i2c_reg_set", "reg_set", "fault_set", "fault_clear", "power_set")
 
 #: Why a computer boots (Wsts::BootKind). After all but a power cycle its devices have kept what they held
 KINDS = ("power on", "power cycle", "reset", "watchdog", "software", "crash")
+
+#: The cause of a boot after another computer cut the power
+POWER_CUT = "power switched off by {}"
 
 _MAGIC = 0x31544F4F42535457
 _FIELDS = ("magic", "tick", "period_ns", "step_until", "paused", "stepped", "lockstep", "rate_micro",
@@ -54,6 +57,16 @@ def read_state(path: Path) -> dict:
     for name, raw in (("scenario", values[-2]), ("cause", values[-1])):
         state[name] = raw.split(b"\0", 1)[0].decode(errors="replace")
     return state
+
+
+def power_lost(path: Path) -> None:
+    """The computer lost its power while it was down: its next boot is after a power cycle, and what its
+    devices held at a reset is gone"""
+    path.with_name(path.name + ".devices").unlink(missing_ok=True)
+    if read_state(path)["magic"]:
+        with open(path, "r+b") as file:
+            file.seek(8 * _FIELDS.index("reboot_kind"))
+            file.write(struct.pack("<Q", KINDS.index("power cycle")))
 
 
 def kind_of_end(path: Path, code: int) -> str:

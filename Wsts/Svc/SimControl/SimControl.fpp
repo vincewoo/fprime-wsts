@@ -55,6 +55,13 @@ module Wsts {
     CRASH = 5       @< It ended by itself: a failed assert, a signal, exit()
   }
 
+  @ What a supply of the simulation does (docs/user-guide/power.md)
+  enum SimPowerState : U8 {
+    AUTO = 0 @< It is on or off as the pin that switches it says
+    ON = 1   @< On, whatever the pin says
+    OFF = 2  @< Off, whatever the pin says
+  }
+
   @ Command, telemetry and event front end of the WSTS simulation control core.
   @ Wired into simulated deployments automatically; never part of a flight topology.
   @
@@ -184,6 +191,12 @@ module Wsts {
       value: string size 120
     ) opcode 0x24
 
+    @ Switch a supply of the simulated devices, or of another computer that this one powers
+    async command POWER_SET(
+      supply: string size 40
+      $state: SimPowerState
+    ) opcode 0x28
+
     # ----------------------------------------------------------------------
     # Commands: scenarios and recording
     # ----------------------------------------------------------------------
@@ -255,6 +268,11 @@ module Wsts {
     event Injected(endpoint: string size 40, what: string size 40, a: U32, b: U32) \
       severity activity low id 0x20 \
       format "Injected on {}: {} ({}, {})"
+
+    @ A supply was switched on or off: its devices have power, or lost it with what they held
+    event SupplySwitched(supply: string size 40, $state: Fw.On, cause: string size 80) \
+      severity activity high id 0x21 \
+      format "Power {}: {} ({})"
 
     event ScenarioLoaded(path: string size 120, steps: U32) \
       severity activity high id 0x30 \

@@ -9,6 +9,7 @@
 
 #include <SensorSim/SimTime/SimTime.hpp>
 #include <Wsts/Drv/SimByteStream/SimByteStream.hpp>
+#include <Wsts/Drv/SimGpio/SimGpio.hpp>
 #include <Wsts/Svc/SimTick/SimTick.hpp>
 
 // For the phase code of the simulator instances (`simulators.headers` in the manifest)
@@ -17,6 +18,7 @@
 namespace Svc { using ChronoTime = ::SensorSim::SimTime; }
 namespace Drv { using TcpClient = ::Wsts::SimByteStream; }
 namespace VxWorksSvc { using VxWatchDogTimer = ::Wsts::SimTick; }
+namespace Cdh { using BoardGpio = ::Wsts::SimGpio; }
 namespace VxWorksDrv { using VxWorksUartDriver = ::Wsts::SimByteStream; }
 
 namespace WstsGenerated {

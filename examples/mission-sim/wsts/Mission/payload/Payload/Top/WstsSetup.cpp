@@ -5,6 +5,7 @@
 #include <Wsts/Core/Control.hpp>
 #include <Wsts/Core/Runtime.hpp>
 #include <Wsts/Core/Link.hpp>
+#include <Wsts/Core/Power.hpp>
 #include <Models/ImuModel.hpp>
 #include <Wsts/Core/Models.hpp>
 #include <Payload/Top/PayloadTopologyAc.hpp>
@@ -39,6 +40,7 @@ void setup() {
     ::Payload::heaterPin.wstsBind("heaterPin", "");
     ::Payload::switchPin.wstsBind("switchPin", "");
     ::Payload::watchdogPin.wstsBind("watchdogPin", "");
+    ::Payload::imuPower.wstsBind("imuPower", "");
     ::Payload::spiBus.wstsBind("spiBus", "");
     ::Payload::fpgaRegs.wstsBind("fpgaRegs", "");
     ::Payload::spw.wstsBind("spw", "");
@@ -106,6 +108,14 @@ void setup() {
     ::Payload::wstsModelTlm.wstsSource(4, [] { return std::uint64_t{model_fpga.peek(0x10)}; });
     ::Payload::wstsModelTlm.wstsSource(5, [] { return std::uint64_t{model_fpga.peek(0x14)}; });
     Wsts::Control::get().addTelemetrySource([] { ::Payload::wstsModelTlm.wstsPublish(); });
+
+    // Switched power (docs/user-guide/power.md)
+    {
+        Wsts::Power& power = Wsts::Power::get();
+        power.addSupply("imuRail", "imuPower", true, 50);
+        power.addDevice("imuRail", "i2cBus", 0x68);
+        power.addModel("imuRail", "imu");
+    }
 
     // Tasks of the simulation: a slowed task of flight software does not hold them up
     Wsts::Control::get().addSimulationTask("Payload.wstsControl");

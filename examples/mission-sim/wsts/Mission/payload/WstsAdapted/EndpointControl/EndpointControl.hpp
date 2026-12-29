@@ -36,7 +36,7 @@ class EndpointControl final : public EndpointControlComponentBase {
     }
 
     void FAULT_SET_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, WSTS_ADAPTED_ENUM_ARG(PayloadFaultTargets) endpoint, WSTS_ADAPTED_ENUM_ARG(Wsts::SimFaultKind) kind, WSTS_ADAPTED_ENUM_ARG(Wsts::SimFaultDir) direction, U32 arg, U32 count, U32 ticks) override {
-        static const char* const NAMES[] = {"fpgaRegs", "fpgaRegs:irq", "heaterPin", "hubDriver", "i2cBus", "sensorUart", "spiBus", "spw", "switchPin", "watchdogPin"};
+        static const char* const NAMES[] = {"fpgaRegs", "fpgaRegs:irq", "heaterPin", "hubDriver", "i2cBus", "imuPower", "sensorUart", "spiBus", "spw", "switchPin", "watchdogPin"};
         const auto index = static_cast<FwSizeType>(endpoint.e);
         if (!endpoint.isValid() || index >= sizeof(NAMES) / sizeof(NAMES[0])) {
             this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::VALIDATION_ERROR);
@@ -52,7 +52,7 @@ class EndpointControl final : public EndpointControlComponentBase {
     }
 
     void FAULT_CLEAR_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, WSTS_ADAPTED_ENUM_ARG(PayloadFaultTargets) endpoint) override {
-        static const char* const NAMES[] = {"fpgaRegs", "fpgaRegs:irq", "heaterPin", "hubDriver", "i2cBus", "sensorUart", "spiBus", "spw", "switchPin", "watchdogPin"};
+        static const char* const NAMES[] = {"fpgaRegs", "fpgaRegs:irq", "heaterPin", "hubDriver", "i2cBus", "imuPower", "sensorUart", "spiBus", "spw", "switchPin", "watchdogPin"};
         const auto index = static_cast<FwSizeType>(endpoint.e);
         if (!endpoint.isValid() || index >= sizeof(NAMES) / sizeof(NAMES[0])) {
             this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::VALIDATION_ERROR);
@@ -91,7 +91,7 @@ class EndpointControl final : public EndpointControlComponentBase {
     }
 
     void GPIO_FORCE_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, WSTS_ADAPTED_ENUM_ARG(PayloadGpioPins) endpoint, WSTS_ADAPTED_ENUM_ARG(Fw::Logic) level) override {
-        static const char* const NAMES[] = {"heaterPin", "switchPin", "watchdogPin"};
+        static const char* const NAMES[] = {"heaterPin", "imuPower", "switchPin", "watchdogPin"};
         const auto index = static_cast<FwSizeType>(endpoint.e);
         if (!endpoint.isValid() || index >= sizeof(NAMES) / sizeof(NAMES[0])) {
             this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::VALIDATION_ERROR);
@@ -161,6 +161,22 @@ class EndpointControl final : public EndpointControlComponentBase {
     void FAULT_CLEAR_ALL_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) override {
         Wsts::JsonObj action;
         action.set("op", "fault_clear").set("endpoint", "*");
+        this->apply(opCode, cmdSeq, action);
+    }
+
+    void POWER_SET_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, WSTS_ADAPTED_ENUM_ARG(PayloadSupplies) supply, WSTS_ADAPTED_ENUM_ARG(Wsts::SimPowerState) state) override {
+        static const char* const NAMES[] = {"imuRail"};
+        const auto index = static_cast<FwSizeType>(supply.e);
+        if (!supply.isValid() || index >= sizeof(NAMES) / sizeof(NAMES[0])) {
+            this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::VALIDATION_ERROR);
+            return;
+        }
+        const char* const supplyName = NAMES[index];
+        Wsts::JsonObj action;
+        action.set("op", "power_set").set("supply", supplyName);
+        action.set("state", (state.e == Wsts::SimPowerState::ON) ? "on"
+                            : (state.e == Wsts::SimPowerState::OFF) ? "off"
+                                                                    : "auto");
         this->apply(opCode, cmdSeq, action);
     }
 

@@ -27,6 +27,7 @@ from . import boots
 from . import forward as forwarding
 from . import endpoint_cmd, model_cmd
 from . import model_tlm
+from . import power
 from . import sim_tlm
 from . import registers
 from . import simulators as sims
@@ -160,6 +161,8 @@ class Plan:
     # (endpoint_cmd.py). Empty when control is off or there is no endpoint.
     endpoint_control: endpoint_cmd.Plan = field(default_factory=lambda: endpoint_cmd.Plan(""))
     endpoint_control_base_id: int = 0
+    # Supplies that flight software switches (power.py)
+    supplies: List[power.PlannedSupply] = field(default_factory=list)
     # The ground element of a system: a component per element the GDS does not reach (forward.py)
     forwards: List[forwarding.Planned] = field(default_factory=list)
 
@@ -439,14 +442,24 @@ def drop_entry(manifest: Manifest, miss: MissingFlightName, model: fpp.Model, to
         return [item for item in items if item is not entry]
 
     names = topology.instances
-    endpoint = miss.key in ("models", "devices")
+    endpoint = miss.key in ("models", "devices", "power")
     reason = str(miss)
     prefix = f"{miss.key}: {miss.name}: " if miss.key == "devices" else f"{miss.key} '{miss.name}': "
     reason = reason[len(prefix):] if reason.startswith(prefix) else reason
     reason += "" if endpoint else _close(miss.missing, names)
-    _record(drops, miss.key, miss.name, miss.missing, reason)
+    # A device a supply lacks is all that is left out, unless it was the only one
+    of_supply = miss.key == "power" and miss.missing != miss.entry.switch and len(miss.entry.devices) > 1
+    _record(drops, miss.key, f"{miss.name}: {miss.missing}" if of_supply else miss.name, miss.missing, reason)
+    if miss.key == "power":
+        if miss.missing == miss.entry.switch:
+            return dataclasses.replace(manifest, power=without(manifest.power, miss.entry)), False
+        return dataclasses.replace(manifest, power=unpower(
+            manifest.power, lambda name: name == miss.missing, drops, miss.missing, None, miss.entry)), False
     if miss.key == "models":
-        return dataclasses.replace(manifest, models=without(manifest.models, miss.entry)), False
+        return dataclasses.replace(
+            manifest, models=without(manifest.models, miss.entry),
+            power=unpower(manifest.power, lambda name: name == miss.name, drops, miss.missing,
+                          f"model '{miss.name}' was dropped")), False
     if miss.key == "links":
         return dataclasses.replace(manifest, links=without(manifest.links, miss.entry)), False
     simulators = manifest.simulators
@@ -456,6 +469,9 @@ def drop_entry(manifest: Manifest, miss: MissingFlightName, model: fpp.Model, to
     if miss.key != "devices":
         raise miss
     devices = without(manifest.devices, miss.entry)
+    manifest = dataclasses.replace(manifest, power=unpower(
+        manifest.power, lambda name: _named_by(name, [miss.entry.instance], []), drops, miss.missing,
+        f"devices '{miss.name}' was dropped"))
     # The simulator the device puts on the bus goes with it: it would simulate nothing
     added = sims.collect_added(model, manifest, topology)
     instance = resolve_instance(miss.entry.instance, [a.name for a in added.added])
@@ -506,6 +522,21 @@ def drop_entry(manifest: Manifest, miss: MissingFlightName, model: fpp.Model, to
         manifest, devices=kept_devices, clocks=clocks,
         simulators=dataclasses.replace(simulators, instances=instances, topologies=topologies,
                                        connections=connections, headers=headers)), True
+
+
+def unpower(supplies: list, gone, drops: List[dict], missing: str, because: Optional[str], entry=None) -> list:
+    """The supplies (or only `entry` of them) without the devices for which `gone(name)`; one left with
+    none is left out"""
+    kept = []
+    for supply in supplies:
+        devices = [name for name in supply.devices if not gone(name)]
+        if len(devices) == len(supply.devices) or (entry is not None and supply is not entry):
+            kept.append(supply)
+        elif devices:
+            kept.append(dataclasses.replace(supply, devices=devices))
+        elif because:
+            _record(drops, "power", supply.name, missing, "it has no device left", because)
+    return kept
 
 
 def prune_setup(manifest: Manifest, model: fpp.Model, topology: fpp.Topology, sim: sims.SimulatorPlan,
@@ -1144,6 +1175,15 @@ def make_plan(model: fpp.Model, manifest: Manifest, catalog: List[Surrogate], to
         for link in plan.links:
             if link.instance is not None and link.instance == device.instance:
                 raise WstsError(f"devices: {device.instance} is also an end of the system link '{link.end.link}'")
+    # What each endpoint carries: those of surrogates (a tick source has none) and the simulation's own pins
+    kinds = {sub.endpoint: substitution_endpoint_kind(sub) for sub in plan.substitutions
+             if sub.bind and sub.surrogate.name != "Wsts.SimTick"}
+    kinds.update({link.endpoint: "gpio" for link in plan.links if link.instance is None})
+    kinds.update({name: "gpio" for name in manifest.gpio_endpoints if name not in kinds})
+    if manifest.power:
+        plan.supplies = power.plan_supplies(manifest, plan.sim, kinds)
+        plan.fidelity_notes += power.notes(plan.supplies, [
+            m.name for m in manifest.models if power.keeps_state(m.cls, _model_header(manifest, m.header))])
     if manifest.control_enabled:
         # Every endpoint that carries traffic: the bound surrogates' (a tick source has none) and
         # the GPIO ends of links declared without an instance
@@ -1152,7 +1192,8 @@ def make_plan(model: fpp.Model, manifest: Manifest, catalog: List[Surrogate], to
         plan.sim_channels = sim_tlm.Plan(
             bus if manifest.telemetry["bus"] else [],
             sorted({name for link in plan.links for name in link.registered}) if manifest.telemetry["links"] else [],
-            manifest.telemetry["timing"])
+            manifest.telemetry["timing"],
+            supplies=[supply.name for supply in plan.supplies] if manifest.telemetry["bus"] else [])
         if manifest.telemetry["links"]:
             # A wire (gpio) has a latency, and no line to load
             timed = [link for link in plan.links if link.end.timing and link.kind != "gpio"]
@@ -1170,13 +1211,10 @@ def make_plan(model: fpp.Model, manifest: Manifest, catalog: List[Surrogate], to
             except ValueError as error:
                 raise WstsError(str(error)) from None
             plan.model_control_base_id = plan.setup_base_id + model_cmd.BASE_OFFSET
-        # The endpoints a command can name, by kind
-        kinds = {sub.endpoint: substitution_endpoint_kind(sub) for sub in plan.substitutions
-                 if sub.bind and sub.surrogate.name != "Wsts.SimTick"}
-        kinds.update({link.endpoint: "gpio" for link in plan.links if link.instance is None})
-        kinds.update({name: "gpio" for name in manifest.gpio_endpoints if name not in kinds})
+        # The endpoints a command can name, by kind, and the supplies
         try:
-            plan.endpoint_control = endpoint_cmd.plan(topology.module or topology.name, kinds)
+            plan.endpoint_control = endpoint_cmd.plan(topology.module or topology.name, kinds,
+                                                      [supply.name for supply in plan.supplies])
         except ValueError as error:
             raise WstsError(str(error)) from None
         plan.endpoint_control_base_id = plan.setup_base_id + endpoint_cmd.BASE_OFFSET
@@ -2117,6 +2155,8 @@ def render_setup(plan: Plan, manifest: Manifest, topology_header: str) -> str:
         lines.append(f"#include <{header}>")
     if plan.ground_relay:
         lines.append("#include <Wsts/Core/GroundRelay.hpp>")
+    if plan.supplies:
+        lines.append("#include <Wsts/Core/Power.hpp>")
     for header in sorted({m.header for m in manifest.models}):
         lines.append(f"#include <{header}>")
     if manifest.setup:
@@ -2241,6 +2281,7 @@ def render_setup(plan: Plan, manifest: Manifest, topology_header: str) -> str:
     lines += model_tlm.setup_lines(
         plan.model_channels, _cpp_instance((plan.topology.module + "." if plan.topology.module else "") + model_tlm.INSTANCE),
         lambda name: f"model_{_identifier(name)}")
+    lines += power.setup_lines(plan.supplies, _cpp_string, _cpp_instance)
     simulation_tasks = [added.name for added in plan.sim.added if added.instance.has_queue]
     if manifest.control_enabled:
         simulation_tasks.append((plan.topology.module + "." if plan.topology.module else "") + CONTROL_INSTANCE)
@@ -2505,6 +2546,7 @@ def build_report(plan: Plan, model: fpp.Model, manifest: Manifest, libraries: Di
                  **({"time_source": time_source} if time_source else {})},
         # Only what the manifest gives, so that reports of other deployments are unchanged
         **({"reboot": manifest.reboot} if manifest.reboot else {}),
+        **({"power": power.report(plan.supplies)} if plan.supplies else {}),
         "substitutions": substitutions,
         "kept_hardware_instances": plan.kept_hardware,
         # Only when there is one, so that reports of other deployments are unchanged: the flight
@@ -2542,6 +2584,7 @@ def build_report(plan: Plan, model: fpp.Model, manifest: Manifest, libraries: Di
         # The simulation's own telemetry (sim_tlm.py), by group
         "sim_telemetry": ({"instance": sim_tlm.INSTANCE, "base_id": plan.sim_tlm_base_id,
                            "endpoints": plan.sim_channels.endpoints, "links": plan.sim_channels.links,
+                           **({"supplies": plan.sim_channels.supplies} if plan.sim_channels.supplies else {}),
                            "timing": plan.sim_channels.timing, "channels": len(plan.sim_channels.channel_names())}
                           if plan.sim_channels else None),
         "bridge": manifest.bridge,
@@ -2865,6 +2908,7 @@ def render_report(report: dict) -> str:
     telemetry = report.get("sim_telemetry")
     if telemetry:
         groups = ([f"bus traffic of {', '.join(f'`{e}`' for e in telemetry['endpoints'])}"] if telemetry["endpoints"] else [])
+        groups += ([f"supplies {', '.join(f'`{s}`' for s in telemetry['supplies'])}"] if telemetry.get("supplies") else [])
         groups += ["timing"] if telemetry["timing"] else []
         groups += ([f"links {', '.join(f'`{l}`' for l in telemetry['links'])}"] if telemetry["links"] else [])
         lines += ["", "## Simulation telemetry", "",
@@ -2883,6 +2927,7 @@ def render_report(report: dict) -> str:
                          "model has no `save()` (docs/user-guide/reboots.md)")
     if not report["models"]:
         lines.append("- none in-process (attach external models through the bridge)")
+    lines += power.render_report(report.get("power", []))
     forwards = report["control"].get("forwards")
     if forwards:
         lines += ["", "## Other elements", "",

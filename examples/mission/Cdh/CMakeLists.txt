@@ -1,3 +1,4 @@
+add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/BoardGpio/")
 add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/Heartbeat/")
 add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/Top/")
 

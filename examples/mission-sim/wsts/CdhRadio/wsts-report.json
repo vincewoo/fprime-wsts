@@ -355,6 +355,23 @@
       }
     },
     {
+      "instance": "Cdh.payloadOff",
+      "flight_component": "Cdh.BoardGpio",
+      "surrogate": "Wsts.SimGpio",
+      "seam": "S1 topology",
+      "chosen_by": "manifest",
+      "endpoint": "payloadOff",
+      "endpoint_kind": "gpio",
+      "options": "",
+      "base_id": 268578816,
+      "dictionary_items_removed": {
+        "commands": [],
+        "events": [],
+        "channels": [],
+        "params": []
+      }
+    },
+    {
       "instance": "SensorLink.uart",
       "flight_component": "VxWorksDrv.VxWorksUartDriver",
       "surrogate": "Wsts.SimByteStream",
@@ -424,10 +441,15 @@
         "FAULT_CLEAR",
         "INJECT_BYTES",
         "INJECT_TEXT",
+        "GPIO_FORCE",
         "FAULT_CLEAR_ALL"
       ],
       "enums": {
         "WstsAdapted.CdhFaultTargets": [
+          {
+            "constant": "payloadOff",
+            "endpoint": "payloadOff"
+          },
           {
             "constant": "radio",
             "endpoint": "radio"
@@ -446,6 +468,12 @@
             "constant": "uart",
             "endpoint": "uart"
           }
+        ],
+        "WstsAdapted.CdhGpioPins": [
+          {
+            "constant": "payloadOff",
+            "endpoint": "payloadOff"
+          }
         ]
       }
     }
@@ -454,12 +482,13 @@
     "instance": "wstsTlm",
     "base_id": 402688000,
     "endpoints": [
+      "payloadOff",
       "radio",
       "uart"
     ],
     "links": [],
     "timing": true,
-    "channels": 20
+    "channels": 28
   },
   "bridge": "tcp:50102",
   "dictionary": {
@@ -493,6 +522,7 @@
         "Cdh.wstsControl.INJECT_TEXT",
         "Cdh.wstsControl.IRQ_RAISE",
         "Cdh.wstsControl.MODEL_SET",
+        "Cdh.wstsControl.POWER_SET",
         "Cdh.wstsControl.RECORD_START",
         "Cdh.wstsControl.RECORD_STOP",
         "Cdh.wstsControl.REG_SET",
@@ -510,6 +540,7 @@
         "Cdh.wstsEndpoints.FAULT_CLEAR",
         "Cdh.wstsEndpoints.INJECT_BYTES",
         "Cdh.wstsEndpoints.INJECT_TEXT",
+        "Cdh.wstsEndpoints.GPIO_FORCE",
         "Cdh.wstsEndpoints.FAULT_CLEAR_ALL"
       ],
       "events": [
@@ -531,6 +562,7 @@
         "Cdh.wstsControl.SimPaused",
         "Cdh.wstsControl.SimRateSet",
         "Cdh.wstsControl.SimResumed",
+        "Cdh.wstsControl.SupplySwitched",
         "Cdh.wstsControl.UnansweredTraffic"
       ],
       "channels": [
@@ -549,6 +581,12 @@
         "Cdh.wstsControl.SimRunState",
         "Cdh.wstsControl.SimTicks",
         "Cdh.wstsControl.SimTimeScale",
+        "Cdh.wstsTlm.payloadOff_FromFlight",
+        "Cdh.wstsTlm.payloadOff_ToFlight",
+        "Cdh.wstsTlm.payloadOff_BytesOut",
+        "Cdh.wstsTlm.payloadOff_BytesIn",
+        "Cdh.wstsTlm.payloadOff_Errors",
+        "Cdh.wstsTlm.payloadOff_Unanswered",
         "Cdh.wstsTlm.radio_FromFlight",
         "Cdh.wstsTlm.radio_ToFlight",
         "Cdh.wstsTlm.radio_BytesOut",
@@ -561,6 +599,8 @@
         "Cdh.wstsTlm.uart_BytesIn",
         "Cdh.wstsTlm.uart_Errors",
         "Cdh.wstsTlm.uart_Unanswered",
+        "Cdh.wstsTlm.payloadOff_RateOut",
+        "Cdh.wstsTlm.payloadOff_RateIn",
         "Cdh.wstsTlm.radio_RateOut",
         "Cdh.wstsTlm.radio_RateIn",
         "Cdh.wstsTlm.uart_RateOut",
@@ -642,6 +682,7 @@
     "Cdh/Heartbeat",
     "Components/CommandGate",
     "Components/HubGuard",
+    "Components/PowerSwitch",
     "config/project"
   ],
   "reused_sources": {
@@ -696,6 +737,14 @@
         "headers": [
           "VxWorks/Svc/VxWatchDogTimer/VxWatchDogTimer.hpp",
           "VxWorks/Svc/VxWatchDogTimer/VxWatchDogTimerComponentAc.hpp"
+        ]
+      },
+      {
+        "component": "Cdh.BoardGpio",
+        "surrogate": "Wsts.SimGpio",
+        "headers": [
+          "Cdh/BoardGpio/BoardGpio.hpp",
+          "Cdh/BoardGpio/BoardGpioComponentAc.hpp"
         ]
       },
       {
@@ -776,6 +825,12 @@
         "module": "Components/HubGuard",
         "instances": [
           "Cdh.hubGuard (Components.HubGuard)"
+        ]
+      },
+      {
+        "module": "Components/PowerSwitch",
+        "instances": [
+          "Cdh.payloadSwitch (Components.PowerSwitch)"
         ]
       },
       {
@@ -914,12 +969,12 @@
   ],
   "capacity": {
     "command_ports": {
-      "used": 14,
+      "used": 15,
       "size": 30,
       "constant": "CmdDispatcherComponentCommandPorts"
     },
     "command_table": {
-      "used": 56,
+      "used": 59,
       "size": 80,
       "source": "../../config/CommandDispatcherImplCfg.hpp"
     },

@@ -28,6 +28,7 @@ void setup() {
     // ::Cdh::chronoTime: SensorSim.SimTime does not use the bus
     ::Cdh::comDriver.wstsBind("radio", "");
     ::Cdh::vxTimer.wstsBind("vxTimer", "mode=thread tick_hz=60");
+    ::Cdh::payloadOff.wstsBind("payloadOff", "");
     ::SensorLink::uart.wstsBind("uart", "");
 
     // Simulator components: each adapter is the device on its endpoint

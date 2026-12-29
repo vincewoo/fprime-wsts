@@ -47,6 +47,17 @@ bool ImuModel::set(const std::string& key, const std::string& value) {
     return true;
 }
 
+bool ImuModel::get(const std::string& key, std::string& value) {
+    char* end = nullptr;
+    const long reg = key.compare(0, 4, "reg.") == 0 ? std::strtol(key.c_str() + 4, &end, 0) : -1;
+    if (end == nullptr || end == key.c_str() + 4 || *end != '\0' || reg < 0 || reg > 255) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    value = std::to_string(m_registers[static_cast<std::size_t>(reg)]);
+    return true;
+}
+
 int ImuModel::transact(std::uint32_t addr, const Wsts::Bytes& write, Wsts::Bytes& read) {
     (void)addr;
     std::lock_guard<std::mutex> lock(m_mutex);

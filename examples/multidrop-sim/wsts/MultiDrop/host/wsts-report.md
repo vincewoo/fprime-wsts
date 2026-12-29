@@ -54,7 +54,7 @@ Commands for the simulation of the elements the GDS does not reach, sent to thei
 - `Host.busUart.BytesRecv`
 - `Host.busUart.BytesSent`
 
-**Added (WSTS):** 153
+**Added (WSTS):** 155
 - `Host.wstsControl.FAULT_CLEAR`
 - `Host.wstsControl.FAULT_SET`
 - `Host.wstsControl.GPIO_FORCE`
@@ -64,6 +64,7 @@ Commands for the simulation of the elements the GDS does not reach, sent to thei
 - `Host.wstsControl.INJECT_TEXT`
 - `Host.wstsControl.IRQ_RAISE`
 - `Host.wstsControl.MODEL_SET`
+- `Host.wstsControl.POWER_SET`
 - `Host.wstsControl.RECORD_START`
 - `Host.wstsControl.RECORD_STOP`
 - `Host.wstsControl.REG_SET`
@@ -123,6 +124,7 @@ Commands for the simulation of the elements the GDS does not reach, sent to thei
 - `Host.wstsControl.SimPaused`
 - `Host.wstsControl.SimRateSet`
 - `Host.wstsControl.SimResumed`
+- `Host.wstsControl.SupplySwitched`
 - `Host.wstsControl.UnansweredTraffic`
 - `Host.wstsNodeA.Applied`
 - `Host.wstsNodeA.Failed`

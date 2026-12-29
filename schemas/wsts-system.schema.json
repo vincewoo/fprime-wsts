@@ -76,6 +76,27 @@
                   ]
                 },
                 "description": "Environment of this element's runs, over its manifest's run.env (plain values: paths are not resolved). Tells elements built from one deployment apart, for example each board's address on a bus"
+              },
+              "power": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "switch"
+                ],
+                "description": "Another element switches this computer with a pin: without power it goes down, its devices too, and it boots when the power is back (docs/user-guide/power.md)",
+                "properties": {
+                  "switch": {
+                    "type": "string",
+                    "description": "<element>.<endpoint>: the GPIO pin of another element that switches it"
+                  },
+                  "on_when": {
+                    "enum": [
+                      "high",
+                      "low"
+                    ],
+                    "description": "The level of the pin that gives power (default high). Pins are low while the switching computer is down or booting: with low, the computer has power then"
+                  }
+                }
               }
             },
             "additionalProperties": false,
@@ -333,6 +354,10 @@
                       "type": "string",
                       "description": "A byte stream endpoint: the 'format'ted text injected when it changes"
                     },
+                    "supply": {
+                      "type": "string",
+                      "description": "A supply of the element's manifest (power), or the name of another element it switches: fed while the value is past the threshold, or not 0"
+                    },
                     "scale": {
                       "type": "number",
                       "description": "value * scale + add"
@@ -418,6 +443,10 @@
                       "bytes": {
                         "type": "string",
                         "description": "A byte stream endpoint: the 'format'ted text injected when it changes"
+                      },
+                      "supply": {
+                        "type": "string",
+                        "description": "A supply of the element's manifest (power), or the name of another element it switches: fed while the value is past the threshold, or not 0"
                       },
                       "scale": {
                         "type": "number",

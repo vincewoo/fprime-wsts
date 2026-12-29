@@ -49,13 +49,14 @@ from . import fpp, toolkit
 from .fpp import WstsError
 from .forward import Forward
 from .generate import GROUND_RELAY_MODEL, ID_BLOCK, Result, generate, symlink_notice
-from .manifest import LinkEnd, Manifest, id_window, load_manifest, read_yaml, unknown_keys
+from .manifest import LinkEnd, Manifest, SupplySpec, id_window, load_manifest, power_level, read_yaml, unknown_keys
 
 SYSTEM_FILE = "wsts-system.json"
 SYSTEM_KEYS = {"system", "ground", "elements", "links", "output", "dynamics", "merge"}
 # The options of fprime-merge-dictionary that `merge` passes on (--prefix takes a value and is not offered)
 MERGE_OPTIONS = ("--permissive", "--prefer-primary", "--namespace-all", "--no-namespace")
-ELEMENT_KEYS = {"manifest", "bridge", "ids", "gds", "env"}
+ELEMENT_KEYS = {"manifest", "bridge", "ids", "gds", "env", "power"}
+ELEMENT_POWER_KEYS = {"switch", "on_when"}
 # The timing of a link's line (Wsts/Core/LinkTiming.hpp), and of a bus's
 TIMING_KEYS = ("baud", "bits_per_byte", "latency_ms", "tx_buffer")
 BUS_TIMING_KEYS = ("duplex", "collisions")
@@ -86,6 +87,10 @@ class ElementSpec:
     # Environment of this element's runs, over its manifest's `run.env`: what tells elements
     # generated from one deployment apart (a board's address on a bus)
     env: Dict[str, str] = field(default_factory=dict)
+    # The pin of another element that switches this computer: (element, GPIO endpoint), and the level that
+    # gives it power (docs/user-guide/power.md)
+    power: Optional[Tuple[str, str]] = None
+    power_on_when: str = "high"
 
 
 @dataclass
@@ -251,8 +256,17 @@ def parse_system(data: dict, path: Optional[Path] = None) -> SystemManifest:
             if not ENV_NAME.fullmatch(str(key)):
                 raise WstsError(f"{where}: element '{name}': env: '{key}' is not an environment variable name")
             spec.env[str(key)] = "" if value is None else str(value)
+        if entry.get("power") is not None:
+            _element_power(spec, entry["power"], [str(other) for other in elements], f"{where}: element '{name}': power")
         system.elements.append(spec)
     names = [e.name for e in system.elements]
+    for spec in system.elements:
+        chain = [spec.name]
+        while (switched := system.element(chain[-1]).power) is not None:
+            if switched[0] in chain:
+                raise WstsError(f"{where}: elements {' and '.join(sorted(chain))} have their power from each other: "
+                                "none of them could be switched on")
+            chain.append(switched[0])
     if system.ground not in names:
         raise WstsError(f"{where}: 'ground' names '{system.ground}', which is not an element ({', '.join(names)})")
     if not system.element(system.ground).gds:
@@ -327,6 +341,22 @@ def parse_system(data: dict, path: Optional[Path] = None) -> SystemManifest:
     return system
 
 
+def _element_power(spec: ElementSpec, given, names: List[str], where: str) -> None:
+    """An element's `power`: the pin of another element that switches this computer"""
+    unknown = set(given) - ELEMENT_POWER_KEYS if isinstance(given, dict) else {"(not a mapping)"}
+    if unknown:
+        raise WstsError(f"{where}: unknown key(s): {unknown_keys(unknown, ELEMENT_POWER_KEYS)}")
+    element, _, pin = str(given.get("switch") or "").partition(".")
+    if element not in names or not pin:
+        raise WstsError(f"{where}: 'switch' must be <element>.<endpoint>, the GPIO pin of another element that switches "
+                        f"this computer; the elements are {', '.join(names)}")
+    if element == spec.name:
+        raise WstsError(f"{where}: '{given['switch']}' is a pin of the computer it would switch. For its devices, use "
+                        "'power' in the element's manifest")
+    spec.power = (element, pin)
+    spec.power_on_when = power_level(given.get("on_when", "high"), where)
+
+
 def _element_manifests(system: SystemManifest) -> Dict[str, Manifest]:
     """Each element's deployment manifest, with what the system adds to it filled in"""
     manifests: Dict[str, Manifest] = {}
@@ -368,6 +398,20 @@ def _element_manifests(system: SystemManifest) -> Dict[str, Manifest]:
                     manifest.links.append(LinkEnd(link=link.name, kind=link.kind, instance=instance, role=role,
                                                   peer=".".join(peer), merge_messages=link.merge_messages, **timing))
         manifests[element.name] = manifest
+    # A computer that another one switches is a supply of that one, without devices there: it says in its
+    # status whether the supply is on, and whoever runs the system starts and stops the computer
+    for element in system.elements:
+        if element.power is None:
+            continue
+        name, pin = element.power
+        if any(supply.name == element.name for supply in manifests[name].power):
+            raise WstsError(f"element '{element.name}' is powered by '{name}', whose manifest has a supply called "
+                            f"'{element.name}' already: give that supply another name")
+        if manifests[name].bridge == "none":
+            raise WstsError(f"element '{element.name}' is powered by '{name}', which has no bridge to say so: remove "
+                            "'bridge: none'")
+        manifests[name].power = [*manifests[name].power,
+                                 SupplySpec(element.name, pin, element.power_on_when, element=element.name)]
     return manifests
 
 
@@ -434,7 +478,8 @@ def generate_system(system: SystemManifest, output: Optional[Path] = None, check
             generate_element(element)
     manifests[system.ground].forwards = [
         Forward(element.name, _deployment(result.elements[element.name].report),
-                _models(result.elements[element.name].report), _endpoints(result.elements[element.name].report))
+                _models(result.elements[element.name].report), _endpoints(result.elements[element.name].report),
+                [supply["name"] for supply in result.elements[element.name].report.get("power", [])])
         for element in system.elements
         if element.name != system.ground and not element.gds and manifests[element.name].bridge != "none"
     ]
@@ -541,6 +586,9 @@ def generate_system(system: SystemManifest, output: Optional[Path] = None, check
                 "control_base_id": result.elements[element.name].report["control"]["control_base_id"],
                 # Written only when left out, so descriptions of systems without it stay as they were
                 **({"gds": False} if not element.gds else {}),
+                **({"power": {"element": element.power[0], "supply": element.name}}
+                   if element.power and any(supply["name"] == element.name for supply in
+                                            result.elements[element.power[0]].report.get("power", [])) else {}),
             }
             for element in system.elements
         ],

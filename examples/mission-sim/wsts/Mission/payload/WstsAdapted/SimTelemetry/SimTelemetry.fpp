@@ -107,6 +107,30 @@ module WstsAdapted {
     @ i2cBus: Bytes received or read back per simulated second
     telemetry i2cBus_RateIn: F32
 
+    @ imuPower: Transactions flight software made: sends, reads, writes, transfers, pin writes
+    telemetry imuPower_FromFlight: U64
+
+    @ imuPower: What reached flight software unasked: received bytes, input levels, interrupts
+    telemetry imuPower_ToFlight: U64
+
+    @ imuPower: Bytes sent, written or shifted out
+    telemetry imuPower_BytesOut: U64
+
+    @ imuPower: Bytes received or read back
+    telemetry imuPower_BytesIn: U64
+
+    @ imuPower: Transactions that returned an error status
+    telemetry imuPower_Errors: U64
+
+    @ imuPower: Transactions nothing answered: no device, none at the address or offset
+    telemetry imuPower_Unanswered: U64
+
+    @ imuPower: Bytes sent, written or shifted out per simulated second
+    telemetry imuPower_RateOut: F32
+
+    @ imuPower: Bytes received or read back per simulated second
+    telemetry imuPower_RateIn: F32
+
     @ sensorUart: Transactions flight software made: sends, reads, writes, transfers, pin writes
     telemetry sensorUart_FromFlight: U64
 
@@ -247,6 +271,9 @@ module WstsAdapted {
 
     @ Link hub: The other element is connected
     telemetry hub_Up: bool
+
+    @ Supply imuRail: it is on, and what it powers answers
+    telemetry imuRail_Powered: bool
 
   }
 

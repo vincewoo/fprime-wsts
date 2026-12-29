@@ -49,6 +49,8 @@ module Cdh {
     instance hubDriver
     instance vxTimer
     instance heartbeat
+    instance payloadSwitch
+    instance payloadOff
 
     # ----------------------------------------------------------------------
     # Pattern graph specifiers
@@ -112,6 +114,10 @@ module Cdh {
       CdhCore.Subtopology.seqCmdStatus    -> cmdGate.statusIn
       cmdGate.statusOut                   -> cmdSplitter.seqCmdStatus[0]
       cmdSplitter.forwardSeqCmdStatus[0]  -> ComCcsds.Subtopology.cmdResponseIn
+    }
+
+    connections Power {
+      payloadSwitch.switchWrite -> payloadOff.gpioWrite
     }
 
     connections Hub {

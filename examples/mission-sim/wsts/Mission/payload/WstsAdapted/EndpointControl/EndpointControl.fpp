@@ -9,11 +9,12 @@ module WstsAdapted {
     heaterPin = 2 @< heaterPin
     hubDriver = 3 @< hubDriver
     i2cBus = 4 @< i2cBus
-    sensorUart = 5 @< sensorUart
-    spiBus = 6 @< spiBus
-    spw = 7 @< spw
-    switchPin = 8 @< switchPin
-    watchdogPin = 9 @< watchdogPin
+    imuPower = 5 @< imuPower
+    sensorUart = 6 @< sensorUart
+    spiBus = 7 @< spiBus
+    spw = 8 @< spw
+    switchPin = 9 @< switchPin
+    watchdogPin = 10 @< watchdogPin
   }
 
   @ Deployment Payload's byte stream endpoints, for the commands that name one
@@ -30,8 +31,9 @@ module WstsAdapted {
   @ Deployment Payload's GPIO endpoints, for the commands that name one
   enum PayloadGpioPins {
     heaterPin = 0 @< heaterPin
-    switchPin = 1 @< switchPin
-    watchdogPin = 2 @< watchdogPin
+    imuPower = 1 @< imuPower
+    switchPin = 2 @< switchPin
+    watchdogPin = 3 @< watchdogPin
   }
 
   @ Deployment Payload's I2C endpoints, for the commands that name one
@@ -42,6 +44,11 @@ module WstsAdapted {
   @ Deployment Payload's register endpoints, for the commands that name one
   enum PayloadRegisterBlocks {
     fpgaRegs = 0 @< fpgaRegs
+  }
+
+  @ Deployment Payload's supplies, for the commands that name one
+  enum PayloadSupplies {
+    imuRail = 0 @< imuRail
   }
 
   @ The simulation's commands that name a bus endpoint, which a GDS offers by name. A failure
@@ -114,6 +121,12 @@ module WstsAdapted {
 
     @ Remove every fault
     sync command FAULT_CLEAR_ALL opcode 0x0c
+
+    @ Switch a supply, whatever the pin that switches it says
+    sync command POWER_SET(
+      supply: PayloadSupplies
+      $state: Wsts.SimPowerState
+    ) opcode 0x0e
 
   }
 

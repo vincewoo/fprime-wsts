@@ -355,7 +355,12 @@ class Bridge::Client : public std::enable_shared_from_this<Bridge::Client> {
                 error = "link " + name + " did not go " + state + " within 10 s";
             }
         } else if (op == "power_off") {
-            Control::get().powerOff();  // the conductor, between two instants: no answer comes
+            // Who runs the system, between two instants in lockstep: no answer comes. With a cause its power
+            // is cut, which a reboot that was asked for before does not outlive
+            if (request.has("cause")) {
+                Control::get().requestReboot(BootKind::POWER_CYCLE, request.str("cause"));
+            }
+            Control::get().powerOff();
         } else {
             const bool reboot = (op == "reboot");
             if (reboot) {

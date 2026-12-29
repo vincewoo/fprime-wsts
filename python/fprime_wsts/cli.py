@@ -436,6 +436,8 @@ def cmd_status(args: argparse.Namespace) -> int:
               + (f" (step {status.get('scenario_step')} of {status.get('scenario_steps')})"
                  if status.get("scenario_steps") else "")
               + f"; recording: {'yes' if status.get('recording') else 'no'}")
+        if status.get("power"):
+            print("  power: " + ", ".join(f"{supply} {state}" for supply, state in status["power"].items()))
         for link, line in status.get("link_traffic", {}).items():
             if "busy_us" in line:
                 print(f"  link {link}: {line['sent']} sent, on the line for {line['busy_us'] / 1e6:g} s; "

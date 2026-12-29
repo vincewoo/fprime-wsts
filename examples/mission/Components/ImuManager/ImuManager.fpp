@@ -6,6 +6,9 @@ module Components {
     @ I2C bus the IMU is on
     output port i2cWriteRead: Drv.I2cWriteRead
 
+    @ The same bus, to write the IMU's configuration
+    output port i2cWrite: Drv.I2c
+
     @ Rate group input: sample the IMU
     sync input port run: Svc.Sched
 

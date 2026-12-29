@@ -5,13 +5,24 @@ module WstsAdapted {
   @ Deployment Cdh's endpoints that faults can be armed on, for the commands that name one
   enum CdhFaultTargets {
     hubDriver = 0 @< hubDriver
-    uart = 1 @< uart
+    payloadOff = 1 @< payloadOff
+    uart = 2 @< uart
   }
 
   @ Deployment Cdh's byte stream endpoints, for the commands that name one
   enum CdhByteStreams {
     hubDriver = 0 @< hubDriver
     uart = 1 @< uart
+  }
+
+  @ Deployment Cdh's GPIO endpoints, for the commands that name one
+  enum CdhGpioPins {
+    payloadOff = 0 @< payloadOff
+  }
+
+  @ Deployment Cdh's supplies, for the commands that name one
+  enum CdhSupplies {
+    payload = 0 @< payload
   }
 
   @ The simulation's commands that name a bus endpoint, which a GDS offers by name. A failure
@@ -49,8 +60,20 @@ module WstsAdapted {
       $text: string size 200
     ) opcode 0x04
 
+    @ Drive a GPIO input
+    sync command GPIO_FORCE(
+      endpoint: CdhGpioPins
+      level: Fw.Logic
+    ) opcode 0x05
+
     @ Remove every fault
     sync command FAULT_CLEAR_ALL opcode 0x0c
+
+    @ Switch a supply, whatever the pin that switches it says
+    sync command POWER_SET(
+      supply: CdhSupplies
+      $state: Wsts.SimPowerState
+    ) opcode 0x0e
 
   }
 

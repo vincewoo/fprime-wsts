@@ -84,6 +84,7 @@ class Forward:
     #: its bus endpoints and their kinds (bytestream, gpio, ...): the commands' enumerations, and
     #: their traffic as telemetry
     endpoints: Dict[str, str] = field(default_factory=dict)
+    supplies: List[str] = field(default_factory=list)  # what its POWER_SET names
 
 
 @dataclass
@@ -175,7 +176,7 @@ def plan(forwards: List[Forward], control_base_id: int) -> List[Planned]:
     for index, forward in enumerate(forwards):
         models = model_cmd.plan(forward.deployment, forward.models)
         try:
-            endpoints = endpoint_cmd.plan(forward.deployment, forward.endpoints)
+            endpoints = endpoint_cmd.plan(forward.deployment, forward.endpoints, forward.supplies)
         except ValueError as error:
             raise ValueError(f"element '{forward.element}': {error}") from None
         item = Planned(forward, control_base_id + BASE_OFFSET + index * STRIDE, models, endpoints)

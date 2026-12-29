@@ -80,6 +80,10 @@ class SimControl final : public SimControlComponentBase {
                               const Fw::CmdStringArg& model,
                               const Fw::CmdStringArg& key,
                               const Fw::CmdStringArg& value) override;
+    void POWER_SET_cmdHandler(FwOpcodeType opCode,
+                              U32 cmdSeq,
+                              const Fw::CmdStringArg& supply,
+                              WSTS_ENUM_ARG(Wsts::SimPowerState) state) override;
     void SCENARIO_LOAD_cmdHandler(FwOpcodeType opCode,
                                   U32 cmdSeq,
                                   const Fw::CmdStringArg& path,

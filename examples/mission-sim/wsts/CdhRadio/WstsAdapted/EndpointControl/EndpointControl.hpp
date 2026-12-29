@@ -36,7 +36,7 @@ class EndpointControl final : public EndpointControlComponentBase {
     }
 
     void FAULT_SET_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, WSTS_ADAPTED_ENUM_ARG(CdhFaultTargets) endpoint, WSTS_ADAPTED_ENUM_ARG(Wsts::SimFaultKind) kind, WSTS_ADAPTED_ENUM_ARG(Wsts::SimFaultDir) direction, U32 arg, U32 count, U32 ticks) override {
-        static const char* const NAMES[] = {"radio", "uart"};
+        static const char* const NAMES[] = {"payloadOff", "radio", "uart"};
         const auto index = static_cast<FwSizeType>(endpoint.e);
         if (!endpoint.isValid() || index >= sizeof(NAMES) / sizeof(NAMES[0])) {
             this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::VALIDATION_ERROR);
@@ -52,7 +52,7 @@ class EndpointControl final : public EndpointControlComponentBase {
     }
 
     void FAULT_CLEAR_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, WSTS_ADAPTED_ENUM_ARG(CdhFaultTargets) endpoint) override {
-        static const char* const NAMES[] = {"radio", "uart"};
+        static const char* const NAMES[] = {"payloadOff", "radio", "uart"};
         const auto index = static_cast<FwSizeType>(endpoint.e);
         if (!endpoint.isValid() || index >= sizeof(NAMES) / sizeof(NAMES[0])) {
             this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::VALIDATION_ERROR);
@@ -87,6 +87,20 @@ class EndpointControl final : public EndpointControlComponentBase {
         const char* const endpointName = NAMES[index];
         Wsts::JsonObj action;
         action.set("op", "inject_bytes").set("endpoint", endpointName).set("text", text.toChar());
+        this->apply(opCode, cmdSeq, action);
+    }
+
+    void GPIO_FORCE_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, WSTS_ADAPTED_ENUM_ARG(CdhGpioPins) endpoint, WSTS_ADAPTED_ENUM_ARG(Fw::Logic) level) override {
+        static const char* const NAMES[] = {"payloadOff"};
+        const auto index = static_cast<FwSizeType>(endpoint.e);
+        if (!endpoint.isValid() || index >= sizeof(NAMES) / sizeof(NAMES[0])) {
+            this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::VALIDATION_ERROR);
+            return;
+        }
+        const char* const endpointName = NAMES[index];
+        Wsts::JsonObj action;
+        action.set("op", "gpio_force").set("endpoint", endpointName);
+        action.setBool("level", level == Fw::Logic::HIGH);
         this->apply(opCode, cmdSeq, action);
     }
 

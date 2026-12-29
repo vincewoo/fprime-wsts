@@ -320,6 +320,15 @@
       }
     ]
   },
+  "power": [
+    {
+      "name": "payload",
+      "switch": "payloadOff",
+      "on_when": "low",
+      "settle_ms": 0,
+      "element": "payload"
+    }
+  ],
   "substitutions": [
     {
       "instance": "Cdh.chronoTime",
@@ -373,6 +382,23 @@
       }
     },
     {
+      "instance": "Cdh.payloadOff",
+      "flight_component": "Cdh.BoardGpio",
+      "surrogate": "Wsts.SimGpio",
+      "seam": "S1 topology",
+      "chosen_by": "manifest",
+      "endpoint": "payloadOff",
+      "endpoint_kind": "gpio",
+      "options": "",
+      "base_id": 268578816,
+      "dictionary_items_removed": {
+        "commands": [],
+        "events": [],
+        "channels": [],
+        "params": []
+      }
+    },
+    {
       "instance": "SensorLink.uart",
       "flight_component": "VxWorksDrv.VxWorksUartDriver",
       "surrogate": "Wsts.SimByteStream",
@@ -415,13 +441,19 @@
         "FAULT_CLEAR",
         "INJECT_BYTES",
         "INJECT_TEXT",
-        "FAULT_CLEAR_ALL"
+        "GPIO_FORCE",
+        "FAULT_CLEAR_ALL",
+        "POWER_SET"
       ],
       "enums": {
         "WstsAdapted.CdhFaultTargets": [
           {
             "constant": "hubDriver",
             "endpoint": "hubDriver"
+          },
+          {
+            "constant": "payloadOff",
+            "endpoint": "payloadOff"
           },
           {
             "constant": "uart",
@@ -437,6 +469,18 @@
             "constant": "uart",
             "endpoint": "uart"
           }
+        ],
+        "WstsAdapted.CdhGpioPins": [
+          {
+            "constant": "payloadOff",
+            "endpoint": "payloadOff"
+          }
+        ],
+        "WstsAdapted.CdhSupplies": [
+          {
+            "constant": "payload",
+            "endpoint": "payload"
+          }
         ]
       }
     }
@@ -446,13 +490,17 @@
     "base_id": 402688000,
     "endpoints": [
       "hubDriver",
+      "payloadOff",
       "uart"
     ],
     "links": [
       "hub"
     ],
+    "supplies": [
+      "payload"
+    ],
     "timing": true,
-    "channels": 23
+    "channels": 32
   },
   "bridge": "tcp:50100",
   "dictionary": {
@@ -486,6 +534,7 @@
         "Cdh.wstsControl.INJECT_TEXT",
         "Cdh.wstsControl.IRQ_RAISE",
         "Cdh.wstsControl.MODEL_SET",
+        "Cdh.wstsControl.POWER_SET",
         "Cdh.wstsControl.RECORD_START",
         "Cdh.wstsControl.RECORD_STOP",
         "Cdh.wstsControl.REG_SET",
@@ -502,7 +551,9 @@
         "Cdh.wstsEndpoints.FAULT_CLEAR",
         "Cdh.wstsEndpoints.INJECT_BYTES",
         "Cdh.wstsEndpoints.INJECT_TEXT",
-        "Cdh.wstsEndpoints.FAULT_CLEAR_ALL"
+        "Cdh.wstsEndpoints.GPIO_FORCE",
+        "Cdh.wstsEndpoints.FAULT_CLEAR_ALL",
+        "Cdh.wstsEndpoints.POWER_SET"
       ],
       "events": [
         "Cdh.wstsControl.ActionFailed",
@@ -523,6 +574,7 @@
         "Cdh.wstsControl.SimPaused",
         "Cdh.wstsControl.SimRateSet",
         "Cdh.wstsControl.SimResumed",
+        "Cdh.wstsControl.SupplySwitched",
         "Cdh.wstsControl.UnansweredTraffic"
       ],
       "channels": [
@@ -547,6 +599,12 @@
         "Cdh.wstsTlm.hubDriver_BytesIn",
         "Cdh.wstsTlm.hubDriver_Errors",
         "Cdh.wstsTlm.hubDriver_Unanswered",
+        "Cdh.wstsTlm.payloadOff_FromFlight",
+        "Cdh.wstsTlm.payloadOff_ToFlight",
+        "Cdh.wstsTlm.payloadOff_BytesOut",
+        "Cdh.wstsTlm.payloadOff_BytesIn",
+        "Cdh.wstsTlm.payloadOff_Errors",
+        "Cdh.wstsTlm.payloadOff_Unanswered",
         "Cdh.wstsTlm.uart_FromFlight",
         "Cdh.wstsTlm.uart_ToFlight",
         "Cdh.wstsTlm.uart_BytesOut",
@@ -555,6 +613,8 @@
         "Cdh.wstsTlm.uart_Unanswered",
         "Cdh.wstsTlm.hubDriver_RateOut",
         "Cdh.wstsTlm.hubDriver_RateIn",
+        "Cdh.wstsTlm.payloadOff_RateOut",
+        "Cdh.wstsTlm.payloadOff_RateIn",
         "Cdh.wstsTlm.uart_RateOut",
         "Cdh.wstsTlm.uart_RateIn",
         "Cdh.wstsTlm.SimSeconds",
@@ -563,7 +623,8 @@
         "Cdh.wstsTlm.Speed",
         "Cdh.wstsTlm.hub_Sent",
         "Cdh.wstsTlm.hub_Received",
-        "Cdh.wstsTlm.hub_Up"
+        "Cdh.wstsTlm.hub_Up",
+        "Cdh.wstsTlm.payload_Powered"
       ]
     },
     "added_by_simulators": {
@@ -637,6 +698,7 @@
     "Cdh/Heartbeat",
     "Components/CommandGate",
     "Components/HubGuard",
+    "Components/PowerSwitch",
     "config/project"
   ],
   "reused_sources": {
@@ -690,6 +752,14 @@
         "headers": [
           "VxWorks/Svc/VxWatchDogTimer/VxWatchDogTimer.hpp",
           "VxWorks/Svc/VxWatchDogTimer/VxWatchDogTimerComponentAc.hpp"
+        ]
+      },
+      {
+        "component": "Cdh.BoardGpio",
+        "surrogate": "Wsts.SimGpio",
+        "headers": [
+          "Cdh/BoardGpio/BoardGpio.hpp",
+          "Cdh/BoardGpio/BoardGpioComponentAc.hpp"
         ]
       },
       {
@@ -770,6 +840,12 @@
         "module": "Components/HubGuard",
         "instances": [
           "Cdh.hubGuard (Components.HubGuard)"
+        ]
+      },
+      {
+        "module": "Components/PowerSwitch",
+        "instances": [
+          "Cdh.payloadSwitch (Components.PowerSwitch)"
         ]
       },
       {
@@ -903,12 +979,12 @@
   ],
   "capacity": {
     "command_ports": {
-      "used": 13,
+      "used": 14,
       "size": 30,
       "constant": "CmdDispatcherComponentCommandPorts"
     },
     "command_table": {
-      "used": 55,
+      "used": 59,
       "size": 80,
       "source": "../../../config/CommandDispatcherImplCfg.hpp"
     },

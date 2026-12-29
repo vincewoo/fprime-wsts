@@ -38,6 +38,8 @@ enum TopologyConstants {
     TIMER_TICKS = 6,  // 60 Hz system clock / 6 = 10 Hz
     HEARTBEAT_PRIORITY = 50,
     HEARTBEAT_TICKS = 6,  // ten beats a second
+    GPIO_CONTROLLER = 0,
+    PAYLOAD_OFF_PIN = 12,
     //! Commands with opcodes from here up belong to the payload computer
     PAYLOAD_BASE_OPCODE = 0x20000000,
 };
@@ -69,6 +71,12 @@ void setupTopology(const TopologyState& state) {
     hubGuard.configure(HUB_MESSAGES);
     hubQueue.configure(hubQueues, 0, mallocator);
     hubAccumulator.configure(hubFrames, 0, mallocator, HUB_STORE_SIZE);
+
+    // The payload computer has power while its pin is low
+    if (payloadOff.open(GPIO_CONTROLLER, PAYLOAD_OFF_PIN, Cdh::BoardGpio::GPIO_OUTPUT) != Os::File::OP_OK) {
+        Fw::Logger::log("[ERROR] Failed to open the pin of the payload computer's power\n");
+    }
+    payloadSwitch.configure(Fw::Logic::LOW);
 
     if (state.hostname != nullptr && state.port != 0) {
         comDriver.configure(state.hostname, state.port);
