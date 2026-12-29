@@ -3080,10 +3080,10 @@ def generate(project_root: Path, manifest: Manifest, output: Optional[Path] = No
             result = _generate(project_root, settings, manifest, target, final_output=output, strict=strict)
             result.changed = _diff(target, output, sandbox_top(manifest.files_sandbox, output))
             result.output = output
-            result.notices = notices
+            result.notices = notices + result.notices
             return result
     result = _generate(project_root, settings, manifest, output, final_output=output, strict=strict)
-    result.notices = notices
+    result.notices = notices + result.notices
     return result
 
 
@@ -3202,9 +3202,9 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
     release_warning = fpp.check_framework_release(settings.framework_path)
     if release_warning:
         early_warnings.append(release_warning)
-    version_warning = fpp.check_tool_version(settings.framework_path)
-    if version_warning:
-        early_warnings.append(version_warning)
+    # About the tools of this machine, and so not in the report: that of a system that mixes F Prime
+    # releases would change with the environment it is generated in
+    version_notice = fpp.check_tool_version(settings.framework_path)
     with tempfile.TemporaryDirectory(prefix="wsts-work-") as scratch:
         work = Path(scratch)
         toolkit_fpp_root = TOOLKIT_ROOT / "Wsts"
@@ -4472,4 +4472,4 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
     }
     (output / "wsts-report.json").write_text(json.dumps(report, indent=2) + "\n")
     (output / "wsts-report.md").write_text(render_report(report))
-    return Result(output, report, full_table=full_table)
+    return Result(output, report, notices=[version_notice] if version_notice else [], full_table=full_table)

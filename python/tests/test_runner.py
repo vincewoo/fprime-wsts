@@ -690,3 +690,81 @@ def test_merge_options_of_the_system_reach_the_merge_and_soften_the_version_chec
     assert command[:3] == ["/bin/fprime-merge-dictionary", "--name", "S"]
     assert command[command.index("--output") + 2:command.index("--output") + 5] == options
     assert [Path(path).name for path in command[-2:]] == ["cdhDictionary.json", "payloadDictionary.json"]
+
+
+# ----------------------------------------------------------------------
+# A system that mixes F Prime releases
+# ----------------------------------------------------------------------
+
+
+def alias(name, integer, annotation="", target=None):
+    return {"kind": "alias", "qualifiedName": name, "type": {"name": target or integer, "kind": "integer"},
+            "underlyingType": {"name": integer, "kind": "integer", "size": int(integer[1:]), "signed": False},
+            "annotation": annotation}
+
+
+def enumeration(name, *constants, annotation=""):
+    return {"kind": "enum", "qualifiedName": name, "representationType": {"name": "U8", "kind": "integer"},
+            "enumeratedConstants": [{"name": n, "value": v, "annotation": annotation} for n, v in constants],
+            "default": f"{name}.{constants[0][0]}"}
+
+
+def test_definitions_of_two_releases_have_one_wording_when_values_decode_the_same():
+    from fprime_wsts.runner import common_definition
+
+    old = enumeration("Fw.CmdResponse", ("OK", 0), ("BUSY", 5))
+    new = enumeration("Fw.CmdResponse", ("OK", 0), ("BUSY", 5), ("CLEARED", 6), annotation="reworded")
+    assert common_definition(old, new) is new and common_definition(new, old) is new
+    assert common_definition(old, enumeration("Fw.CmdResponse", ("OK", 0), ("BUSY", 4))) is None
+    assert common_definition(old, enumeration("Fw.CmdResponse", ("OK", 0), ("OTHER", 5))) is None
+    first = alias("FwSizeStoreType", "U64", "v4.4's", target="FwSizeType")
+    assert common_definition(first, alias("FwSizeStoreType", "U64")) is first
+    assert common_definition(first, alias("FwSizeStoreType", "U16")) is None
+    constant = {"kind": "constant", "qualifiedName": "ComCfg.X", "type": {"name": "U64"}, "value": 1024}
+    assert common_definition(constant, {**constant, "annotation": "why"}) is constant
+    assert common_definition(constant, {**constant, "value": 1023}) is None
+
+
+@pytest.mark.parametrize("same_sizes", [True, False])
+def test_a_system_of_two_releases_merges_when_its_computers_agree(tmp_path, monkeypatch, same_sizes):
+    from fprime_wsts import gds_dictionary_merge, runner
+
+    monkeypatch.setattr(runner, "merge_command", lambda: [sys.executable, "-I", gds_dictionary_merge.__file__])
+    system = tmp_path / "S"
+    definitions = {
+        "cdh": ("v4.4.2", [alias("FwSizeStoreType", "U64", "new"), enumeration("Fw.CmdResponse", ("OK", 0), ("CLEARED", 6))]),
+        "payload": ("v4.3.0", [alias("FwSizeStoreType", "U64" if same_sizes else "U16", "old"),
+                               enumeration("Fw.CmdResponse", ("OK", 0))])}
+    for name, (release, types) in definitions.items():
+        binary = system / name / "build-artifacts" / "Linux" / name / "bin" / name
+        binary.parent.mkdir(parents=True)
+        binary.write_text("")
+        binary.chmod(0o755)
+        (system / name / "wsts-report.json").write_text(json.dumps({"time": {"mode": "realtime"}}))
+        path = binary.parent.parent / "dict" / f"{name}Dictionary.json"
+        path.parent.mkdir()
+        path.write_text(json.dumps({
+            "metadata": {"deploymentName": f"{name}.{name.capitalize()}", "projectVersion": "abc",
+                         "frameworkVersion": release, "dictionarySpecVersion": "1.0.0"},
+            **{section: [] for section in gds_dictionary_merge.ARRAY_SECTIONS}, "typeDefinitions": types}))
+    description = {"system": "S", "ground": "cdh",
+                   "links": [{"name": "hub", "kind": "bytestream", "a": {"element": "cdh"}, "b": {"element": "payload"}}],
+                   "elements": [{"name": name, "directory": name, "bridge": "none"} for name in definitions]}
+    (system / "wsts-system.json").write_text(json.dumps(description))
+    with pytest.raises(WstsError, match=r"merge: \[--permissive\]"):
+        runner.SystemSimulation(system).merge_dictionaries()
+
+    warnings = runner.wire_mismatch(runner.built_dictionaries(system, description), description["links"])
+    (system / "wsts-system.json").write_text(json.dumps({**description, "merge": ["--permissive"]}))
+    if same_sizes:
+        assert warnings == []
+        merged = json.loads(runner.SystemSimulation(system).merge_dictionaries().read_text())
+        response = next(t for t in merged["typeDefinitions"] if t["qualifiedName"] == "Fw.CmdResponse")
+        assert [c["name"] for c in response["enumeratedConstants"]] == ["OK", "CLEARED"]
+        return
+    (warning,) = warnings
+    assert "FwSizeStoreType is U64 in cdh and U16 in payload" in warning
+    gpio = [{**description["links"][0], "kind": "gpio"}]
+    assert runner.wire_mismatch(runner.built_dictionaries(system, description), gpio) == []
+    with pytest.raises(WstsError, match="FwSizeStoreType' has inconsistent definitions"):
+        runner.SystemSimulation(system).merge_dictionaries()

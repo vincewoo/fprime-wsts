@@ -27,14 +27,14 @@ python3 -m venv venv && . venv/bin/activate
 ```
 
 ```bash
-pip install "fprime-wsts[fprime] @ https://github.com/vincewoo/fprime-wsts/archive/refs/heads/main.tar.gz#subdirectory=python"
+pip install "fprime-wsts[fprime] @ https://github.com/vincewoo/fprime-wsts/archive/refs/tags/v0.2.0.tar.gz#subdirectory=python"
 ```
 
 If you have an environment that you build your flight software in, activate that one and leave
 `[fprime]` out. It has the F´ tools already, at the versions your F´ release needs:
 
 ```bash
-pip install "fprime-wsts @ https://github.com/vincewoo/fprime-wsts/archive/refs/heads/main.tar.gz#subdirectory=python"
+pip install "fprime-wsts @ https://github.com/vincewoo/fprime-wsts/archive/refs/tags/v0.2.0.tar.gz#subdirectory=python"
 ```
 
 Check that it worked:
@@ -47,14 +47,14 @@ You can go straight to [your own flight project](../user-guide/simulation-projec
 everything a simulation is built from. `fprime-wsts init` adds the toolkit to your simulation project as
 a git submodule, at the commit the package was built from.
 
-To update, run the same command with `--no-cache-dir --force-reinstall --no-deps` (pip may otherwise reuse
-the archive it downloaded before). That changes the command on your
-path. Each simulation project stays on
+The command installs release v0.2.0. To update, run it with the tag of a newer
+[release](https://github.com/vincewoo/fprime-wsts/releases). That changes the command on your path. Each simulation project stays on
 [the toolkit it pins](../user-guide/simulation-project.md#the-toolkit-submodule) until you move that.
 
-For a version other than the newest, put its tag or commit in the address, as in
-`.../archive/<tag or commit>.tar.gz#subdirectory=python`. v0.1.0 and earlier cannot be installed this way: clone
-them, as below.
+For what has been merged since the release, put `main` or a commit in the address, as in
+`.../archive/main.tar.gz#subdirectory=python`, and add `--no-cache-dir --force-reinstall --no-deps` when you
+update: pip may otherwise reuse the archive it downloaded before. v0.1.0 cannot be installed this way: clone
+it, as below.
 
 !!! warning "FPP tools and Java"
 
@@ -154,12 +154,14 @@ python3 -m venv venv-v4.3 && . venv-v4.3/bin/activate
 ```
 
 ```bash
-pip install -r my-mission/lib/fprime/requirements.txt "fprime-wsts @ https://github.com/vincewoo/fprime-wsts/archive/refs/heads/main.tar.gz#subdirectory=python"
+pip install -r my-mission/lib/fprime/requirements.txt "fprime-wsts @ https://github.com/vincewoo/fprime-wsts/archive/refs/tags/v0.2.0.tar.gz#subdirectory=python"
 ```
 
 The path is that of the F´ checkout of your flight project. `fprime-wsts generate` also needs a Java
 runtime on the `PATH`, which the FPP tools of v4.3 do not bring with them
 (`sudo apt install default-jre-headless`).
+
+A system can have [computers on both releases](../user-guide/systems.md#mixing-f-v43-and-v44).
 
 One thing differs from v4.4: `Os::RawTime` always reads the wall clock, since v4.3 has no other source for it
 on Linux.

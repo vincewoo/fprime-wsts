@@ -73,6 +73,12 @@ version, unset `JAVA_HOME` so the bundled JRE is used.
   installed `fprime-merge-dictionary` is that of 4.3 (it fails with `--name`, and on a name two
   elements share), `runner.merge_command` runs `gds_dictionary_merge.py`, 4.4's, copied unchanged:
   update it from fprime-gds, never edit it. To try a change on v4.3, `tests/release/prepare.sh`.
+- A system may mix the two releases (`docs/user-guide/systems.md`, "Mixing F´ v4.3 and v4.4"). A build takes
+  only its own release's FPP tools (`build --tools <element>=<venv>`); `generate` works with either's, and what
+  it says about the tools on PATH is a notice, not in the report, which must not depend on them. Defaults differ
+  on the wire (`FwSizeStoreType`), so nothing crosses a hub until flight configures them alike
+  (`runner.wire_mismatch` warns). `runner.reconcile_releases` gives the merge one wording of what both
+  releases define; it must never hide a definition that decodes differently.
 - FPP keywords (`state`, `reg`, `text`, …) must be escaped with `$` when used as names.
 - Instances of imported subtopologies are named by their own module (`SensorLink.uart`),
   not the deployment's. A substituted instance outside `Top` is patched in a copy of its

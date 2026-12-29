@@ -54,6 +54,7 @@ side and builds them one after another; given a manifest it runs `fprime-wsts ge
 | `--element NAME` | Build only this element of a system (repeatable) |
 | `--fresh` | Configure again from nothing, removing the build directory. |
 | `-D NAME=VALUE` | A CMake option for the configure step, such as `-D CMAKE_BUILD_TYPE=Debug` |
+| `--tools ELEMENT=VENV` | Build this element with the F´ tools of another virtual environment, for [a system that mixes F´ releases](systems.md#mixing-f-v43-and-v44) (repeatable) |
 | `--keep-going` | Build the remaining elements of a system after one fails |
 | `--json` | Print a summary instead of the build output |
 

@@ -36,6 +36,7 @@ one when you propose it:
 | FPP tool version differs from the framework's pin | Install the `requirements.txt` of the F´ checkout the flight project uses, in a virtual environment of its own when it is not the toolkit's release. The generator reports the difference before the analysis |
 | Survey: framework or library location missing | The flight project's submodules are not checked out: `git -C <project> submodule update --init --recursive` (ask the user first: it changes their checkout) |
 | Survey: framework version differs from the toolkit's | F´ v4.4 and v4.3 are supported. On v4.3, install the tools the flight project's F´ pins (`docs/getting-started/installation.md`), not those of the toolkit's `lib/fprime` (v4.4.2). A project on an older release may not build: tell the user before going further, and look for a tag of the flight project that is on v4.3 or later. Newer releases are not tested |
+| Computers of a system on F´ v4.3 and v4.4 | Supported, with three steps (`docs/user-guide/systems.md`, "Mixing F´ v4.3 and v4.4"): the same `FwSizeStoreType` in both flight projects (a flight change: the user's to make, never yours), `build --tools <element>=<venv>`, and `merge: [--permissive]` in the system manifest |
 | `gtest/gtest.h` reported missing, or `generate --check` differs only in the host section | `git -C lib/fprime submodule update --init --depth 1 googletest` in the F´ checkout that is used, as the toolkit's CI does |
 
 ## generate: errors

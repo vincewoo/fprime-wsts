@@ -470,7 +470,10 @@ The merge needs every dictionary to come from the same project and framework ver
 (`projectVersion` and `frameworkVersion` in their metadata); `build` warns and `run --gds`
 stops when they differ. The project version is that of the simulation project the elements are
 generated in, not of the flight software, so [elements at different flight software
-versions](user-guide/systems.md#computers-on-different-flight-software-versions) merge.
+versions](user-guide/systems.md#computers-on-different-flight-software-versions) merge. Elements on
+[F´ v4.3 and v4.4](user-guide/systems.md#mixing-f-v43-and-v44) merge with `--permissive`: before the merge,
+definitions that the two releases word differently but that decode the same (other annotations, an
+enumeration with constants added) are made one.
 
 A project that already merges its dictionaries with options of its own gives the same ones
 under `merge`, so that the names in the GDS are the ones it uses elsewhere:
@@ -506,8 +509,8 @@ GDS does not know its items, and its `wstsControl` commands are therefore not in
 dictionary either; the ground element is given commands for it instead ([below](#commanding-an-element-the-gds-does-not-reach)). Its dictionary is not compared with the others, so it may be built on
 another F´ framework version than the rest of the system. The other tools are still those
 of one environment: `generate` warns when the FPP tools on PATH differ from what an
-element's framework pins, and `build` uses the `fprime-util` on PATH for every element (with
-`--element`, each can be built from its own virtual environment). The ground element cannot
+element's framework pins, and `build` uses the `fprime-util` on PATH for every element, but
+those given a virtual environment of their own with `--tools <element>=<venv>`. The ground element cannot
 have `gds: false`.
 
 ### Commanding an element the GDS does not reach

@@ -180,13 +180,65 @@ To develop one computer's flight software against released versions of the other
 
 **What has to agree:**
 
-- **F´ may differ, within what the toolkit builds with** (v4.4 and v4.3). The GDS cannot merge the
-  dictionaries of different F´ versions: give the element that differs
-  [`gds: false`](../systems.md#elements-the-gds-does-not-decode). A system that mixes v4.3 and v4.4 is
-  not tested: each element has to be built with the tools of its own release.
-  Different versions of the flight software itself do not prevent the merge.
+- **F´ may differ, within what the toolkit builds with** (v4.4 and v4.3). See
+  [below](#mixing-f-v43-and-v44) for what that takes. Different versions of the flight software itself
+  do not prevent the merge of the dictionaries.
 - **The computers must understand each other.** The link carries what each version sends, as in
   flight: two releases with different port types or hub connections fail here as they would there.
+
+### Mixing F´ v4.3 and v4.4
+
+The Mission example has been run with either computer on v4.3.0 and the other on v4.4.2. Three things
+differ from a system on one release.
+
+**1. Both flight projects must serialize sizes the same way.** By default they do not: `FwSizeStoreType`,
+the type F´ writes the length of a string or buffer with, is a `U16` in v4.3 and a `U64` in v4.4.
+`Svc.GenericHub` discards messages it cannot read without an event, so with the defaults both computers run,
+the link is up, and nothing crosses it. The flight computers would do the same. Choose one type for both, in
+the configuration of the flight projects. For the project on v4.3, copy
+`default/config/FpConfig.fpp` of its F´ into its configuration module, list it under
+`CONFIGURATION_OVERRIDES`, and change one line:
+
+```
+dictionary type FwSizeStoreType = FwSizeType
+```
+
+`fprime-wsts build` and `run` compare the integer types in the dictionaries of linked computers and warn when
+they differ. A link that carries a protocol of your own, and not F´'s, is not affected.
+
+**2. Each computer is built with the F´ tools of its release.** Make a virtual environment for each.
+Install `fprime-wsts` with the tools of v4.4 ([Installation](../getting-started/installation.md)), whichever
+computer is on it: the GDS of v4.4 has been tested with either as the ground computer. The other environment
+needs only the tools:
+
+```bash
+python3 -m venv venv-v4.3
+```
+
+```bash
+venv-v4.3/bin/pip install -r my-mission-sim/flight/payload-fsw/lib/fprime/requirements.txt
+```
+
+The path is that of the F´ checkout of that computer's flight project. Then name the environment when you
+build:
+
+```bash
+fprime-wsts build my-mission-sim/wsts-system.yaml --tools payload=venv-v4.3
+```
+
+`generate` reads both projects with the FPP tools on your path, and notes that they are not those one of
+them pins. In the example, the tools of either release gave the same result.
+
+**3. The system manifest says that the versions may differ,** for the GDS to have both computers'
+dictionaries:
+
+```yaml
+merge: [--permissive]
+```
+
+Definitions the two releases only word differently are then taken as one. Where values would be decoded
+differently, the merge still stops and names the type. Or leave the other computer out of the GDS with
+[`gds: false`](../systems.md#elements-the-gds-does-not-decode).
 
 ## Adding a computer
 
