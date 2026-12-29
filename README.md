@@ -349,9 +349,10 @@ the bridge, and send commands and read events and telemetry through its GDS, as 
 pytest python/tests
 ```
 
-That takes about half an hour, one test at a time. With `pip install pytest-xdist`,
-`pytest python/tests -n auto --dist worksteal` runs them on every core (about ten minutes on
-four). The C++ unit tests need googletest
+With `pip install pytest-xdist`, `pytest python/tests -n auto --dist worksteal` runs them on
+every core: four to five minutes on four, and one and a half from the second time on, when the
+FPP tools' answers are kept (in `python/tests/build-fpp-cache/`). `tests/affected.py` prints which of
+the checks below what you changed can affect. The C++ unit tests need googletest
 (`git -C lib/fprime submodule update --init --depth 1 googletest`):
 
 ```bash

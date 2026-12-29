@@ -5,14 +5,46 @@ on:
     branches: [main]
   pull_request:
 
+# A push to a pull request makes the run of the one before it pointless. Every push to main is tested
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: true
+
 env:
+  # Compilations are kept between runs (ccache, set up by .github/actions/ccache): CMake takes the
+  # launcher from here. Paths below the checkout are taken out, so that two computers of a system
+  # that compile the same framework file do it once
+  CMAKE_C_COMPILER_LAUNCHER: ccache
+  CMAKE_CXX_COMPILER_LAUNCHER: ccache
   # The FPP tools are short runs of a JVM, started hundreds of times. Without the optimizing
   # compiler and the parallel collector each takes as long but half the CPU, so that as many
   # can run at once as there are cores.
   JAVA_TOOL_OPTIONS: -XX:TieredStopAtLevel=1 -XX:+UseSerialGC
 
 jobs:
+  # Which of the jobs below the change can affect (tests/affected.py). All of them on main
+  changes:
+    name: What the change affects
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      checks: ${{ steps.affected.outputs.checks }}
+      e2e: ${{ steps.affected.outputs.e2e }}
+      release: ${{ steps.affected.outputs.release }}
+    steps:
+      # The merge of the pull request and its two parents
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - id: affected
+        run: |
+          python3 tests/affected.py --github \
+            ${{ github.event_name == 'pull_request' && '--base HEAD^1' || '--all' }} | tee -a "$GITHUB_OUTPUT"
+
   python:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.checks), 'python')
     name: Python tests (${{ matrix.shard }} of 3)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -27,6 +59,13 @@ jobs:
 
       - uses: ./.github/actions/setup
 
+      # What the FPP tools answered in earlier runs, by content (python/tests/fpp_cache.py)
+      - uses: actions/cache@v4
+        with:
+          path: python/tests/build-fpp-cache
+          key: fpp-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fpp-${{ matrix.shard }}-
+
       # Every third test file, so that a new file is in one of the jobs without being listed
       - name: Python tests (manifest, patching, bridge client, generator)
         run: |
@@ -35,6 +74,8 @@ jobs:
           pytest $files -n auto --dist worksteal --durations=15
 
   core:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.checks), 'core')
     name: Generated examples and C++ unit tests
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -47,6 +88,10 @@ jobs:
         run: git -C lib/fprime submodule update --init --depth 1 googletest
 
       - uses: ./.github/actions/setup
+
+      - uses: ./.github/actions/ccache
+        with:
+          name: core
 
       - name: Generated example is up to date
         run: |
@@ -65,6 +110,8 @@ jobs:
           (cd Wsts/VxWorks && fprime-util check -j"$(nproc)")
 
   package:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.checks), 'package')
     name: Installed with pip
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -74,6 +121,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - uses: ./.github/actions/ccache
+        with:
+          name: package
 
       # As from GitHub's archive of a branch: no git history, no submodules. Not editable
       - name: Install from an archive of the repository
@@ -94,35 +145,15 @@ jobs:
           fprime-wsts run sim/wsts/LedBlinkerDeployment --gds --duration 15 --json
 
   e2e:
+    needs: changes
+    if: needs.changes.outputs.e2e != '[]'
     name: End-to-end tests, ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # A VxWorks and a Linux computer joined by a hub
-          - name: Mission system
-            id: mission
-            tests: tests/e2e
-            directory: examples/mission-sim/wsts/Mission
-            options: --wsts-system examples/mission-sim/wsts/Mission --wsts-auto-ports
-            dictionary: wsts-logs/MissionDictionary.json
-          # Cdh with a radio-like ground link
-          - name: ground relay
-            id: radio
-            tests: tests/e2e-radio
-            directory: examples/mission-sim/wsts/CdhRadio
-            options: --wsts-deployment examples/mission-sim/wsts/CdhRadio --wsts-auto-ports
-            dictionary: build-artifacts/Linux/Cdh/dict/CdhTopologyDictionary.json
-          # A host and three boards on one shared serial line
-          - name: bus link
-            id: multidrop
-            tests: tests/e2e-multidrop
-            directory: examples/multidrop-sim/wsts/MultiDrop
-            options: --wsts-system examples/multidrop-sim/wsts/MultiDrop --wsts-auto-ports
-            dictionary: wsts-logs/MultiDropDictionary.json
-            stepped: true
+        include: ${{ fromJSON(needs.changes.outputs.e2e) }}  # E2E in tests/affected.py
     steps:
       - uses: actions/checkout@v4
         with:
@@ -130,13 +161,19 @@ jobs:
 
       - uses: ./.github/actions/setup
 
+      - uses: ./.github/actions/ccache
+        with:
+          name: ${{ matrix.system }}
+
       - name: Build
         run: fprime-wsts build ${{ matrix.directory }}
 
       - name: End-to-end tests
         run: |
-          pytest ${{ matrix.tests }} -p fprime_wsts.pytest_plugin \
-            ${{ matrix.options }} --wsts-gds \
+          files=$(ls ${{ matrix.tests }}/test_*.py | awk 'NR % ${{ matrix.shards }} == ${{ matrix.shard }} % ${{ matrix.shards }}')
+          echo "$files"
+          pytest $files -p fprime_wsts.pytest_plugin \
+            ${{ matrix.option }} ${{ matrix.directory }} --wsts-auto-ports --wsts-gds \
             --dictionary "${{ matrix.directory }}/${{ matrix.dictionary }}"
 
       # For the log: a shared runner's speed says too little to fail on
@@ -147,8 +184,10 @@ jobs:
       - name: End-to-end tests in stepped time
         if: matrix.stepped
         run: |
-          pytest ${{ matrix.tests }} -p fprime_wsts.pytest_plugin \
-            ${{ matrix.options }} --wsts-gds --wsts-stepped \
+          files=$(ls ${{ matrix.tests }}/test_*.py | awk 'NR % ${{ matrix.shards }} == ${{ matrix.shard }} % ${{ matrix.shards }}')
+          echo "$files"
+          pytest $files -p fprime_wsts.pytest_plugin \
+            ${{ matrix.option }} ${{ matrix.directory }} --wsts-auto-ports --wsts-gds --wsts-stepped \
             --dictionary "${{ matrix.directory }}/${{ matrix.dictionary }}"
 
       - name: Keep simulation logs when something fails
@@ -162,7 +201,36 @@ jobs:
 
   # The older F Prime release that flight projects may be on: the toolkit and the examples in a
   # copy of the checkout with that release and its tools
+  release-core:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.checks), 'release-core')
+    name: F Prime v4.3, C++ unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      COPY: ${{ github.workspace }}/../wsts-v4.3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: ./.github/actions/setup-v4.3
+
+      - uses: ./.github/actions/ccache
+        with:
+          name: release-core
+
+      - name: C++ unit tests
+        run: |
+          cd "$COPY"
+          fprime-util generate --ut
+          (cd Wsts/Core && fprime-util check -j"$(nproc)")
+          (cd Wsts/Os && fprime-util check -j"$(nproc)")
+          (cd Wsts/VxWorks && fprime-util check -j"$(nproc)")
+
   release:
+    needs: changes
+    if: needs.changes.outputs.release != '[]'
     name: F Prime v4.3, ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -171,75 +239,33 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: C++ unit tests
-            id: core
-          - name: Mission system
-            id: mission
-            manifest: examples/mission-sim/wsts-system.yaml
-            tests: tests/e2e
-            directory: examples/mission-sim/wsts/Mission
-            options: --wsts-system examples/mission-sim/wsts/Mission --wsts-auto-ports
-            dictionary: wsts-logs/MissionDictionary.json
-          - name: ground relay
-            id: radio
-            manifest: examples/mission-sim/cdh-radio.yaml
-            tests: tests/e2e-radio
-            directory: examples/mission-sim/wsts/CdhRadio
-            options: --wsts-deployment examples/mission-sim/wsts/CdhRadio --wsts-auto-ports
-            dictionary: build-artifacts/Linux/Cdh/dict/CdhTopologyDictionary.json
-          - name: bus link
-            id: multidrop
-            manifest: examples/multidrop-sim/wsts-system.yaml
-            tests: tests/e2e-multidrop
-            directory: examples/multidrop-sim/wsts/MultiDrop
-            options: --wsts-system examples/multidrop-sim/wsts/MultiDrop --wsts-auto-ports
-            dictionary: wsts-logs/MultiDropDictionary.json
+        include: ${{ fromJSON(needs.changes.outputs.release) }}
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: true
 
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-v4.3
+
+      - uses: ./.github/actions/ccache
         with:
-          python-version: "3.12"
-
-      # The generator runs fpp-to-json, for which the tools of v4.3 bring no Java runtime
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
-
-      - name: Copy the checkout onto the release
-        run: tests/release/prepare.sh v4.3.0 "$COPY"
-
-      - name: Install that release's tools and fprime-wsts
-        run: cd "$COPY" && pip install -r lib/fprime/requirements.txt -e './python[mcp]' pytest
-
-      - name: C++ unit tests
-        if: matrix.id == 'core'
-        run: |
-          cd "$COPY"
-          fprime-util generate --ut
-          (cd Wsts/Core && fprime-util check -j"$(nproc)")
-          (cd Wsts/Os && fprime-util check -j"$(nproc)")
-          (cd Wsts/VxWorks && fprime-util check -j"$(nproc)")
+          name: release-${{ matrix.system }}
 
       - name: Generate and build
-        if: matrix.id != 'core'
         run: |
           cd "$COPY"
           fprime-wsts generate ${{ matrix.manifest }}
           fprime-wsts build ${{ matrix.directory }}
 
       - name: End-to-end tests
-        if: matrix.id != 'core'
         run: |
           cd "$COPY"
-          pytest ${{ matrix.tests }} -p fprime_wsts.pytest_plugin \
-            ${{ matrix.options }} --wsts-gds \
+          files=$(ls ${{ matrix.tests }}/test_*.py | awk 'NR % ${{ matrix.shards }} == ${{ matrix.shard }} % ${{ matrix.shards }}')
+          echo "$files"
+          pytest $files -p fprime_wsts.pytest_plugin \
+            ${{ matrix.option }} ${{ matrix.directory }} --wsts-auto-ports --wsts-gds \
             --dictionary "${{ matrix.directory }}/${{ matrix.dictionary }}"
 
       - name: Show the simulation logs when something fails
-        if: failure() && matrix.id != 'core'
+        if: failure()
         run: tail -n 100 "$COPY"/${{ matrix.directory }}/wsts-logs/*.log "$COPY"/${{ matrix.directory }}/wsts-logs/*/*.log || true

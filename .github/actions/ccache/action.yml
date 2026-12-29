@@ -1,0 +1,28 @@
+name: Set up ccache
+description: >
+  Compiler output kept between runs, by the content of what is compiled. A run starts with what the last
+  one of the same name left, of this branch or of main. For jobs with CMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+inputs:
+  name:
+    description: What the cache is of. Jobs that build the same share it
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        sudo apt-get install -y -q ccache || { sudo apt-get update -q && sudo apt-get install -y -q ccache; }
+        {
+          echo "CCACHE_DIR=$HOME/ccache"
+          echo "CCACHE_BASEDIR=$(dirname "$GITHUB_WORKSPACE")"
+          echo "CCACHE_NOHASHDIR=1"
+          echo "CCACHE_MAXSIZE=400M"
+        } >> "$GITHUB_ENV"
+
+    - uses: actions/cache@v4
+      with:
+        path: ~/ccache
+        key: ccache-${{ inputs.name }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: ccache-${{ inputs.name }}-

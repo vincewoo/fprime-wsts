@@ -1,0 +1,23 @@
+name: Set up F Prime v4.3 and fprime-wsts
+description: A copy of the checkout on F Prime v4.3 in $COPY, with that release's tools installed
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    # The generator runs fpp-to-json, for which the tools of v4.3 bring no Java runtime
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: "21"
+
+    - name: Copy the checkout onto the release
+      shell: bash
+      run: tests/release/prepare.sh v4.3.0 "$COPY"
+
+    - name: Install that release's tools and fprime-wsts
+      shell: bash
+      run: cd "$COPY" && pip install -r lib/fprime/requirements.txt -e './python[mcp]' pytest

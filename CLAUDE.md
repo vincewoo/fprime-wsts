@@ -10,7 +10,7 @@ place to keep that guidance up to date:
 
 ## Additions for Claude Code
 
-Running part of the Python suite (the whole of `pytest python/tests -n auto --dist worksteal` takes about ten minutes on four cores):
+Running part of the Python suite (the whole of `pytest python/tests -n auto --dist worksteal` takes four to five minutes on four cores the first time and one and a half after that; `tests/affected.py` says whether a change needs it):
 
 ```bash
 pytest python/tests/test_manifest.py

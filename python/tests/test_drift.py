@@ -3,12 +3,18 @@ compared by area, the flight project's commits, and generation that fails after 
 
 import json
 import subprocess
+import sys
+from pathlib import Path
 
 from fprime_wsts.drift import diff_reports, drift, find_manifest, render
 
 from mission import SYSTEM, copy_flight, copy_sim, needs_fpp
 
 import pytest
+
+
+#: The command line, not running the FPP tools again on what they have seen
+CACHED = [sys.executable, str(Path(__file__).with_name("cached_cli.py"))]
 
 
 def report(**changes):
@@ -131,7 +137,7 @@ def test_drift_after_flight_changes(tmp_path):
     (top / "topology.fpp").write_text(topology.replace("    instance switchPin\n",
                                                        "    instance switchPin\n    instance ledPin\n", 1))
     git(flight, "commit", "-qam", "Add the status LED")
-    result = drift(sim)
+    result = drift(sim, CACHED)
     assert result["generation"]["generates"] and not result["generation"]["up_to_date"]
     changes = by_area(result["elements"]["payload"]["changes"])
     assert ("substitutions", "added", "Payload.ledPin") in changes
@@ -144,14 +150,14 @@ def test_drift_after_flight_changes(tmp_path):
     for name in ("instances.fpp", "topology.fpp", "PayloadTopology.cpp"):
         path = top / name
         path.write_text(path.read_text().replace("fpgaRegs", "fpgaBlock"))
-    result = drift(sim)
+    result = drift(sim, CACHED)
     assert not result["generation"]["generates"]
     assert "fpgaRegs" in result["generation"]["error"]
     assert "flight now defines fpgaBlock" in result["generation"]["hints"][0]
     # Renamed in the manifest too: one rename, under which the rest compares as before
     manifest = sim / "payload.yaml"
     manifest.write_text(manifest.read_text().replace("fpgaRegs", "fpgaBlock"))
-    changes = by_area(drift(sim)["elements"]["payload"]["changes"])
+    changes = by_area(drift(sim, CACHED)["elements"]["payload"]["changes"])
     assert changes[("substitutions", "renamed", "Payload.fpgaRegs")]["detail"] == "-> Payload.fpgaBlock"
     assert not [key for key in changes if key[0] in ("register blocks", "models") or key[0].startswith("dictionary:")]
     assert "**Generation fails now:**" in render(result)
