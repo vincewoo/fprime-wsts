@@ -7,6 +7,7 @@
 #include <Wsts/Core/Activity.hpp>
 #include <Wsts/Core/Boot.hpp>
 #include <Wsts/Core/Clock.hpp>
+#include <Wsts/Core/LastCall.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -79,7 +80,10 @@ JsonObj SimStatus::toJson() const {
     if (!turnPassedOn.empty()) {
         obj.set("turn_passed_on", turnPassedOn);
     }
-    obj.setNum("boot", static_cast<std::int64_t>(boot));
+    obj.setNum("boot", static_cast<std::int64_t>(boot)).set("boot_kind", bootKindName(bootKind));
+    if (!bootCause.empty()) {
+        obj.set("boot_cause", bootCause);
+    }
     if (!reboot.empty()) {
         obj.set("reboot", reboot);
     }
@@ -168,9 +172,11 @@ void Control::reset() {
     m_tick.store(0);
     m_reboot.store(false);
     m_powerOffHeld.store(0);
+    m_devicesSaved.store(false);
     {
         std::lock_guard<std::mutex> lock(m_rebootMutex);
         m_rebootCause.clear();
+        m_rebootKind = BootKind::POWER_CYCLE;
         m_keptFaults.clear();
     }
     Boot::get().reset();
@@ -426,8 +432,9 @@ void Control::resumeRun(std::uint64_t tick, bool clockEpoch) {
 
 void Control::booted() {
     this->post(SimEvent::BOOTED, "", Boot::get().cause(), static_cast<std::uint32_t>(Boot::get().number()));
-    std::fprintf(stderr, "[WSTS] boot %llu (%s) at tick %llu\n", static_cast<unsigned long long>(Boot::get().number()),
-                 Boot::get().cause().c_str(), static_cast<unsigned long long>(m_tick.load()));
+    std::fprintf(stderr, "[WSTS] boot %llu at tick %llu (%s: %s)\n",
+                 static_cast<unsigned long long>(Boot::get().number()), static_cast<unsigned long long>(m_tick.load()),
+                 bootKindName(Boot::get().kind()), Boot::get().cause().c_str());
 }
 
 void Control::resumeWorld() {
@@ -446,7 +453,112 @@ void Control::resumeWorld() {
     }
     this->keepFaults();
     Boot::get().settleKept();
+    this->restoreDevices();  // over the parameters, and under what a scenario set meanwhile
     this->scenarioResume();
+}
+
+std::map<std::string, Model*> Control::models() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_models;
+}
+
+void Control::saveDevices() {
+    if (!Boot::get().supervised() || m_devicesSaved.exchange(true)) {
+        return;
+    }
+    Boot::get().saveDevices();
+    for (const auto& entry : this->models()) {
+        JsonObj state;
+        if (entry.second->save(state)) {
+            Boot::get().saveDevice(entry.first, state);
+        }
+    }
+}
+
+void Control::restoreDevices() {
+    const Boot& boot = Boot::get();
+    if (boot.kind() == BootKind::POWER_CYCLE) {
+        return;  // the devices' power went too
+    }
+    const auto number = static_cast<unsigned long long>(boot.number());
+    if (!boot.devicesSaved()) {
+        const std::string text = "what the devices held was lost with the last boot: they start afresh";
+        std::fprintf(stderr, "[WSTS] boot %llu: %s\n", number, text.c_str());
+        this->post(SimEvent::LOG, "", text);
+        return;
+    }
+    std::string kept;
+    std::string afresh;
+    for (const auto& entry : this->models()) {
+        const auto found = boot.devices().find(entry.first);
+        if (found == boot.devices().end()) {
+            afresh += (afresh.empty() ? "" : ", ") + entry.first;
+        } else if (!found->second.keys().empty()) {
+            entry.second->restore(found->second);
+            kept += (kept.empty() ? "" : ", ") + entry.first;
+        }
+    }
+    if (!kept.empty()) {
+        std::fprintf(stderr, "[WSTS] boot %llu: devices that kept what they held: %s\n", number, kept.c_str());
+    }
+    if (!afresh.empty()) {
+        std::fprintf(stderr, "[WSTS] boot %llu: devices that start afresh, though the reset left them powered (their "
+                             "models do not save what they hold: Wsts::Model::save): %s\n", number, afresh.c_str());
+    }
+}
+
+void Control::bootModels() {
+    for (const auto& entry : this->models()) {
+        entry.second->onBoot(Boot::get().kind());
+    }
+}
+
+void Control::requestReboot(BootKind kind, const std::string& cause) {
+    {
+        std::lock_guard<std::mutex> lock(m_rebootMutex);
+        m_rebootCause = cause;
+        m_rebootKind = kind;
+    }
+    Boot::get().rebootCause(cause);
+    this->post(SimEvent::LOG, "", std::string(bootKindName(kind)) + " (" + cause + ")" +
+                                      (Boot::get().supervised() ? "" : ": nothing here starts the simulation again"));
+    m_reboot.store(true);
+}
+
+void Control::rebootNow(BootKind kind, const std::string& cause) {
+    Boot::get().rebootCause(cause);
+    std::fprintf(stderr, "[WSTS] %s (%s) at tick %llu%s\n", bootKindName(kind), cause.c_str(),
+                 static_cast<unsigned long long>(m_tick.load()),
+                 Boot::get().supervised() ? "" : ": nothing here starts the simulation again");
+    this->leave(kind);
+}
+
+void Control::switchOff(const std::string& how) {
+    std::fprintf(stderr, "[WSTS] flight software switched the computer off (%s) at tick %llu\n", how.c_str(),
+                 static_cast<unsigned long long>(m_tick.load()));
+    (void)LastCall::run();
+    (void)std::fflush(nullptr);
+    ::_exit(0);
+}
+
+void Control::leave(BootKind kind) {
+    Boot::get().page().rebootKind.store(static_cast<std::uint64_t>(kind));
+    // The log is flight software's output in blocks: what is in one is not lost. Written by a
+    // thread of its own, as the devices are, since a thread that ended in the middle of printing,
+    // or of an access to a device, may hold it up
+    static std::atomic<bool> saved{false};
+    static std::atomic<bool> never{false};
+    std::thread([kind]() {
+        if (kind != BootKind::POWER_CYCLE) {
+            Control::get().saveDevices();
+        }
+        saved.store(true);
+        (void)std::fflush(nullptr);
+        ::_exit(Boot::EXIT_CODE);
+    }).detach();
+    (void)LastCall::wait(saved, LastCall::LIMIT_MS);
+    (void)LastCall::wait(never, 1000);
+    ::_exit(Boot::EXIT_CODE);
 }
 
 void Control::powerOff() {
@@ -459,14 +571,12 @@ void Control::powerOff() {
     if (!m_stepped.load()) {
         (void)Activity::get().waitQuiescent(std::chrono::milliseconds(200));
     }
-    // The log is flight software's output in blocks: what is in one is not lost. Written by a
-    // thread of its own, since one that ended in the middle of printing may hold it up
-    std::thread([]() {
-        (void)std::fflush(nullptr);
-        ::_exit(Boot::EXIT_CODE);
-    }).detach();
-    std::this_thread::sleep_for(std::chrono::seconds(1));
-    ::_exit(Boot::EXIT_CODE);
+    BootKind kind;
+    {
+        std::lock_guard<std::mutex> lock(m_rebootMutex);
+        kind = m_rebootKind;
+    }
+    this->leave(kind);
 }
 
 // ----------------------------------------------------------------------
@@ -1504,6 +1614,8 @@ SimStatus Control::status() {
         status.rate = m_steppedRate.load();  // a limit in stepped time; 0: none
     }
     status.boot = Boot::get().number();
+    status.bootKind = Boot::get().kind();
+    status.bootCause = Boot::get().cause();
     if (m_reboot.load()) {
         std::lock_guard<std::mutex> lock(m_rebootMutex);
         status.reboot = m_rebootCause;
@@ -1796,14 +1908,8 @@ bool Control::dispatch(const JsonObj& action, std::string& error) {
         return true;
     }
     if (op == "reboot") {
-        {
-            std::lock_guard<std::mutex> lock(m_rebootMutex);
-            m_rebootCause = action.str("cause", "requested");
-        }
-        Boot::get().rebootCause(action.str("cause", "requested"));
-        this->post(SimEvent::LOG, "", "reboot (" + action.str("cause", "requested") + ")" +
-                                          (Boot::get().supervised() ? "" : ": nothing here starts the simulation again"));
-        m_reboot.store(true);
+        this->requestReboot(action.flag("reset") ? BootKind::RESET : BootKind::POWER_CYCLE,
+                            action.str("cause", "requested"));
         return true;
     }
     if (op == "log") {

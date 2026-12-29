@@ -4,6 +4,7 @@
 // ======================================================================
 #include <Models/ImuModel.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 
@@ -67,6 +68,23 @@ bool ImuModel::pokeRegister(std::uint8_t reg, std::uint8_t value) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_registers[reg] = value;
     return true;
+}
+
+// A reset of the computer leaves the IMU powered: the next boot finds what flight software wrote
+bool ImuModel::save(Wsts::JsonObj& state) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    state.set("registers", Wsts::toHex(Wsts::Bytes(m_registers.begin(), m_registers.end())));
+    state.setNum("pointer", m_pointer);
+    return true;
+}
+
+void ImuModel::restore(const Wsts::JsonObj& state) {
+    Wsts::Bytes bytes;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (Wsts::fromHex(state.str("registers"), bytes) && bytes.size() == m_registers.size()) {
+        std::copy(bytes.begin(), bytes.end(), m_registers.begin());
+    }
+    m_pointer = static_cast<std::uint8_t>(state.num("pointer"));
 }
 
 }  // namespace Sim

@@ -45,6 +45,7 @@ enum TopologyConstants {
     BUFFER_COUNT = 200,
     HEATER_PIN = 17,
     SWITCH_PIN = 27,
+    WATCHDOG_PIN = 22,
     CAMERA_EXPOSURE_MS = 20,
     CAMERA_TICK_HZ = 48000,
 };
@@ -66,6 +67,10 @@ void configureDevices() {
     if (switchPin.open("/dev/gpiochip0", SWITCH_PIN, Drv::LinuxGpioDriver::GPIO_INTERRUPT_RISING_EDGE) !=
         Os::File::OP_OK) {
         Fw::Logger::log("[ERROR] Failed to open switch pin\n");
+    }
+    // Input of the board's watchdog circuit
+    if (watchdogPin.open("/dev/gpiochip0", WATCHDOG_PIN, Drv::LinuxGpioDriver::GPIO_OUTPUT) != Os::File::OP_OK) {
+        Fw::Logger::log("[ERROR] Failed to open watchdog pin\n");
     }
     // Instrument converter on SPI bus 0, chip select 0
     if (!spiBus.open(0, 0, Drv::SPI_FREQUENCY_1MHZ)) {

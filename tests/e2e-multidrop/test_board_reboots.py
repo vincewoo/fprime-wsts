@@ -54,7 +54,7 @@ def test_a_run_with_reboots_on_the_bus_repeats_to_the_byte(request, tmp_path, el
 
 def test_a_board_is_rebooted_from_the_gds_and_answers_again(gds, wsts_system):
     before = wsts_system["nodeB"].status()["boot"]
-    gds.send_and_assert_command("Host.wstsNodeB.SIM_REBOOT", timeout=T)
+    gds.send_and_assert_command("Host.wstsNodeB.SIM_REBOOT", ["POWER_CYCLE"], timeout=T)
     deadline = time.monotonic() + 3 * T
     while "nodeB" in wsts_system.down() or wsts_system.status()["nodeB"].get("boot", before) == before:
         assert time.monotonic() < deadline, "nodeB did not boot again"

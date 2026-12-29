@@ -14,6 +14,7 @@ namespace {
 Sim::ImuModel model_imu;
 Wsts::LoopbackSpi model_adc;
 Wsts::RegisterFile model_fpga;
+Wsts::Watchdog model_watchdog;
 Wsts::RmapTarget model_sunSensor;
 Wsts::ScriptedByteStream model_tempSensor;
 Wsts::LinkByteStream link_hub;
@@ -37,6 +38,7 @@ void setup() {
     ::Payload::sensorUart.wstsBind("sensorUart", "");
     ::Payload::heaterPin.wstsBind("heaterPin", "");
     ::Payload::switchPin.wstsBind("switchPin", "");
+    ::Payload::watchdogPin.wstsBind("watchdogPin", "");
     ::Payload::spiBus.wstsBind("spiBus", "");
     ::Payload::fpgaRegs.wstsBind("fpgaRegs", "");
     ::Payload::spw.wstsBind("spw", "");
@@ -66,6 +68,10 @@ void setup() {
     configure("fpga", Wsts::configureModel(&model_fpga, "irq.bits", "0x1"), "irq.bits");
     Wsts::Bus::get().attachRegister("fpgaRegs", &model_fpga);
     Wsts::registerModel("fpga", &model_fpga);
+    (void)Wsts::configureModel(&model_watchdog, "endpoint", "watchdogPin");
+    configure("watchdog", Wsts::configureModel(&model_watchdog, "timeout_ms", "3000"), "timeout_ms");
+    Wsts::Bus::get().attachGpio("watchdogPin", &model_watchdog);
+    Wsts::registerModel("watchdog", &model_watchdog);
     (void)Wsts::configureModel(&model_sunSensor, "endpoint", "spw");
     configure("sunSensor", Wsts::configureModel(&model_sunSensor, "key", "0x20"), "key");
     configure("sunSensor", Wsts::configureModel(&model_sunSensor, "size", "0x100"), "size");

@@ -30,7 +30,7 @@ class ModelControl final : public ModelControlComponentBase {
                               WSTS_ADAPTED_ENUM_ARG(PayloadModels) model,
                               const Fw::CmdStringArg& key,
                               const Fw::CmdStringArg& value) override {
-        static const char* const NAMES[] = {"imu", "adc", "fpga", "sunSensor", "tempSensor"};
+        static const char* const NAMES[] = {"imu", "adc", "fpga", "watchdog", "sunSensor", "tempSensor"};
         const auto index = static_cast<FwSizeType>(model.e);
         if (!model.isValid() || index >= sizeof(NAMES) / sizeof(NAMES[0])) {
             this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::VALIDATION_ERROR);

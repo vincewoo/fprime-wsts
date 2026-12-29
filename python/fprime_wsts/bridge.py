@@ -287,14 +287,15 @@ class WstsBridge:
         if self._subscribed:
             self.request("subscribe")
 
-    def reboot(self, cause: Optional[str] = None, wait: bool = True, timeout: float = 60.0) -> None:
+    def reboot(self, cause: Optional[str] = None, wait: bool = True, timeout: float = 60.0, reset: bool = False) -> None:
         """Power-cycle the simulated computer: it goes down when the tick it is in is finished, and boots
-        again after its boot time (`reboot.boot_ms` in the manifest). With `wait`, return once it has,
+        again after its boot time (`reboot.boot_ms` in the manifest). With `reset` the computer alone starts
+        again: its devices stay powered, and keep their registers. With `wait`, return once it has,
         with this client connected to the new boot. In lockstep time stands still until it is stepped,
         and nothing is waited for. A deployment nobody starts again (one not run by `fprime-wsts run`
         or a test) just exits."""
         before = self.status()
-        answer = self.request("reboot", **({"cause": cause} if cause else {}))
+        answer = self.request("reboot", **({"cause": cause} if cause else {}), **({"reset": True} if reset else {}))
         if not wait or before.get("lockstep") or not answer.get("supervised"):
             return
         deadline = time.monotonic() + timeout
@@ -931,14 +932,16 @@ class WstsSystem:
                         raise  # the element ended
         return answers
 
-    def reboot(self, element: str, cause: Optional[str] = None, wait: bool = True, timeout: float = 60.0) -> None:
+    def reboot(self, element: str, cause: Optional[str] = None, wait: bool = True, timeout: float = 60.0,
+               reset: bool = False) -> None:
         """Power-cycle one computer of the system: its process ends uncleanly, the others go on without
-        it for its boot time (`reboot.boot_ms`), and it boots again with the files it had. In real time
+        it for its boot time (`reboot.boot_ms`), and it boots again with the files it had. With `reset` the
+        computer alone starts again: its devices stay powered, and keep their registers. In real time
         this returns once it has booted and its links are up (`wait`). In lockstep it goes down at the
         next `step`, which also has to take its boot time before it is back."""
         bridge = self[element]
         lockstep = bridge.status().get("lockstep")
-        bridge.reboot(cause, wait=wait, timeout=timeout)
+        bridge.reboot(cause, wait=wait, timeout=timeout, reset=reset)
         deadline = time.monotonic() + timeout
         while wait and not lockstep and element in self.down():
             if time.monotonic() >= deadline:

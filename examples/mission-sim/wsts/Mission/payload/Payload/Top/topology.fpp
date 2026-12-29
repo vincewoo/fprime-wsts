@@ -36,6 +36,7 @@ module Payload {
     instance adc
     instance imager
     instance sunSensor
+    instance watchdog
     instance hub
     instance hubGuard
     instance hubQueue
@@ -51,6 +52,7 @@ module Payload {
     instance sensorUart
     instance heaterPin
     instance switchPin
+    instance watchdogPin
     instance spiBus
     instance fpgaRegs
     instance spw
@@ -78,6 +80,7 @@ module Payload {
       rateGroup10Hz.RateGroupMemberOut[0] -> imu.run
       rateGroup10Hz.RateGroupMemberOut[1] -> fpga.run
       rateGroup10Hz.RateGroupMemberOut[2] -> sunSensor.run
+      rateGroup10Hz.RateGroupMemberOut[3] -> watchdog.run
 
       rateGroupDriver.CycleOut[Ports_RateGroups.rateGroup1Hz] -> rateGroup1Hz.CycleIn
       rateGroup1Hz.RateGroupMemberOut[0] -> instrument.run
@@ -153,6 +156,9 @@ module Payload {
       heater.heaterWrite      -> heaterPin.gpioWrite
       heater.switchRead       -> switchPin.gpioRead
       switchPin.gpioInterrupt -> heater.switchTripped
+
+      # The board's watchdog circuit
+      watchdog.serviceWrite -> watchdogPin.gpioWrite
 
       # Converter on the SPI bus
       adc.spiWriteRead -> spiBus.SpiWriteRead

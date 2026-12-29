@@ -7,7 +7,7 @@ Start with [README.md](README.md); the design is in [docs/design.md](docs/design
 
 | Path | Contents |
 |---|---|
-| `Wsts/Core/` | Plain C++: bus (byte stream, I2C, SPI, GPIO, registers, packets), faults, control core, cycle clocks, scenario player, recorder, bridge, reference models, links between elements and their timing, `Boot` (what a computer's next boot takes over, kept in files outside the process), `RegisterSurrogate` (the bus side of a register interface surrogate), `Dma` (address translation a project registers), `Signal` (values of simulated time for model parameters: `sine(...) as u16be`), `GroundRelay` (a ground link that is not a socket, carried to the GDS over TCP), `ElementClient` (a connection to another element's bridge, for the ground element's commands for it). No F´ dependencies |
+| `Wsts/Core/` | Plain C++: bus (byte stream, I2C, SPI, GPIO, registers, packets), faults, control core, cycle clocks, scenario player, recorder, bridge, reference models, links between elements and their timing, `Boot` (what a computer's next boot takes over, kept in files outside the process), `LastCall` (what is still done when the process crashes), `Watchdog`, `RegisterSurrogate` (the bus side of a register interface surrogate), `Dma` (address translation a project registers), `Signal` (values of simulated time for model parameters: `sine(...) as u16be`), `GroundRelay` (a ground link that is not a socket, carried to the GDS over TCP), `ElementClient` (a connection to another element's bridge, for the ground element's commands for it). No F´ dependencies |
 | `Wsts/Os/` | The `Os::Queue`, `Os::Task` and `Os::RawTime` of a simulated deployment (`Wsts_Os_Queue`, `Wsts_Os_Task`, `Wsts_Os_RawTime`, chosen by the overlay's `register_fprime_deployment()`): the framework's generic priority queue and POSIX task and raw time, with what stepped time needs around them (the count of outstanding messages, the turn, simulated time). `docs/stepped-time.md` |
 | `Wsts/VxWorks/` | The VxWorks API shim (`shims: [vxworks]`, `docs/vxworks-shim.md`): `include/` has `vxWorks.h`, `taskLib.h`, `semLib.h`, `msgQLib.h`, `wdLib.h`, … for project code; `Kernel.cpp` tasks (as `Os::Task`s), waiting and the system clock (a `CycleClock` at `sysClkRate`); `Objects.cpp` the semaphores, queues, watchdogs and the small libraries |
 | `Wsts/Drv/`, `Wsts/Svc/` | F´ components: surrogates (`SimRegister` is the one for register interface components, `SimSpaceWire` the one for SpaceWire drivers on `Drv.PassiveBufferDriver`), the bus device adapters `BusByteStreamDevice`/`BusI2cDevice`/`BusSpiDevice`/`BusGpioDevice` (each puts an F´ simulator on the endpoint of its bus kind), `SimCycle` (cycle source with its own rate), `SimTime` (the time source: host clock, or simulated time in stepped time), `SimControl` (commands/events/telemetry), `SimSetup` (anchor) |
@@ -203,7 +203,14 @@ version, unset `JAVA_HOME` so the bundled JRE is used.
   `Simulation` by its bridge address, `runner.supervisor`). What the next boot takes over is in
   `WSTS_BOOT_FILE` (`BootPage`, mapped, so that it is there after a crash; `boots._PAGE` is the same
   layout, held by `python/tests/test_reboots.py`) and `<file>.kept` (armed faults, actions that set
-  something outside the computer: `staysSet`, `boots.STAYS_SET`; not those with `via`). A new action
+  something outside the computer: `staysSet`, `boots.STAYS_SET`; not those with `via`). A reset
+  (all kinds of `BootKind` but `POWER_CYCLE`) leaves devices powered: `Model::save` of every model goes to
+  `<file>.devices` as the process ends (`Control::saveDevices`; after a crash on `LastCall`'s thread, which
+  the signal handler waits for without blocking in the kernel), and `restore()` comes after the parameters
+  and what `<file>.kept` sets, before a scenario goes on. A new stock model implements both (an empty
+  `save` returning true says that it holds nothing), and goes in `boots._SAVES`; a link's or relay's returns
+  true. `boots.KINDS` are `BootKind`'s names. `reboot()` ends the process in the middle of the tick
+  (`rebootNow`), a watchdog between two (`requestReboot`). A new action
   that sets a lasting value goes in both; new run state that a boot must take up (as pause and rate
   are) goes in `saveRun`/`resumeRun`. The peers of a link are told (`link_peer`,
   `LinkEnd::peerDown`): they drain what the computer had sent, drop what is sent to it, and both ends
@@ -257,6 +264,10 @@ version, unset `JAVA_HOME` so the bundled JRE is used.
   that needs the host's own clock calls `Control::hostRealtimeNs()` (or a monotonic clock), and a
   new wrapper goes in the list of `Wsts/Os/CMakeLists.txt` too. `Wsts.SimTime`'s
   `SetCurrentTime`/`set_epoch` keep an epoch of the component, as `Svc.OsTime` does.
+- Flight software's `reboot()` (`Wsts/Os/HostReboot.cpp`, wrapped as the clock calls are; `rebootLib.h` and
+  `sysToMonitor` of the VxWorks shim): resets the simulated computer (`Control::rebootNow`) or, for a halt or
+  power off, ends the deployment (`switchOff`). The process drops `CAP_SYS_BOOT` too, so that a call the
+  linker does not see cannot reach the host.
 - A simulation project pins the toolkit as a git submodule, `lib/fprime-wsts` (`toolkit.py`,
   added by `init` and `survey.py --starter-dir`). The generator writes paths relative to the
   toolkit that runs (`TOOLKIT_ROOT`), so `cli.main` hands a command on such a project to the

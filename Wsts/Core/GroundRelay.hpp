@@ -121,6 +121,11 @@ class GroundRelay : public Model, public ByteStreamDevice {
     GroundRelay& operator=(const GroundRelay&) = delete;
 
     bool set(const std::string& key, const std::string& value) override;
+    //! Nothing to keep over a reset: the ground relay is made again
+    bool save(JsonObj& state) override {
+        (void)state;
+        return true;
+    }
     //! `up` (0 or 1), `connections`, `uplink_bytes`, `downlink_bytes`, `held_bytes`, `dropped_bytes`,
     //! `in_pass` (0 or 1), `queued_uplink`, `queued_downlink`, `uplink_dropped_bytes`, and the
     //! link's parameters

@@ -518,6 +518,7 @@ class Simulation:
         self.reboot_settings = boots.settings(self.report, reboot)
         self.boot = 1
         self.boots: List[dict] = [{"boot": 1, "tick": 0}]  # of every boot: its number, the tick it began at, why
+        self.boot_kind = "power on"  # why it booted last (boots.KINDS)
         self.crashes = 0  # reboots nobody asked for
         self.down = False  # it has ended, and is about to be started again
         self.boot_error: Optional[str] = None  # a later boot did not come up
@@ -639,8 +640,9 @@ class Simulation:
         cause = self.cause_of_end()
         if not asked and self.sim.returncode != boots.EXIT_CODE:
             self.crashes += 1
-        if self._model_process is not None:  # the Python device models served the last boot
-            end_group(self._model_process.pid)
+        self.boot_kind = boots.kind_of_end(self.log_dir / boots.STATE_FILE, self.sim.returncode)
+        if self._model_process is not None and self.boot_kind == "power cycle":
+            end_group(self._model_process.pid)  # after a reset the devices go on, and serve the next boot
         self.on_change()
         return cause
 
@@ -657,7 +659,7 @@ class Simulation:
             env["WSTS_RECORD"] = str(boots.numbered(Path(self.record).resolve(), self.boot))
         if self._models:
             env["WSTS_START_PAUSED"] = "1"  # until they are on their endpoints
-        self.boots.append({"boot": self.boot, "tick": tick, "cause": cause})
+        self.boots.append({"boot": self.boot, "tick": tick, "kind": self.boot_kind, "cause": cause})
         self._launch(env)
         self._wait_for_bridge()
         if self._models:
@@ -705,6 +707,8 @@ class Simulation:
                 period = before["period_ns"]
                 down_ns = int(round(self.reboot_settings["boot_ms"] * 1e6))
                 self.on_down()
+                # A boot that ended early may not have counted a tick yet
+                before["tick"] = max(before["tick"], self.boots[-1]["tick"])
                 tick = before["tick"] + boots.boot_ticks(self.reboot_settings["boot_ms"], period)
                 if not before["stepped"] and not before["paused"] and period:
                     # Real time went on: the boot takes its time, and joins where the others have got to
@@ -712,7 +716,13 @@ class Simulation:
                     if self._stopping.wait(max(0.0, ended + down_ns / 1e9 / rate - time.monotonic())):
                         return
                     tick = before["tick"] + int((time.monotonic() - ended) * 1e9 * rate) // period
-                self.boot_again(tick, cause)
+                try:
+                    self.boot_again(tick, cause)
+                except WstsError:
+                    # It has gone down again already: reboot() during start-up, or a client that asked at once
+                    if self.sim.poll() is None or not self.restarts():
+                        raise
+                    continue
                 self.on_up()
                 self.is_up()
             except Exception as error:
@@ -803,7 +813,7 @@ class Simulation:
             snapshots.write_journal_meta(self, env.get("WSTS_START_PAUSED") == "1", self.extra_env)
         # What the next boot takes over from this one is kept outside the process (boots.py)
         state = self.log_dir / boots.STATE_FILE
-        for left in (state, state.with_name(state.name + ".kept")):
+        for left in (state, *(state.with_name(state.name + kept) for kept in (".kept", ".devices"))):
             left.unlink(missing_ok=True)
         for path in (self.log_dir / "sim.log", *([Path(self.record).resolve()] if self.record else [])):
             boots.forget(path)
@@ -873,20 +883,15 @@ class Simulation:
         from .bridge import BridgeError, WstsBridge
         from .models import READY
 
-        log_path = boots.numbered(self.log_dir / "models.log", self.boot)
-        with self._launching:
-            if self._stopping.is_set():
-                raise WstsError("the run is being stopped")
-            with open(log_path, "w") as log:
-                process = subprocess.Popen([sys.executable, "-u", "-m", "fprime_wsts.models", "--bridge", self.bridge,
-                                            *files], stdout=log, stderr=subprocess.STDOUT, cwd=self.log_dir,
-                                           start_new_session=True)
-            if self._model_process in self._processes:
-                self._processes.remove(self._model_process)
-            self._model_process = process
-            self._processes.insert(0, process)  # stopped after the deployment, which it serves
+        if self._model_process is not None and self._model_process.poll() is None:
+            # Over a reset: they connect again by themselves, with all they hold
+            log_path, process = self._model_log, self._model_process
+        else:
+            log_path = self._model_log = boots.numbered(self.log_dir / "models.log", self.boot)
+            process = self._launch_models(files, log_path)
+        ready = f"{READY} (boot {self.boot})"
         deadline = time.monotonic() + timeout
-        while READY not in log_path.read_text(errors="replace"):
+        while ready not in log_path.read_text(errors="replace"):
             if process.poll() is not None or time.monotonic() >= deadline:
                 why = "did not attach in time" if process.poll() is None else f"stopped (exit code {process.returncode})"
                 said = [line for line in log_path.read_text(errors="replace").splitlines() if line.strip()]
@@ -900,6 +905,20 @@ class Simulation:
                 bridge.resume()
         except BridgeError as error:
             raise WstsError(f"could not resume the simulation after attaching its Python models: {error}") from None
+
+    def _launch_models(self, files: List[str], log_path: Path) -> subprocess.Popen:
+        with self._launching:
+            if self._stopping.is_set():
+                raise WstsError("the run is being stopped")
+            with open(log_path, "w") as log:
+                process = subprocess.Popen([sys.executable, "-u", "-m", "fprime_wsts.models", "--bridge", self.bridge,
+                                            *files], stdout=log, stderr=subprocess.STDOUT, cwd=self.log_dir,
+                                           start_new_session=True)
+            if self._model_process in self._processes:
+                self._processes.remove(self._model_process)
+            self._model_process = process
+            self._processes.insert(0, process)  # stopped after the deployment, which it serves
+        return process
 
     def assertion(self) -> Optional[dict]:
         """The F Prime assert the deployment's log ends with, if any (see `explain_assert`)"""

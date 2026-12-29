@@ -10,6 +10,7 @@ register_fprime_module(
     SOURCES
         "${CMAKE_CURRENT_LIST_DIR}/Activity.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/Json.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/LastCall.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/Bus.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/Boot.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/Control.cpp"
@@ -18,6 +19,7 @@ register_fprime_module(
         "${CMAKE_CURRENT_LIST_DIR}/ElementClient.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/Models.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/Signal.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/Watchdog.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/Dma.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/RegisterSurrogate.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/Link.cpp"
@@ -32,6 +34,7 @@ register_fprime_module(
     HEADERS
         "${CMAKE_CURRENT_LIST_DIR}/Activity.hpp"
         "${CMAKE_CURRENT_LIST_DIR}/Json.hpp"
+        "${CMAKE_CURRENT_LIST_DIR}/LastCall.hpp"
         "${CMAKE_CURRENT_LIST_DIR}/Bus.hpp"
         "${CMAKE_CURRENT_LIST_DIR}/Boot.hpp"
         "${CMAKE_CURRENT_LIST_DIR}/Control.hpp"
@@ -40,6 +43,7 @@ register_fprime_module(
         "${CMAKE_CURRENT_LIST_DIR}/ElementClient.hpp"
         "${CMAKE_CURRENT_LIST_DIR}/Models.hpp"
         "${CMAKE_CURRENT_LIST_DIR}/Signal.hpp"
+        "${CMAKE_CURRENT_LIST_DIR}/Watchdog.hpp"
         "${CMAKE_CURRENT_LIST_DIR}/Dma.hpp"
         "${CMAKE_CURRENT_LIST_DIR}/RegisterSurrogate.hpp"
         "${CMAKE_CURRENT_LIST_DIR}/Link.hpp"

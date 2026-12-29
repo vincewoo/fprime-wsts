@@ -14,6 +14,7 @@
 #include <Wsts/Core/Boot.hpp>
 #include <Wsts/Core/Bridge.hpp>
 #include <Wsts/Core/Control.hpp>
+#include <Wsts/Core/LastCall.hpp>
 
 namespace Wsts {
 
@@ -106,6 +107,10 @@ void Runtime::start(const RuntimeConfig& config) {
         control.booted();
         control.resumeWorld();
     }
+    control.bootModels();
+    if (boot.supervised()) {
+        LastCall::install([]() { Control::get().saveDevices(); });
+    }
     const std::string scenario = env("WSTS_SCENARIO", "");
     if (!scenario.empty() && !again) {  // a later boot goes on with the one that was playing
         JsonObj load;
@@ -131,6 +136,7 @@ void Runtime::stop() {
     std::string error;
     (void)Control::get().exec(action, error);
     Bridge::get().stop();
+    Control::get().saveDevices();  // flight software that ends itself in good order may be started again
 }
 
 }  // namespace Wsts

@@ -70,12 +70,13 @@ def test_generated_deployment_has_the_commands_by_enumeration(tmp_path):
     commands = result.report["control"]["endpoint_commands"]
     assert commands["base_id"] == result.report["control"]["setup_base_id"] + endpoint_cmd.BASE_OFFSET
     assert commands["enums"]["WstsAdapted.PayloadGpioPins"] == [
-        {"constant": "heaterPin", "endpoint": "heaterPin"}, {"constant": "switchPin", "endpoint": "switchPin"}]
+        {"constant": "heaterPin", "endpoint": "heaterPin"}, {"constant": "switchPin", "endpoint": "switchPin"},
+        {"constant": "watchdogPin", "endpoint": "watchdogPin"}]
     assert [c["endpoint"] for c in commands["enums"]["WstsAdapted.PayloadRegisterBlocks"]] == ["fpgaRegs"]
     assert "fpgaRegs:irq" in [c["endpoint"] for c in commands["enums"]["WstsAdapted.PayloadFaultTargets"]]
     assert "linuxTimer" not in [c["endpoint"] for c in commands["enums"]["WstsAdapted.PayloadFaultTargets"]]
     assert "Payload.wstsEndpoints.GPIO_FORCE" in result.report["dictionary"]["added"]["commands"]
-    assert "- `WstsAdapted.PayloadGpioPins`: `heaterPin`, `switchPin`" in (out / "wsts-report.md").read_text()
+    assert "- `WstsAdapted.PayloadGpioPins`: `heaterPin`, `switchPin`, `watchdogPin`" in (out / "wsts-report.md").read_text()
 
 
 @needs_fpp

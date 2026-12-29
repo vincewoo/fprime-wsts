@@ -27,6 +27,8 @@ class Transceiver : public Wsts::Model, public Wsts::ByteStreamDevice {
     bool set(const std::string& key, const std::string& value) override;
     bool get(const std::string& key, std::string& value) override;
     void onBytes(const Wsts::Bytes& tx, Wsts::ByteSink& reply) override;
+    bool save(Wsts::JsonObj& state) override;
+    void restore(const Wsts::JsonObj& state) override;
 
   private:
     std::string m_endpoint;  //!< the flight UART's, where what the ground sends goes

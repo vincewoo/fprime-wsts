@@ -2522,7 +2522,8 @@ def build_report(plan: Plan, model: fpp.Model, manifest: Manifest, libraries: Di
              # Only when there are some, so that reports of other deployments are unchanged
              **({"channels": [{"channel": c.name, "type": c.type, "register": c.register}
                               for c in plan.model_channels if c.model == m.name]}
-                if any(c.model == m.name for c in plan.model_channels) else {})}
+                if any(c.model == m.name for c in plan.model_channels) else {}),
+             **({"reset": "starts afresh"} if boots.saves(m.cls, _model_header(manifest, m.header)) is False else {})}
             for m in manifest.models
         ],
         "control": {
@@ -2719,6 +2720,14 @@ def render_time(time: dict) -> List[str]:
     return lines
 
 
+def _model_header(manifest: Manifest, header: Optional[str]) -> Optional[Path]:
+    """The file of a model's header, in the simulation project or the flight project"""
+    for root in (manifest.sim_root, manifest.project_root()):
+        if header and root is not None and (root / header).is_file():
+            return root / header
+    return None
+
+
 def render_reboot(given: dict) -> List[str]:
     """The report's 'Reboots' section, when the manifest has one"""
     how = boots.settings({"reboot": given})
@@ -2869,6 +2878,9 @@ def render_report(report: dict) -> str:
         if model.get("channels"):
             lines.append(f"  - register telemetry ({model_tlm.INSTANCE}): "
                          + ", ".join(f"`{c['channel']}` ({c['type']})" for c in model["channels"]))
+        if model.get("reset"):
+            lines.append("  - starts afresh after a reset of the computer, where the device keeps what it holds: the "
+                         "model has no `save()` (docs/user-guide/reboots.md)")
     if not report["models"]:
         lines.append("- none in-process (attach external models through the bridge)")
     forwards = report["control"].get("forwards")

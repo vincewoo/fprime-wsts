@@ -45,7 +45,8 @@ by it stays out of the simulated build, as before.
 | `semLib.h` | `semBCreate`, `semCCreate`, `semMCreate`, `semTake`, `semGive`, `semFlush`, `semDelete`; `SEM_Q_FIFO`, `SEM_Q_PRIORITY`, `SEM_INVERSION_SAFE`, `SEM_DELETE_SAFE`, `SEM_EMPTY`, `SEM_FULL` |
 | `msgQLib.h` | `msgQCreate`, `msgQSend`, `msgQReceive`, `msgQNumMsgs`, `msgQDelete`; `MSG_Q_FIFO`, `MSG_Q_PRIORITY`, `MSG_PRI_NORMAL`, `MSG_PRI_URGENT` |
 | `wdLib.h` | `wdCreate`, `wdStart`, `wdCancel`, `wdDelete` |
-| `sysLib.h` | `sysClkRateGet`, `sysClkRateSet` |
+| `sysLib.h` | `sysClkRateGet`, `sysClkRateSet`, `sysToMonitor`; `BOOT_NORMAL` and the other boot types |
+| `rebootLib.h` | `reboot` ([resets the simulated computer](user-guide/reboots.md)), `rebootHookAdd` |
 | `tickLib.h` | `tickGet`, `tick64Get`, `tickSet`, `tick64Set` (the count `tickGet` reports from then on; delays and time-outs are not moved) |
 | `intLib.h` | `intContext`, `intLock`, `intUnlock` |
 | `logLib.h` | `logMsg` |

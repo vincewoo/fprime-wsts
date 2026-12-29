@@ -46,7 +46,8 @@ def quiet_sensor(payload):
 
 def test_surrogates_are_bound(payload):
     status = payload.status()
-    assert set(status["endpoints"]) == {"i2cBus", "spiBus", "sensorUart", "heaterPin", "switchPin", "hubDriver", "fpgaRegs", "spw"}
+    assert set(status["endpoints"]) == {"i2cBus", "spiBus", "sensorUart", "heaterPin", "switchPin", "watchdogPin",
+                                        "hubDriver", "fpgaRegs", "spw"}
 
 
 def test_two_devices_answer_on_one_i2c_bus(payload):
@@ -73,7 +74,8 @@ def test_bus_traffic_is_counted_per_endpoint(payload):
     before = payload.bus_stats()
     payload.advance(20)  # one second at 20 Hz
     after = payload.bus_stats()
-    assert set(after) == {"i2cBus", "spiBus", "sensorUart", "heaterPin", "switchPin", "hubDriver", "fpgaRegs", "spw"}
+    assert set(after) == {"i2cBus", "spiBus", "sensorUart", "heaterPin", "switchPin", "watchdogPin",
+                          "hubDriver", "fpgaRegs", "spw"}
 
     def grew(endpoint, counter, address=None):
         if address is None:
@@ -125,7 +127,7 @@ def test_commands_name_the_endpoint_from_a_list(gds, payload, dictionary):
     assert types["Payload.wstsEndpoints.REG_SET"] == "WstsAdapted.PayloadRegisterBlocks"
     enums = {t["qualifiedName"]: [c["name"] for c in t["enumeratedConstants"]]
              for t in dictionary["typeDefinitions"] if t.get("kind") == "enum"}
-    assert enums["WstsAdapted.PayloadGpioPins"] == ["heaterPin", "switchPin"]
+    assert enums["WstsAdapted.PayloadGpioPins"] == ["heaterPin", "switchPin", "watchdogPin"]
     assert {"fpgaRegs", "fpgaRegs_irq", "sensorUart", "spw"} <= set(enums["WstsAdapted.PayloadFaultTargets"])
     try:
         gds.send_and_assert_command("Payload.wstsEndpoints.FAULT_SET",

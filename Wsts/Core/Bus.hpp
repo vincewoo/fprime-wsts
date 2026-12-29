@@ -202,6 +202,8 @@ class RegisterDevice {
         (void)value;
         return false;
     }
+    //! Whether it stands for a model outside the process, a bridge client's
+    virtual bool remote() const { return false; }
 };
 
 // ----------------------------------------------------------------------
@@ -335,6 +337,8 @@ class Bus {
     //! Put `replacement` (which may be nullptr) on an endpoint if `device` is still the
     //! block there: how a model that stood in for another one gives the endpoint back
     void replaceRegister(const std::string& endpoint, RegisterDevice* device, RegisterDevice* replacement);
+    //! Whether a model outside the process (a bridge client's) answers on a register endpoint
+    bool registerIsRemote(const std::string& endpoint);
     void detach(const std::string& endpoint);
     //! Remove `device` from an endpoint if it is still the byte stream device there
     void detachByteStream(const std::string& endpoint, ByteStreamDevice* device);

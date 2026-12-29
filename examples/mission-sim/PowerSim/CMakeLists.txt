@@ -6,5 +6,6 @@ register_fprime_library(
     HEADERS
         "${CMAKE_CURRENT_LIST_DIR}/PowerSim.hpp"
     DEPENDS
+        Wsts_Core
         Wsts_Drv_BusI2cDevice
 )

@@ -35,13 +35,24 @@ void copyPage(const BootPage& from, BootPage& to) {
     to.scenarioStartTick.store(from.scenarioStartTick.load());
     to.scenarioNext.store(from.scenarioNext.load());
     to.scenarioResponses.store(from.scenarioResponses.load());
+    to.rebootKind.store(from.rebootKind.load());
     (void)std::memcpy(to.scenarioPath, from.scenarioPath, BootPage::PATH);
     to.scenarioPath[BootPage::PATH - 1] = '\0';
     (void)std::memcpy(to.rebootCause, from.rebootCause, BootPage::CAUSE);
     to.rebootCause[BootPage::CAUSE - 1] = '\0';
 }
 
+//! In a line of the devices' file, beside what the model saved
+const char* const MODEL_KEY = "@model";
+const char* const BOOT_KEY = "@boot";
+
 }  // namespace
+
+const char* bootKindName(BootKind kind) {
+    static const char* const NAMES[] = {"power on", "power cycle", "reset", "watchdog", "software", "crash"};
+    const auto index = static_cast<std::size_t>(kind);
+    return index < sizeof(NAMES) / sizeof(NAMES[0]) ? NAMES[index] : "unknown";
+}
 
 BootPage Boot::s_none{};
 constexpr std::size_t BootPage::PATH;
@@ -56,7 +67,7 @@ Boot& Boot::get() {
 }
 
 bool Boot::open(const std::string& path, std::uint64_t number, const std::string& cause) {
-    static_assert(sizeof(BootPage) == 14 * 8 + BootPage::PATH + BootPage::CAUSE, "fprime_wsts/boots.py reads this layout");
+    static_assert(sizeof(BootPage) == 15 * 8 + BootPage::PATH + BootPage::CAUSE, "fprime_wsts/boots.py reads this layout");
     const int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
     void* memory = MAP_FAILED;
     if (fd >= 0 && ::ftruncate(fd, static_cast<off_t>(sizeof(BootPage))) == 0) {
@@ -77,15 +88,20 @@ bool Boot::open(const std::string& path, std::uint64_t number, const std::string
     const bool later = m_number > 1 && m_page->magic.load() == MAGIC;
     if (later) {
         copyPage(*m_page, m_before);
+        const std::uint64_t asked = m_before.rebootKind.load();
+        m_kind = asked == 0 ? BootKind::CRASH : static_cast<BootKind>(asked);
     }
     BootPage fresh{};
     copyPage(fresh, *m_page);
     m_page->magic.store(MAGIC);
     std::lock_guard<std::mutex> lock(m_mutex);
     m_keptPath = path + ".kept";
+    m_devicesPath = path + ".devices";
     if (later) {
         this->load();
+        this->loadDevices();
     }
+    (void)::unlink(m_devicesPath.c_str());  // once only: should this boot leave none, there is none
     this->rewrite();
     return true;
 }
@@ -105,6 +121,47 @@ void Boot::load() {
         } else {
             (void)m_kept.erase(key);
         }
+    }
+}
+
+void Boot::loadDevices() {
+    std::ifstream file(m_devicesPath);
+    std::string line;
+    while (std::getline(file, line)) {
+        JsonObj entry;
+        std::string error;
+        if (!entry.parse(line, error)) {
+            continue;  // cut off: that device was being saved when the process ended
+        }
+        if (entry.has(BOOT_KEY)) {
+            m_devicesSaved = entry.unum(BOOT_KEY) + 1 == m_number;
+        } else if (m_devicesSaved) {
+            const std::string model = entry.str(MODEL_KEY);
+            entry.remove(MODEL_KEY);
+            m_devices[model] = entry;
+        }
+    }
+}
+
+void Boot::saveDevices() {
+    if (!m_supervised || m_devicesFile != nullptr) {
+        return;
+    }
+    m_devicesFile = std::fopen(m_devicesPath.c_str(), "w");
+    if (m_devicesFile != nullptr) {
+        JsonObj entry;
+        entry.setNum(BOOT_KEY, static_cast<std::int64_t>(m_number));
+        (void)std::fprintf(m_devicesFile, "%s\n", entry.dump().c_str());
+        (void)std::fflush(m_devicesFile);
+    }
+}
+
+void Boot::saveDevice(const std::string& model, const JsonObj& state) {
+    if (m_devicesFile != nullptr) {
+        JsonObj entry = state;
+        // Each is there from here on, should the next one never come
+        (void)std::fprintf(m_devicesFile, "%s\n", entry.set(MODEL_KEY, model).dump().c_str());
+        (void)std::fflush(m_devicesFile);
     }
 }
 
@@ -224,6 +281,13 @@ void Boot::reset() {
         (void)std::fclose(m_keptFile);
         m_keptFile = nullptr;
     }
+    if (m_devicesFile != nullptr) {
+        (void)std::fclose(m_devicesFile);
+        m_devicesFile = nullptr;
+    }
+    m_devicesSaved = false;
+    m_devices.clear();
+    m_kind = BootKind::POWER_ON;
     m_kept.clear();
     m_order = 0;
     m_lines = 0;

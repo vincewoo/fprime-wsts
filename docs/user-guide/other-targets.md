@@ -55,7 +55,7 @@ shims: [vxworks]
 ```
 
 The toolkit's [VxWorks API shim](../vxworks-shim.md) provides `vxWorks.h`, `taskLib.h`,
-`semLib.h`, `msgQLib.h`, `wdLib.h`, `sysLib.h`, `tickLib.h`, `intLib.h`, `logLib.h`,
+`semLib.h`, `msgQLib.h`, `wdLib.h`, `sysLib.h`, `rebootLib.h`, `tickLib.h`, `intLib.h`, `logLib.h`,
 `errnoLib.h` and `ioLib.h`, and implements them on the host. Delays, time-outs and
 watchdogs follow simulated time, so they stop while the simulation is paused. In stepped
 time the tasks take their turn with flight software's own, and a tick waits for the tasks

@@ -203,6 +203,30 @@ module WstsAdapted {
     @ switchPin: Bytes received or read back per simulated second
     telemetry switchPin_RateIn: F32
 
+    @ watchdogPin: Transactions flight software made: sends, reads, writes, transfers, pin writes
+    telemetry watchdogPin_FromFlight: U64
+
+    @ watchdogPin: What reached flight software unasked: received bytes, input levels, interrupts
+    telemetry watchdogPin_ToFlight: U64
+
+    @ watchdogPin: Bytes sent, written or shifted out
+    telemetry watchdogPin_BytesOut: U64
+
+    @ watchdogPin: Bytes received or read back
+    telemetry watchdogPin_BytesIn: U64
+
+    @ watchdogPin: Transactions that returned an error status
+    telemetry watchdogPin_Errors: U64
+
+    @ watchdogPin: Transactions nothing answered: no device, none at the address or offset
+    telemetry watchdogPin_Unanswered: U64
+
+    @ watchdogPin: Bytes sent, written or shifted out per simulated second
+    telemetry watchdogPin_RateOut: F32
+
+    @ watchdogPin: Bytes received or read back per simulated second
+    telemetry watchdogPin_RateIn: F32
+
     @ Simulated time since start-up, in seconds
     telemetry SimSeconds: F64
 

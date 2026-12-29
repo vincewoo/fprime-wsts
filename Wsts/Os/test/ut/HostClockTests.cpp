@@ -17,14 +17,18 @@
 #include <thread>
 #include <vector>
 
+#include <linux/capability.h>
 #include <pthread.h>
 #include <semaphore.h>
+#include <sys/reboot.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
 #include <sys/timex.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "Wsts/Core/Activity.hpp"
+#include "Wsts/Core/Boot.hpp"
 #include "Wsts/Core/Control.hpp"
 
 using Wsts::Control;
@@ -366,6 +370,45 @@ TEST_F(HostClock, WhatEscapesTheWrappersCannotSetTheHostsClock) {
     errno = 0;
     EXPECT_EQ(::syscall(SYS_clock_settime, CLOCK_REALTIME, &now), -1);
     EXPECT_EQ(errno, EPERM);
+}
+
+namespace {
+//! The exit status of a child that does this
+int inAChild(void (*body)()) {
+    const pid_t child = ::fork();
+    if (child == 0) {
+        body();
+        ::_exit(1);
+    }
+    int status = 0;
+    (void)::waitpid(child, &status, 0);
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+}  // namespace
+
+// Flight software's reboot() (HostReboot.cpp): this process ends, for whoever starts it again, and
+// the host never hears of it. In a child, and safe whoever runs it: the capability is gone
+TEST_F(HostClock, RebootResetsTheSimulatedComputer) {
+    EXPECT_EQ(inAChild([]() { (void)::reboot(RB_AUTOBOOT); }), Wsts::Boot::EXIT_CODE);
+    EXPECT_EQ(inAChild([]() { (void)::reboot(RB_POWER_OFF); }), 0);
+    EXPECT_EQ(::reboot(RB_DISABLE_CAD), 0);
+    errno = 0;
+    EXPECT_EQ(::reboot(12345), -1);
+    EXPECT_EQ(errno, EINVAL);
+}
+
+TEST_F(HostClock, RebootDoesNotReturnToATaskInSteppedTime) {
+    const int status = inAChild([]() { asSteppedTask(1, []() { (void)::reboot(RB_AUTOBOOT); }); });
+    EXPECT_EQ(status, Wsts::Boot::EXIT_CODE);
+}
+
+TEST_F(HostClock, WhatEscapesTheWrappersCannotRestartTheHost) {
+    // A command that would do nothing but turn a key combination on, which is refused all the same
+    struct __user_cap_header_struct header = {_LINUX_CAPABILITY_VERSION_3, 0};
+    struct __user_cap_data_struct data[_LINUX_CAPABILITY_U32S_3] = {};
+    ASSERT_EQ(::syscall(SYS_capget, &header, data), 0);
+    EXPECT_EQ(data[CAP_SYS_BOOT / 32].effective & (1u << (CAP_SYS_BOOT % 32)), 0u);
+    EXPECT_EQ(data[CAP_SYS_BOOT / 32].permitted & (1u << (CAP_SYS_BOOT % 32)), 0u);
 }
 
 int main(int argc, char** argv) {

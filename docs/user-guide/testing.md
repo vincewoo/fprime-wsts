@@ -43,8 +43,8 @@ test (`--wsts-deployment` or `--wsts-system`) left out what depends on one of th
 something by that name (a simulator, a model, a link): for tests of a feature that some flight
 branches do not have ([several flight branches](manifest.md#one-manifest-for-several-flight-branches)).
 
-Both `wsts.reboot()` and `wsts_system.reboot("payload")` power-cycle a computer in a test
-([Reboots](reboots.md)).
+Both `wsts.reboot()` and `wsts_system.reboot("payload")` power-cycle a computer in a test,
+and with `reset=True` reset it, its devices powered ([Reboots](reboots.md)).
 
 ## A closed-loop test
 

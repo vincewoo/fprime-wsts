@@ -41,6 +41,7 @@ STOCK_MODELS = {
     "Wsts::RegisterMapI2c": "holds register values (fixed, or a signal of simulated time); no device behaviour",
     "Wsts::LoopbackSpi": "answers each transfer with zeros or an echo; no device behaviour",
     "Wsts::RegisterFile": "registers hold what was written last (or a set value); no side effects",
+    "Wsts::Watchdog": "resets the computer when flight software does not toggle the pin in time",
 }
 
 #: What flight software sees on an endpoint where nothing answers

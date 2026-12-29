@@ -747,7 +747,7 @@
             "stop",
             "reboot"
           ],
-          "description": "What a deployment that ends by itself does to the run (an F Prime assert, a crash, a call of exit). stop (default): the run stops and reports it. reboot: the computer starts again, as a watchdog would have it"
+          "description": "What a deployment that ends by itself does to the run (an F Prime assert, a crash, a call of exit). stop (default): the run stops and reports it. reboot: the computer is reset, as a watchdog would do it: its devices keep their registers"
         },
         "boot_ms": {
           "type": "number",
@@ -765,7 +765,7 @@
         "max_boots": {
           "type": "integer",
           "minimum": 1,
-          "description": "With on_exit: reboot, how many times the computer is started again after it ended by itself, before the run stops and reports a boot loop (default 10). Reboots that were asked for do not count"
+          "description": "With on_exit: reboot, how many times the computer is started again after it ended by itself, before the run stops and reports a boot loop (default 10). Reboots that were asked for do not count, nor those by a watchdog or flight software's reboot()"
         }
       }
     },

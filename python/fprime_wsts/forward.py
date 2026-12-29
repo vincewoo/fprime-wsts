@@ -49,8 +49,10 @@ MAX_ELEMENTS = 7
 COMMANDS = [
     ("SIM_PAUSE", 0x09, "", "Pause the element's simulation", ['action.set("op", "pause");']),
     ("SIM_RESUME", 0x0A, "", "Resume the element's simulation", ['action.set("op", "resume");']),
-    ("SIM_REBOOT", 0x0D, "", "Power-cycle the element's computer: it goes down, and boots again after its boot time",
-     ['action.set("op", "reboot").set("cause", "ground command");']),
+    ("SIM_REBOOT", 0x0D, "kind: Wsts.SimRebootKind",
+     "Reboot the element's computer: it goes down, and boots again after its boot time",
+     ['action.set("op", "reboot").set("cause", "ground command");',
+      'action.setBool("reset", kind.e == Wsts::SimRebootKind::RESET);']),
 ]
 
 #: The element's state, from its bridge's status: (channel, type, status key, description)

@@ -359,6 +359,9 @@
       ],
       "channels": [
         "Host.wstsControl.ActiveFaults",
+        "Host.wstsControl.BootCause",
+        "Host.wstsControl.BootKind",
+        "Host.wstsControl.BootNumber",
         "Host.wstsControl.BusBytes",
         "Host.wstsControl.BusErrors",
         "Host.wstsControl.BusTransactions",

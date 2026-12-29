@@ -31,6 +31,8 @@ class ImuModel : public Wsts::Model, public Wsts::I2cDevice {
     bool set(const std::string& key, const std::string& value) override;
     int transact(std::uint32_t addr, const Wsts::Bytes& write, Wsts::Bytes& read) override;
     bool pokeRegister(std::uint8_t reg, std::uint8_t value) override;
+    bool save(Wsts::JsonObj& state) override;
+    void restore(const Wsts::JsonObj& state) override;
 
   private:
     void writeAxis(int axis, double g);

@@ -34,6 +34,18 @@ bool Transceiver::get(const std::string& key, std::string& value) {
     return false;
 }
 
+bool Transceiver::save(Wsts::JsonObj& state) {
+    // For a reset of the computer, which leaves the transceiver powered
+    state.setNum("to_ground", static_cast<std::int64_t>(m_toGround.load()));
+    state.setNum("from_ground", static_cast<std::int64_t>(m_fromGround.load()));
+    return true;
+}
+
+void Transceiver::restore(const Wsts::JsonObj& state) {
+    m_toGround.store(state.unum("to_ground"));
+    m_fromGround.store(state.unum("from_ground"));
+}
+
 void Transceiver::onBytes(const Wsts::Bytes& tx, Wsts::ByteSink& reply) {
     (void)reply;
     m_toGround += tx.size();

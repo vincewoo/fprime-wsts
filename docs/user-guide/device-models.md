@@ -30,6 +30,7 @@ In `Wsts/Core/Models.hpp`, ready to name in a manifest:
 | `Wsts::LoopbackSpi` | `spi` | Shifts back what was shifted in | |
 | `Wsts::RegisterFile` | `register` | A block of 32-bit memory-mapped registers with masks, write-1-to-clear, read-clears and a periodic interrupt | See [Register blocks](registers.md) |
 | `Wsts::RmapTarget` | `packet` | An RMAP target on SpaceWire (ECSS-E-ST-50-52C): memory that flight software writes, reads and read-modify-writes with RMAP commands, and the replies | `key`, `base`, `size`, `mem.<address>` (bytes, or a signal); see [SpaceWire](spacewire.md) |
+| `Wsts::Watchdog` | `gpio` | A watchdog on a pin: resets the computer when flight software does not toggle it in time | `timeout_ms`, `first_ms`, `edge`; see [Reboots](reboots.md#a-watchdog) |
 
 ```yaml
 models:
@@ -178,6 +179,9 @@ acceleration is set in g rather than in register bytes, so a test can write
     Flight threads (inside the port call), the tick thread (`onTick`) and bridge threads
     (`set`) all reach a model. Guard shared state, and do not block for long in a model:
     the flight thread that made the port call is waiting.
+
+**After a reset of the computer** the device still holds what flight software wrote to it: implement
+`save()` and `restore()`, or the model starts afresh ([Reboots](reboots.md#models-that-keep-what-they-hold)).
 
 Notes for byte streams: a byte stream model replies through the `ByteSink` it is handed,
 or at any time with `Wsts::Bus::get().byteStreamInject(endpoint, bytes)`, and is told its

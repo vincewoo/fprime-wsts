@@ -71,6 +71,8 @@ it: drop it with `ports: {<port>: }`, or write a [mirror](#keeping-the-component
 | `strict` | `1` (default): an undefined offset fails. `0`: undefined offsets are plain memory |
 | `irq.period`, `irq.number` | Raise interrupt `irq.number` every `irq.period` ticks |
 | `irq.status`, `irq.bits` | Before raising it, set `irq.bits` in the register at `irq.status` |
+| `watchdog.timeout_ms`, `watchdog.first_ms`, `watchdog.service`, `watchdog.key` | A [watchdog](reboots.md#a-watchdog): the computer is reset when flight software does not write (the key) to the register at `watchdog.service` in time |
+| `boot.kind` | The offset of a register that shows [why the computer booted](reboots.md#models-that-keep-what-they-hold) |
 
 The example's FPGA housekeeping block, with an identity register, a write-1-to-clear
 status and a frame interrupt once a second:

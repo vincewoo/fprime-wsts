@@ -39,6 +39,22 @@ module Wsts {
     RESPONSES = 1 @< Also replay recorded device responses, bypassing the models
   }
 
+  @ What a reboot asked for from the ground takes the power from
+  enum SimRebootKind : U8 {
+    POWER_CYCLE = 1 @< The computer and its devices: device models start afresh
+    RESET = 2       @< Nothing: the computer starts again, and its devices keep their registers
+  }
+
+  @ Why the simulated computer booted
+  enum SimBootKind : U8 {
+    POWER_ON = 0    @< The first boot of the run
+    POWER_CYCLE = 1 @< Asked for: the computer and its devices lost their power
+    RESET = 2       @< Asked for: the computer alone was reset
+    WATCHDOG = 3    @< A watchdog was not serviced in time
+    SOFTWARE = 4    @< Flight software called reboot()
+    CRASH = 5       @< It ended by itself: a failed assert, a signal, exit()
+  }
+
   @ Command, telemetry and event front end of the WSTS simulation control core.
   @ Wired into simulated deployments automatically; never part of a flight topology.
   @
@@ -88,8 +104,10 @@ module Wsts {
       ticks: U32 @< Ticks to run for, counted from the current tick
     ) opcode 0x03
 
-    @ Power-cycle this simulated computer: it goes down when the tick is finished, and boots again
-    async command SIM_REBOOT opcode 0x05
+    @ Reboot this simulated computer: it goes down when the tick is finished, and boots again
+    async command SIM_REBOOT(
+      kind: SimRebootKind
+    ) opcode 0x05
 
     # ----------------------------------------------------------------------
     # Commands: fault injection
@@ -310,6 +328,14 @@ module Wsts {
 
     @ Transactions that returned an error status to flight software
     telemetry BusErrors: U32 id 0x0B
+
+    @ Which boot of the simulated computer this is, from 1
+    telemetry BootNumber: U32 id 0x0C
+
+    telemetry BootKind: SimBootKind id 0x0D
+
+    @ What the last reboot was for; empty in the first boot
+    telemetry BootCause: string size 80 id 0x0E
 
   }
 

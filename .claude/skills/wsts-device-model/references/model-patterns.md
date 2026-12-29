@@ -32,6 +32,10 @@ class XModel : public Wsts::Model, public Wsts::ByteStreamDevice { ... };
   the bridge and scenarios, and by the `MODEL_SET` command. `"endpoint"` is always set
   first. Return `false` for an unknown key or a bad value: the generated set-up reports
   it, and `model_set` fails visibly.
+- `save(state)` and `restore(state)` carry what the device holds over a reset of the computer, which
+  leaves it powered (registers, pointers, a conversion under way; not parameters). Without them the
+  model starts afresh there, and the report says so (`docs/user-guide/reboots.md`). `onBoot(kind)` is
+  told why the computer boots.
 - `onTick(tick)` runs once per simulation tick, on the tick thread. It stops while the
   simulation is paused and scales with `set_rate`. Measure time in ticks, never with the
   wall clock: then pause, rate and replay all work.

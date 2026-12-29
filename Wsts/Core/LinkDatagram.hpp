@@ -46,6 +46,11 @@ class LinkDatagram : public Model, public ByteStreamDevice, public Inbound, publ
     LinkDatagram& operator=(const LinkDatagram&) = delete;
 
     bool set(const std::string& key, const std::string& value) override;
+    //! Nothing to keep over a reset: the link is made again
+    bool save(JsonObj& state) override {
+        (void)state;
+        return true;
+    }
     bool get(const std::string& key, std::string& value) override;
     void onBytes(const Bytes& tx, ByteSink& reply) override;
     bool peer() const override { return true; }

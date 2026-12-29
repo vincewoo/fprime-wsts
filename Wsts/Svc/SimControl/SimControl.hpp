@@ -37,7 +37,7 @@ class SimControl final : public SimControlComponentBase {
     void SIM_SET_RATE_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, F32 rate) override;
     void SIM_STEP_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, U32 ticks) override;
     void SIM_SET_STEPPED_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, bool stepped) override;
-    void SIM_REBOOT_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) override;
+    void SIM_REBOOT_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, WSTS_ENUM_ARG(Wsts::SimRebootKind) kind) override;
     void FAULT_SET_cmdHandler(FwOpcodeType opCode,
                               U32 cmdSeq,
                               const Fw::CmdStringArg& endpoint,

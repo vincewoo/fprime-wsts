@@ -421,7 +421,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         links = (f", links {status['links']} started, {status['links_up']} up" if status.get("links") else "")
         mode = ", lockstep" if status.get("lockstep") else ", stepped" if status.get("stepped") else ""
         print(f"{name}: {state} at tick {status.get('tick')} ({status.get('sim_seconds', 0):g} s){mode}, "
-              f"rate {status.get('rate')}{links}" + (f", boot {status['boot']}" if status.get("boot", 1) > 1 else ""))
+              f"rate {status.get('rate')}{links}" + (f", boot {status['boot']} ({status.get('boot_kind')}: {status.get('boot_cause')})"
+                                              if status.get("boot", 1) > 1 else ""))
         if status.get("reboot"):
             print(f"  about to reboot ({status['reboot']})")
         if status.get("stuck"):
