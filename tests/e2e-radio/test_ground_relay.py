@@ -170,6 +170,11 @@ def test_a_slow_uplink_hands_flight_software_a_command_over_several_ticks(gds, w
         assert sim_seconds(wsts) - start > 0.3, "it took simulated time to cross"
     finally:
         wsts.model_set("ground_relay", "uplink_bps", 0)
+    # What still waited (the GDS also sends a keep-alive text) goes out now, not during the next test
+    deadline = time.monotonic() + T
+    while int(wsts.model_get("ground_relay", "queued_uplink")):
+        assert time.monotonic() < deadline, "the uplink's queue did not empty"
+        time.sleep(0.05)
 
 
 def test_bit_errors_on_the_link_lose_the_command(gds, wsts):
@@ -183,4 +188,8 @@ def test_bit_errors_on_the_link_lose_the_command(gds, wsts):
         assert wsts.status()["active_faults"] >= 1
     finally:
         wsts.fault_clear()
+    # An error in a frame's length field makes the flight deframer wait for as many bytes as it says now, up
+    # to 1024, and take the next commands for them. Where the errors fall depends on when the GDS sent its
+    # keep-alive text. Idle bytes fill such a frame; then the next command gets through
+    wsts.inject_bytes("radioGround", bytes(1024))
     gds.send_and_assert_command("CdhCore.cmdDisp.CMD_NO_OP", max_delay=T)
