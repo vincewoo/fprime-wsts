@@ -565,6 +565,9 @@ def main(argv=None) -> int:
     build.add_argument("-D", dest="define", action="append", metavar="NAME=VALUE",
                        help="CMake option for the configure step, e.g. -D CMAKE_BUILD_TYPE=Debug (repeatable); "
                             "a change configures again")
+    build.add_argument("--tools", action="append", metavar="ELEMENT=VENV",
+                       help="build this element of a system with the F Prime tools of another virtual environment, for a "
+                            "system whose computers are on different F Prime releases (repeatable)")
     build.add_argument("--keep-going", action="store_true", help="build the remaining elements after one fails")
     build.add_argument("--project", help="flight F Prime project root, for a manifest (default: as for generate)")
     build.add_argument("--json", action="store_true",

@@ -543,7 +543,7 @@ class Session:
     # ---- Lifecycle ----
 
     def build(self, target: str, element: Optional[List[str]] = None, fresh: bool = False,
-              define: Optional[List[str]] = None, timeout: float = 3600) -> dict:
+              define: Optional[List[str]] = None, timeout: float = 3600, tools: Optional[List[str]] = None) -> dict:
         command = [*self.executable, "build", str(self._path(target)), "--json"]
         for name in element or []:
             command += ["--element", name]
@@ -551,6 +551,8 @@ class Session:
             command.append("--fresh")
         for value in define or []:
             command += ["-D", value]
+        for value in tools or []:
+            command += ["--tools", value]
         try:
             done = subprocess.run(command, cwd=self.cwd, capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -1070,11 +1072,12 @@ def _tools(session: Session) -> List[Callable]:
     s = session
 
     def build(target: str, element: Optional[List[str]] = None, fresh: bool = False,
-              define: Optional[List[str]] = None) -> dict:
+              define: Optional[List[str]] = None, tools: Optional[List[str]] = None) -> dict:
         """Configure and build a generated deployment or system directory (or generate and build from a
         manifest): `fprime-wsts build --json`. element: build only these elements of a system. fresh:
-        configure again from nothing. define: CMake options NAME=VALUE. Takes minutes the first time."""
-        return s.build(target, element, fresh, define)
+        configure again from nothing. define: CMake options NAME=VALUE. tools: ELEMENT=VENV, the
+        virtual environment to build an element on another F Prime release with. Takes minutes the first time."""
+        return s.build(target, element, fresh, define, tools=tools)
 
     def run_start(directory: str = "", gds: bool = True, stepped: Optional[bool] = None,
                   duration: Optional[float] = None, scenario: Optional[List[str]] = None,

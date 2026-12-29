@@ -205,6 +205,7 @@ QUOTED = r"[\u2018'`]([^\u2019'`]+)[\u2019'`]"
 UNDECLARED = re.compile(rf"^(\S[^:]*):\d+:\d+: error: (?:{QUOTED} was not declared|{QUOTED} does not name a type|"
                         rf"use of undeclared identifier {QUOTED}|unknown type name {QUOTED})")
 DEFINED_IN = re.compile(rf"^(\S[^:]*):\d+:\d+: note: .*{QUOTED} is defined in header [\u2018'`]<([\w./]+)>")
+OTHER_TOOLS = re.compile(r"fpp-tools version incompatible\. Found v?([\w.]+?), expected v?([\w.]+?)\.*(?:\s|$)")
 NO_HEADER = re.compile(r"^(\S[^:]*):\d+:\d+: fatal error: '?([\w./+-]+)'?(?: file not found|: No such file or directory)")
 
 
@@ -216,8 +217,17 @@ def remedies(log: Path, directory: Path) -> List[str]:
     try:
         lines = log.read_text(errors="replace").splitlines()
         requirements = json.loads((directory / "wsts-report.json").read_text()).get("host_requirements", {})
+        settings_ini = (directory / "settings.ini").read_text(errors="replace")
     except (OSError, ValueError):
         return []
+    for line in lines:
+        other = OTHER_TOOLS.search(line)
+        if other:
+            framework = re.search(r"(?m)^framework_path:\s*(\S+)", settings_ini)
+            pins = (directory / framework.group(1)).resolve() / "requirements.txt" if framework else "its F Prime's requirements.txt"
+            return [f"the F Prime release of this flight project builds with FPP tools {other.group(2)}, and those on PATH are "
+                    f"{other.group(1)}. Install its own in a virtual environment (pip install -r {pins}) and build with that one "
+                    "active; for one element of a system, name it:\n  fprime-wsts build <system> --tools <element>=<virtual environment>"]
     if "flight_project" not in requirements:
         return []
     flight = (directory / requirements["flight_project"]).resolve()
@@ -266,11 +276,25 @@ def remedies(log: Path, directory: Path) -> List[str]:
     return found
 
 
-def _run(command: List[str], cwd: Path, log, quiet: bool) -> int:
+def tools_environment(directory: str) -> Tuple[str, Dict[str, str]]:
+    """The `fprime-util` of a virtual environment, and the environment variables to run it with: it
+    finds the FPP tools, CMake and Python on PATH. Each F Prime release has tools of its own, and a build
+    refuses those of another."""
+    root = Path(directory).expanduser().resolve()
+    executable = root / "bin" / "fprime-util"
+    if not executable.is_file():
+        raise WstsError(f"{root} has no bin/fprime-util: give a virtual environment with the F Prime tools an element's "
+                        "flight project pins (pip install -r <its F Prime checkout>/requirements.txt)")
+    env = {**os.environ, "PATH": os.pathsep.join([str(root / "bin"), os.environ.get("PATH", "")]), "VIRTUAL_ENV": str(root)}
+    env.pop("PYTHONHOME", None)
+    return str(executable), env
+
+
+def _run(command: List[str], cwd: Path, log, quiet: bool, env: Optional[Dict[str, str]] = None) -> int:
     log.write(f"$ (cd {cwd} && {' '.join(command)})\n")
     log.flush()
     process = subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                               errors="replace")
+                               errors="replace", env=env)
     try:
         for line in process.stdout:
             log.write(line)
@@ -291,7 +315,7 @@ def binary_of(directory: Path) -> Optional[Path]:
 
 def configure_element(name: str, directory: Path, log: Path, fresh: Union[bool, str] = False,
                       defines: Optional[List[str]] = None, quiet: bool = False,
-                      executable: str = "fprime-util", echo: bool = True) -> dict:
+                      executable: str = "fprime-util", echo: bool = True, env: Optional[Dict[str, str]] = None) -> dict:
     """Configure one overlay when needed. Returns the start of its part of the summary. `echo`:
     print the output too, unless `quiet`"""
     report = json.loads((directory / "wsts-report.json").read_text())
@@ -306,7 +330,7 @@ def configure_element(name: str, directory: Path, log: Path, fresh: Union[bool, 
             if not quiet:
                 print(f"{name}: configuring ({reason})", flush=True)
             command = [executable, "generate", *(["-f"] if action == "reconfigure" else []), *options]
-            result["exit_code"] = _run(command, directory, out, quiet or not echo)
+            result["exit_code"] = _run(command, directory, out, quiet or not echo, env)
             result["stage"] = "configure"
             if result["exit_code"] == 0:
                 wanted = settings(directory, options)
@@ -319,7 +343,7 @@ def configure_element(name: str, directory: Path, log: Path, fresh: Union[bool, 
 
 
 def build_element(name: str, directory: Path, log: Path, result: dict, jobs: Optional[int] = None,
-                  quiet: bool = False, executable: str = "fprime-util") -> dict:
+                  quiet: bool = False, executable: str = "fprime-util", env: Optional[Dict[str, str]] = None) -> dict:
     """Build one overlay that configure_element() has configured, whose `result` this completes"""
     started = time.monotonic()
     if result["exit_code"] == 0:
@@ -327,7 +351,7 @@ def build_element(name: str, directory: Path, log: Path, result: dict, jobs: Opt
             print(f"{name}: building", flush=True)
         with log.open("a") as out:
             command = [executable, "build", *(["-j", str(jobs)] if jobs else [])]
-            result["exit_code"] = _run(command, directory, out, quiet)
+            result["exit_code"] = _run(command, directory, out, quiet, env)
             result["stage"] = "build"
     result["seconds"] = round(result["seconds"] + time.monotonic() - started, 1)
     if result["exit_code"] == 0:
@@ -340,11 +364,13 @@ def build_element(name: str, directory: Path, log: Path, result: dict, jobs: Opt
 
 
 def build(directory: Path, jobs: Optional[int] = None, fresh: bool = False, only: Optional[List[str]] = None,
-          defines: Optional[List[str]] = None, quiet: bool = False, keep_going: bool = False) -> dict:
+          defines: Optional[List[str]] = None, quiet: bool = False, keep_going: bool = False,
+          tools: Optional[List[str]] = None) -> dict:
     """Build a generated deployment, or the elements of a generated system one after
     another. Stops at the first element that fails unless `keep_going`. The configure steps of
     several elements run side by side, before the first build: each keeps about two processors
-    busy, where a build uses all it is given."""
+    busy, where a build uses all it is given. `tools`: ELEMENT=VENV, the virtual environment an
+    element is built with in place of the tools on PATH."""
     directory = Path(directory).resolve()
     elements = elements_of(directory)
     system = len(elements) > 1 or elements[0][1] != directory
@@ -353,8 +379,14 @@ def build(directory: Path, jobs: Optional[int] = None, fresh: bool = False, only
         if name not in names:
             raise WstsError(f"--element {name}: not an element of {directory}"
                             + (f" (elements: {', '.join(names)})" if system else ", which is a single deployment"))
+    own_tools = {}
+    for given in tools or []:
+        name, separator, environment = given.partition("=")
+        if not separator or not environment or name not in names:
+            raise WstsError(f"--tools {given}: expected ELEMENT=VENV, with one of the elements {', '.join(names)}")
+        own_tools[name] = tools_environment(environment)
     executable = shutil.which("fprime-util")
-    if executable is None:
+    if executable is None and any(name not in own_tools for name in only or names):
         raise WstsError("fprime-util was not found on PATH: activate the virtual environment the F Prime tools are "
                         "installed in (pip install -r <the F Prime checkout of your flight project>/requirements.txt)")
     for define in defines or []:
@@ -371,13 +403,15 @@ def build(directory: Path, jobs: Optional[int] = None, fresh: bool = False, only
     workers = max(1, min(len(chosen), (jobs or os.cpu_count() or 1) // 2))
     with ThreadPoolExecutor(max_workers=workers) as pool:
         # Side by side, their output would be mixed up: it is in the logs then
-        steps = {name: pool.submit(configure_element, name, element_directory, log, fresh, defines, quiet, executable,
-                                   echo=workers == 1)
+        steps = {name: pool.submit(configure_element, name, element_directory, log, fresh, defines, quiet,
+                                   own_tools.get(name, (executable, None))[0], echo=workers == 1,
+                                   env=own_tools.get(name, (executable, None))[1])
                  for name, element_directory, log in chosen}
         configured_elements = {name: step.result() for name, step in steps.items()}
     summary: Dict[str, dict] = {}
     for name, element_directory, log in chosen:
-        summary[name] = build_element(name, element_directory, log, configured_elements[name], jobs, quiet, executable)
+        summary[name] = build_element(name, element_directory, log, configured_elements[name], jobs, quiet,
+                                      *own_tools.get(name, (executable, None)))
         if summary[name]["exit_code"] != 0 and not keep_going:
             break
     result = {"output": str(directory), "ok": all(r["exit_code"] == 0 for r in summary.values()) and bool(summary),
@@ -385,16 +419,18 @@ def build(directory: Path, jobs: Optional[int] = None, fresh: bool = False, only
     if system and result["ok"]:
         # Elements built at different times carry different versions, which only shows when
         # the GDS is started on their merged dictionary: say so now, with the way out
-        from .runner import dictionary_mismatch, in_gds_dictionary
+        from .runner import built_dictionaries, dictionary_mismatch, in_gds_dictionary, wire_mismatch
         from .system import SYSTEM_FILE
 
         description = json.loads((directory / SYSTEM_FILE).read_text())
         merged = {element["name"] for element in description["elements"] if in_gds_dictionary(element)}
-        dictionaries = {name: found for name, element_directory in elements if name in merged
-                        for found in sorted(element_directory.glob("build-artifacts/*/*/dict/*Dictionary.json"))[:1]}
-        mismatch = dictionary_mismatch(dictionaries, directory)
+        dictionaries = built_dictionaries(directory, description)
+        mismatch = dictionary_mismatch({name: path for name, path in dictionaries.items() if name in merged}, directory)
+        warnings = wire_mismatch(dictionaries, description.get("links", []))
         if mismatch and "--permissive" not in description.get("merge", []):
-            result["warnings"] = [mismatch]
+            warnings.insert(0, mismatch)
+        if warnings:
+            result["warnings"] = warnings
     return result
 
 
@@ -408,7 +444,7 @@ def build_cli(args) -> int:
         raise WstsError(f"{target} not found: give a generated directory, or a manifest to generate from first")
     jobs = args.jobs if args.jobs else os.cpu_count()
     result = build(directory, jobs=jobs, fresh=args.fresh, only=args.element, defines=args.define, quiet=args.json,
-                   keep_going=args.keep_going)
+                   keep_going=args.keep_going, tools=args.tools)
     if args.json:
         print(json.dumps(result, indent=2))
     stream = sys.stdout if not args.json else sys.stderr

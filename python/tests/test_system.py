@@ -6,6 +6,7 @@ import json
 import pytest
 import yaml
 
+from fprime_wsts import fpp
 from fprime_wsts.bridge import BridgeError, WstsSystem
 from fprime_wsts.fpp import WstsError
 from fprime_wsts.system import generate_system, is_system_manifest, load_system, parse_system
@@ -273,8 +274,13 @@ def mission_system(tmp_path, **changes):
 
 
 @needs_fpp
-def test_mission_system(tmp_path):
+def test_mission_system(tmp_path, monkeypatch):
+    # Tools of another release are said, and not in the report: a system that mixes releases always has some
+    monkeypatch.setattr(fpp, "installed_fpp_version", lambda: "3.3.0")
     result = generate_system(mission_system(tmp_path), tmp_path / "out")
+    for name, element in result.elements.items():
+        assert any(n.startswith(f"element {name}: The FPP tools on PATH are version 3.3.0") for n in result.notices)
+        assert not any("FPP tools" in warning for warning in element.report["warnings"])
     assert set(result.elements) == {"cdh", "payload"}
     chosen = {
         sub["instance"]: (sub["flight_component"], sub["surrogate"], sub["chosen_by"])

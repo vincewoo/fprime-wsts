@@ -440,6 +440,8 @@ def generate_system(system: SystemManifest, output: Optional[Path] = None, check
     ]
     generate_element(system.element(system.ground))
     result.elements = {element.name: result.elements[element.name] for element in system.elements}
+    result.notices += [f"element {name}: {notice}" for name, generated in result.elements.items()
+                       for notice in generated.notices]
     # Links an element left out, its end not in its topology: the other end is generated again without the link
     dropped: Dict[str, Tuple[str, str]] = {}  # link -> (element that lacks its end, the instance named)
     for name, generated in result.elements.items():

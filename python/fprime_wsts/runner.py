@@ -864,6 +864,12 @@ def in_gds_dictionary(element: dict) -> bool:
     return element.get("gds", True)
 
 
+def built_dictionaries(directory: Path, description: dict) -> Dict[str, Path]:
+    """The dictionary of each element of a system that has been built"""
+    return {element["name"]: found for element in description["elements"]
+            for found in sorted((Path(directory) / element["directory"]).glob("build-artifacts/*/*/dict/*Dictionary.json"))[:1]}
+
+
 def dictionary_mismatch(dictionaries: Dict[str, Path], directory: Optional[Path] = None) -> Optional[str]:
     """Why the dictionaries of a system's elements cannot be merged into one, if they
     cannot: F Prime writes the version of the checkout into each when its build is
@@ -885,13 +891,100 @@ def dictionary_mismatch(dictionaries: Dict[str, Path], directory: Optional[Path]
                         + ", ".join(f"{version} in {name}" for name, version in found.items())
                         + "), and the GDS cannot merge their dictionaries. An element whose items the ground "
                         "does not decode by their own IDs can be left out of the merge with 'gds: false' under "
-                        "its entry in the system manifest; otherwise build the elements on one framework.")
+                        "its entry in the system manifest. To have all of them in the GDS, put 'merge: [--permissive]' in "
+                        "the system manifest, or build the elements on one framework.")
             return (f"the elements were built from different states of the checkout ({what} version "
                     + ", ".join(f"{version} in {name}" for name, version in found.items())
                     + "), and the GDS cannot merge their dictionaries. The version is written when a build is "
                     "configured: build them again from one state with\n  fprime-wsts build "
                     + (str(directory) if directory else "<system directory>") + " --fresh")
     return None
+
+
+def wire_mismatch(dictionaries: Dict[str, Path], links: List[dict]) -> List[str]:
+    """What two linked elements would write differently on a link that carries F Prime's own data: the integer
+    types it serializes sizes and IDs with are configuration, and their defaults differ between releases
+    (`FwSizeStoreType` is a U16 in v4.3 and a U64 in v4.4). A `Svc.GenericHub` discards what it cannot
+    read without a word, on the flight computers as here."""
+    types: Dict[str, Dict[str, str]] = {}
+    for name, path in dictionaries.items():
+        try:
+            definitions = json.loads(Path(path).read_text()).get("typeDefinitions", [])
+        except (OSError, ValueError):
+            continue
+        types[name] = {entry["qualifiedName"]: entry["underlyingType"].get("name") for entry in definitions
+                       if entry.get("kind") == "alias" and entry["qualifiedName"].startswith("Fw")
+                       and entry.get("underlyingType", {}).get("kind") == "integer"}
+    found = []
+    for pair in dict.fromkeys((link["a"]["element"], link["b"]["element"]) for link in links if link.get("kind") != "gpio"):
+        a, b = (types.get(name, {}) for name in pair)
+        differ = [f"{name} is {a[name]} in {pair[0]} and {b[name]} in {pair[1]}"
+                  for name in sorted(a.keys() & b.keys()) if a[name] != b[name]]
+        if differ:
+            found.append(f"{pair[0]} and {pair[1]} are linked, and serialize F Prime data differently: "
+                         + "; ".join(differ) + ". What an F Prime hub sends from one to the other is lost, as it "
+                         "would be in flight. Give both flight projects the same types in their FpConfig.fpp "
+                         "(docs/user-guide/systems.md, \"Mixing F´ v4.3 and v4.4\"). A link that carries a protocol "
+                         "of your own is not affected.")
+    return found
+
+
+def _bare(definition):
+    """A dictionary's definition without its annotations"""
+    if isinstance(definition, dict):
+        return {key: _bare(value) for key, value in definition.items() if key != "annotation"}
+    return [_bare(value) for value in definition] if isinstance(definition, list) else definition
+
+
+def common_definition(first: dict, second: dict) -> Optional[dict]:
+    """The definition that serves two dictionaries whose F Prime releases define a type or constant in other
+    words: they differ in annotations only, are aliases of the same type, or one is the other enumeration with
+    constants added. None when values would be decoded differently."""
+    a, b = _bare(first), _bare(second)
+    if a == b:
+        return first
+    kind = a.get("kind")
+    if kind != b.get("kind"):
+        return None
+    if kind == "alias" and a.get("underlyingType") == b.get("underlyingType"):
+        return first
+    if kind == "enum" and {**a, "enumeratedConstants": 0} == {**b, "enumeratedConstants": 0}:
+        ours, theirs = ({c["name"]: c["value"] for c in d["enumeratedConstants"]} for d in (a, b))
+        if ours.items() >= theirs.items():
+            return first
+        if theirs.items() >= ours.items():
+            return second
+    return None
+
+
+def reconcile_releases(primary: Path, secondary: Path, directory: Path) -> Tuple[Path, Path]:
+    """The two dictionaries with one wording for each definition both have (`common_definition`), written to
+    `directory` when that changes them. The merge takes any difference for a conflict, and two F Prime
+    releases never word all of the framework's definitions the same. Real conflicts stay for it to report."""
+    try:
+        ours, theirs = (json.loads(Path(path).read_text()) for path in (primary, secondary))
+    except (OSError, ValueError):
+        return primary, secondary  # the merge says what is wrong with them
+    changed = False
+    for section in ("typeDefinitions", "constants"):
+        held = {entry["qualifiedName"]: index for index, entry in enumerate(ours.get(section, []))}
+        for index, entry in enumerate(theirs.get(section, [])):
+            at = held.get(entry["qualifiedName"])
+            if at is None or ours[section][at] == entry:
+                continue
+            common = common_definition(ours[section][at], entry)
+            if common is not None:
+                ours[section][at] = theirs[section][index] = common
+                changed = True
+    if not changed:
+        return primary, secondary
+    directory.mkdir(parents=True, exist_ok=True)
+    written = []
+    for role, path, dictionary in (("ground", primary, ours), ("other", secondary, theirs)):
+        target = directory / f"{role}-{Path(path).name}"
+        target.write_text(json.dumps(dictionary, indent=2) + "\n")
+        written.append(target)
+    return written[0], written[1]
 
 
 def merge_command() -> List[str]:
@@ -1009,6 +1102,8 @@ class SystemSimulation:
         for index, (name, dictionary) in enumerate(dictionaries.items()):
             last = index == len(dictionaries) - 1
             target = self.log_dir / (f"{self.name}Dictionary.json" if last else f"{self.name}Dictionary.{index}.json")
+            # Not only on a mismatch: an F Prime that is not a git checkout has the project's version
+            merged, dictionary = reconcile_releases(merged, dictionary, self.log_dir / "dictionaries" / name)
             command = [*merge, "--name", self.name, "--output", str(target), *options, str(merged), str(dictionary)]
             done = subprocess.run(command, capture_output=True, text=True)
             if done.returncode != 0:
@@ -1019,6 +1114,8 @@ class SystemSimulation:
 
     def start(self) -> "SystemSimulation":
         self.log_dir.mkdir(parents=True, exist_ok=True)
+        for warning in wire_mismatch(built_dictionaries(self.directory, self.description), self.description["links"]):
+            print(f"fprime-wsts: warning: {warning}", file=sys.stderr)
         if self.gds:
             self.dictionary = self.merge_dictionaries()
         names = [element["name"] for element in self.description["elements"]]

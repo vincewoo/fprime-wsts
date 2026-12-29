@@ -166,7 +166,7 @@ tools come with the `pip install` below). On Ubuntu or Debian:
 In a virtual environment:
 
 ```bash
-pip install "fprime-wsts[fprime] @ https://github.com/vincewoo/fprime-wsts/archive/refs/heads/main.tar.gz#subdirectory=python"
+pip install "fprime-wsts[fprime] @ https://github.com/vincewoo/fprime-wsts/archive/refs/tags/v0.2.0.tar.gz#subdirectory=python"
 ```
 
 Leave `[fprime]` out in an environment that has your project's F´ tools already.
@@ -368,7 +368,8 @@ D=examples/mission-sim/wsts/Mission; pytest tests/e2e -p fprime_wsts.pytest_plug
 ## Status
 
 Built and tested against F´ v4.4.2, on Linux. Flight projects on
-[F´ v4.3](docs/getting-started/installation.md#flight-software-on-f-v43) work too.
+[F´ v4.3](docs/getting-started/installation.md#flight-software-on-f-v43) work too, also in
+[one system with v4.4](docs/user-guide/systems.md#mixing-f-v43-and-v44).
 
 - **Working:** everything under [What you get](#what-you-get) but the repeatable runs, with
   multi-element systems with byte stream, datagram, GPIO and multi-drop bus links; 32-bit builds; a

@@ -239,3 +239,36 @@ def test_a_cmake_error_is_reported_with_its_message(tmp_path):
 """)
     lines = [line.strip() for line in builder.error_lines(log)]
     assert "No build root found for: /f/lib" in lines and not any("API.cmake" in line for line in lines)
+
+
+def test_an_element_on_another_release_is_built_with_its_own_tools(tmp_path, calls, capsys):
+    out = tmp_path / "System"
+    for name in ("cdh", "payload"):
+        overlay(out / name)
+    (out / "wsts-system.json").write_text(json.dumps({"system": "System", "ground": "cdh", "links": [], "elements": [
+        {"name": name, "directory": name} for name in ("cdh", "payload")]}))
+    venv = tmp_path / "venv-v4.3"
+    (venv / "bin").mkdir(parents=True)
+    own = venv / "bin" / "fprime-util"
+    # It finds the other tools on PATH: those of its own environment first
+    own.write_text(FAKE.replace('here.name + " "', 'here.name + " " + os.environ["PATH"].split(os.pathsep)[0] + " "'))
+    own.chmod(0o755)
+    assert main(["build", str(out), "-j", "2", "--tools", f"payload={venv}"]) == 0
+    assert sorted(calls()) == ["cdh build -j 2", "cdh generate",
+                               f"payload {venv}/bin build -j 2", f"payload {venv}/bin generate"]
+    for wrong in ("payload", f"radio={venv}"):
+        with pytest.raises(WstsError, match="expected ELEMENT=VENV"):
+            builder.build(out, quiet=True, tools=[wrong])
+    with pytest.raises(WstsError, match="no bin/fprime-util"):
+        builder.build(out, quiet=True, tools=[f"payload={tmp_path}"])
+
+
+def test_the_tools_of_another_release_are_explained(tmp_path):
+    (tmp_path / "wsts-report.json").write_text("{}")
+    (tmp_path / "settings.ini").write_text("[fprime]\nframework_path: ../fprime\n")
+    log = tmp_path / "build.log"
+    log.write_text("CMake Error at required.cmake:29 (message):\n"
+                   "  fpp-tools version incompatible. Found v3.4.0, expected v3.3.0.. Reinstall with:\n")
+    (remedy,) = builder.remedies(log, tmp_path)
+    assert "FPP tools 3.3.0, and those on PATH are 3.4.0" in remedy and "--tools <element>=" in remedy
+    assert f"{(tmp_path.parent / 'fprime').resolve()}/requirements.txt" in remedy
