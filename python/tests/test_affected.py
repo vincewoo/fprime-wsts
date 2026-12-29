@@ -37,7 +37,7 @@ def test_tests_run_themselves():
 
 def test_an_example_runs_what_reads_it():
     checks = affected.affected(["examples/mission/Payload/Top/topology.fpp"])
-    assert {"python", "core", "mission", "radio", "release-mission", "release-radio"} == set(checks)
+    assert {"python", "core", "mission", "radio", "release-mission", "release-radio", "release-devel"} == set(checks)
     # The generated reports are compared with what is generated, though they are Markdown
     assert "core" in affected.affected(["examples/mission-sim/wsts/Mission/cdh/wsts-report.md"])
 
@@ -48,14 +48,14 @@ def test_the_toolkit_runs_all_that_generates():
 
 def test_checks_of_several_files_add_up():
     assert affected.affected(["docs/design.md", "tests/e2e/test_cdh.py", "python/tests/mission.py"]) == [
-        "python", "mission", "release-mission"]
+        "python", "mission", "release-devel", "release-mission"]
 
 
 def test_every_check_is_a_job_of_ci():
     """A check that no job asks for would be left out of CI in silence"""
     text = (REPO / ".github" / "workflows" / "ci.yml").read_text()
     asked = set(re.findall(r"contains\(fromJSON\(needs\.changes\.outputs\.checks\), '([\w-]+)'\)", text))
-    assert asked == {"python", "core", "package", "release-core", "release-ref"}
+    assert asked == {"python", "core", "package", "release-core", "release-ref", "release-devel"}
     everything = affected.matrix(EVERYTHING), affected.matrix(EVERYTHING, "release-")
     for jobs, prefix in zip(everything, ("", "release-")):
         assert {prefix + job["system"] for job in jobs} | asked >= {c for c in EVERYTHING if c.startswith(prefix or "m")}

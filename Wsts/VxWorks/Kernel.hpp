@@ -36,6 +36,7 @@
 #include <thread>
 #include <vector>
 
+#include <Os/Task.hpp>
 #include <Wsts/Core/Activity.hpp>
 #include <Wsts/Core/Clock.hpp>
 
@@ -43,10 +44,6 @@
 #include <semLib.h>
 #include <taskLib.h>
 #include <wdLib.h>
-
-namespace Os {
-class Task;
-}
 
 namespace Wsts {
 namespace VxWorks {

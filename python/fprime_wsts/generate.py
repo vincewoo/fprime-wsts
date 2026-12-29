@@ -4058,16 +4058,21 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
             f"        ${{FPRIME_CURRENT_MODULE}}{top_module}",
             *[f"        {d}" for d in deployment_depends],
         ]
+    # After v4.4 the framework's Os implementations are selected when it compiles, for the whole build:
+    # a configuration module chooses them (Wsts/Os/Selection), and a deployment may not
+    os_for_build = not (settings.framework_path / "Os" / "Delegate.hpp").is_file()
     deployment_cmake += [
-        "    # The queue of the framework, counting the messages that are outstanding: how the",
-        "    # simulation knows that flight software has finished what a tick caused",
-        "    CHOOSES_IMPLEMENTATIONS",
-        "        Wsts_Os_Queue",
-        "        Wsts_Os_RawTime",
-        "        Wsts_Os_Task",
-        "    # The file system of the framework, with every path of flight software mapped into the",
-        "    # sandbox of the run: `files.sandbox` in the manifest, or the files directory of the run",
-        "        Wsts_Os_File",
+        *([] if os_for_build else [
+            "    # The queue of the framework, counting the messages that are outstanding: how the",
+            "    # simulation knows that flight software has finished what a tick caused",
+            "    CHOOSES_IMPLEMENTATIONS",
+            "        Wsts_Os_Queue",
+            "        Wsts_Os_RawTime",
+            "        Wsts_Os_Task",
+            "    # The file system of the framework, with every path of flight software mapped into the",
+            "    # sandbox of the run: `files.sandbox` in the manifest, or the files directory of the run",
+            "        Wsts_Os_File",
+        ]),
         ")",
         *(["# Flight topology code is compiled against the surrogates through this header",
            'target_compile_options(${FPRIME_CURRENT_MODULE} PRIVATE -include "${CMAKE_CURRENT_LIST_DIR}/WstsCompat.hpp")']
@@ -4258,6 +4263,10 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
             for d in module_dirs
         ],
         *after_modules,
+        *(["# The simulation's queue, tasks, raw time and file system in place of the framework's, for every",
+           "# module of this build: after the flight project's configuration, since the last choice counts",
+           f'add_fprime_subdirectory("${{CMAKE_CURRENT_LIST_DIR}}/{rel(TOOLKIT_ROOT / "Wsts" / "Os" / "Selection")}")']
+          if os_for_build else []),
         f'add_fprime_subdirectory("${{CMAKE_CURRENT_LIST_DIR}}/{deployment_path}")',
         "",
     ]

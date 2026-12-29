@@ -57,10 +57,12 @@ E2E = {
 }
 
 #: Each check, in the order to run them: the one that says something soonest first
-CHECKS = ["python", "core", *E2E, "package", "release-core", "release-ref", *(f"release-{name}" for name in E2E)]
+CHECKS = ["python", "core", *E2E, "package", "release-core", "release-ref", "release-devel",
+          *(f"release-{name}" for name in E2E)]
 #: Those that only CI runs: installed with pip from an archive, and the same on older F Prime releases:
-#: v4.3, and v4.1 and v4.2 with the framework's Ref in place of the examples (release-ref)
-CI_ONLY = {"package", "release-core", "release-ref", *(f"release-{name}" for name in E2E)}
+#: v4.3, and v4.1 and v4.2 with the framework's Ref in place of the examples (release-ref). And on its
+#: development branch (release-devel: the Mission system)
+CI_ONLY = {"package", "release-core", "release-ref", "release-devel", *(f"release-{name}" for name in E2E)}
 
 ALL = frozenset(CHECKS)
 RELEASE = {name for name in CHECKS if name.startswith("release-")}
@@ -79,7 +81,7 @@ RULES = [
     ("examples/README.md", set()),
     # Tests
     ("python/tests/*", {"python"}),
-    ("tests/e2e/*", {"mission", "release-mission"}),
+    ("tests/e2e/*", {"mission", "release-mission", "release-devel"}),
     ("tests/e2e-radio/*", {"radio", "release-radio"}),
     ("tests/e2e-multidrop/*", {"multidrop", "release-multidrop"}),
     ("tests/e2e-ref/*", {"release-ref"}),

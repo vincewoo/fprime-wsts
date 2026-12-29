@@ -85,6 +85,19 @@ def test_the_deployment_chooses_the_sandboxed_file_system(plain):
 
 
 @needs_fpp
+def test_a_framework_that_selects_as_it_compiles_gets_a_configuration_module(tmp_path, monkeypatch, plain):
+    """After v4.4 the framework has no Os/Delegate.hpp, and a deployment may not choose"""
+    is_file = Path.is_file
+    monkeypatch.setattr(Path, "is_file", lambda self: self.parts[-2:] != ("Os", "Delegate.hpp") and is_file(self))
+    output = generate(MISSION, element_manifest("cdh", files=None), tmp_path / "out").output
+    assert "CHOOSES_IMPLEMENTATIONS" not in (output / "Cdh" / "CMakeLists.txt").read_text()
+    added = [line for line in (output / "CMakeLists.txt").read_text().splitlines() if line.startswith("add_fprime_subdirectory(")]
+    # Last but for the deployment: the last choice counts
+    assert [i for i, line in enumerate(added) if "Wsts/Os/Selection" in line] == [len(added) - 2]
+    assert "Wsts/Os/Selection" not in (plain.output / "CMakeLists.txt").read_text()
+
+
+@needs_fpp
 def test_the_report_carries_the_sandbox(sandboxed, plain):
     assert sandboxed.report["files"] == {"sandbox": "./wsts-files"}
     assert "Sandbox of the files of flight software" in (sandboxed.output / "wsts-report.md").read_text()

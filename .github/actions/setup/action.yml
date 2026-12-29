@@ -10,4 +10,6 @@ runs:
 
     - name: Install F Prime tools and fprime-wsts
       shell: bash
-      run: pip install -r lib/fprime/requirements.txt -e './python[mcp]' pytest pytest-xdist jsonschema
+      # fprime-fpp-python reads FPP models from F Prime's next release on: python/tests/test_fpp_native.py
+      # compares what it gives with fpp-to-json
+      run: pip install -r lib/fprime/requirements.txt -e './python[mcp]' pytest pytest-xdist jsonschema fprime-fpp-python==4.0.1

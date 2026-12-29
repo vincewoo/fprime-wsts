@@ -1,9 +1,9 @@
-name: Set up an older F Prime release and fprime-wsts
+name: Set up another F Prime release and fprime-wsts
 description: A copy of the checkout on that release in $COPY, with the release's tools installed
 
 inputs:
   release:
-    description: The tag of the F Prime release
+    description: The tag of the F Prime release, or devel
     default: v4.3.0
 
 runs:

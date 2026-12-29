@@ -9,7 +9,8 @@ wrapped here for the tests, and only for them. An answer is found by everything 
 - the names of the files given, in their order,
 - the content of these files, of what they include, and for `depend` of every file in the
   location file, since it follows definitions into them,
-- the wrapper's own source and `fpp.py`, which turns the tools' output into a `Model`.
+- the wrapper's own source, `fpp.py`, which turns the tools' output into a `Model`, and `fpp_native.py`,
+  which does it with FPP's Python bindings, and the version of these.
 
 A change to any of them is another key, so that the tools run again. Failures are not kept.
 Temporary directories are taken out of names and content before the comparison and put back
@@ -21,6 +22,7 @@ for elsewhere, `=off` to run the tools every time). It is safe to delete.
 
 import fcntl
 import hashlib
+import importlib.metadata
 import io
 import os
 import pickle
@@ -29,7 +31,7 @@ import shutil
 import time
 from pathlib import Path
 
-from fprime_wsts import fpp
+from fprime_wsts import fpp, fpp_native
 
 #: Longest an answer is kept that no test has asked for
 KEEP_DAYS = 14
@@ -55,6 +57,10 @@ def tools_identity():
     for file in sorted(directory.iterdir()):
         if file.is_file():
             parts.append((file.name, hashlib.sha256(file.read_bytes()).hexdigest()))
+    try:
+        parts.append(("fprime-fpp-python", importlib.metadata.version("fprime-fpp-python")))
+    except importlib.metadata.PackageNotFoundError:
+        pass
     return repr(parts)
 
 
@@ -112,7 +118,7 @@ class Cache:
     def __init__(self, directory: Path, tools: str):
         self.directory = directory
         self.launchers = {tool: shutil.which(tool) for tool in ("fpp-locate-defs", "fpp-depend", "fpp-check", "fpp-to-json")}
-        code = b"".join(Path(f).read_bytes() for f in (__file__, fpp.__file__))
+        code = b"".join(Path(f).read_bytes() for f in (__file__, fpp.__file__, fpp_native.__file__))
         self.base = hashlib.sha256(tools.encode() + code).hexdigest()
         self.hits = self.misses = 0
         directory.mkdir(parents=True, exist_ok=True)

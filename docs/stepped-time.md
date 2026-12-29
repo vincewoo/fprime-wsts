@@ -77,6 +77,11 @@ Implementations of the `Os` interfaces are chosen at link time
 writes the deployment's `CMakeLists.txt`, so it can choose its own without touching flight
 code or the framework.
 
+After v4.4 (F´'s development branch) they are selected when the framework is compiled, by a header
+per service, and a configuration module chooses them for the whole build; a deployment may not. The
+overlay then adds the toolkit's configuration module, `Wsts/Os/Selection`, after the flight
+project's, since the last choice counts.
+
 ## Design
 
 ### 1. Knowing when a tick is finished

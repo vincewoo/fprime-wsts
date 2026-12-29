@@ -1,9 +1,10 @@
 """Loading an F Prime project's FPP model.
 
 The model is obtained from the FPP tools themselves (fpp-locate-defs, fpp-depend,
-fpp-to-json) rather than from a build of the project. That makes the analysis
-independent of the platform the project targets: a VxWorks deployment can be analysed
-on a Linux host that could never configure its build.
+fpp-to-json, or FPP's Python package from FPP 4 on: fpp_native.py) rather than from a
+build of the project. That makes the analysis independent of the platform the project
+targets: a VxWorks deployment can be analysed on a Linux host that could never configure
+its build.
 """
 
 from __future__ import annotations
@@ -703,7 +704,8 @@ def locate_defs(work: Path, candidates: List[Path]) -> Dict[Tuple[str, str], Pat
         parts = line.split()
         # locate <kind...> <name> at "<path>"
         if len(parts) >= 5 and parts[0] == "locate" and parts[-2] == "at":
-            located[(" ".join(parts[1:-3]), parts[-3])] = (work / parts[-1].strip('"')).resolve()
+            # FPP 4 writes absolute names, with a dot in front
+            located[(" ".join(parts[1:-3]), parts[-3].lstrip("."))] = (work / parts[-1].strip('"')).resolve()
     return located
 
 
@@ -725,14 +727,31 @@ def check(work: Path, files: List[Path]) -> None:
 
 
 def analyze(work: Path, files: List[Path]) -> Model:
-    """Run fpp-to-json over `files` and build the model"""
+    """Have the FPP tools on PATH analyse `files` and build the model: with fpp-to-json, or from FPP 4 on,
+    whose fpp-to-json only says that it is no longer supported, through FPP's Python package"""
     out = work / "json"
     out.mkdir(parents=True, exist_ok=True)
-    _run("fpp-to-json", ["-d", str(out), *[str(f) for f in files]], work)
+    if shutil.which("fpp-to-json") is None and shutil.which("fpp-check") is not None:
+        return _analyze_natively(work, files)
+    try:
+        _run("fpp-to-json", ["-d", str(out), *[str(f) for f in files]], work)
+    except WstsError as error:
+        if "fpp-to-json is no longer supported" not in str(error):
+            raise
+        return _analyze_natively(work, files)
     ast = json.loads((out / "fpp-ast.json").read_text())["ast"]
     locations = json.loads((out / "fpp-loc-map.json").read_text())["locationMap"]
     analysis = json.loads((out / "fpp-analysis.json").read_text())["analysis"]
     return _build_model(ast, locations, analysis, files)
+
+
+def _analyze_natively(work: Path, files: List[Path]) -> Model:
+    from . import fpp_native  # here: it imports this module
+
+    try:
+        return fpp_native.analyze(files, work)
+    except WstsError as error:
+        raise WstsError(f"{error}\n\n{_version_hint}" if _version_hint else str(error)) from None
 
 
 # ----------------------------------------------------------------------

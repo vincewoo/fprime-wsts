@@ -22,8 +22,10 @@
 #endif
 
 // The POSIX raw time takes the source, as the clock it reads, since F Prime 4.4 (whose configuration
-// has OsSelection.hpp). In 4.3 it leaves the source out and reads CLOCK_REALTIME
-#if WSTS_HAS_RAWTIME_SOURCE && __has_include(<config/OsSelection.hpp>)
+// has OsSelection.hpp; after 4.4 the framework has Os/Interfaces/RawTimeInterface.hpp instead). In
+// 4.3 it leaves the source out and reads CLOCK_REALTIME
+#if WSTS_HAS_RAWTIME_SOURCE && \
+    (__has_include(<config/OsSelection.hpp>) || __has_include(<Os/Interfaces/RawTimeInterface.hpp>))
 #define WSTS_HAS_RAWTIME_CLOCK 1
 #else
 #define WSTS_HAS_RAWTIME_CLOCK 0

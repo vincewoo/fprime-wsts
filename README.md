@@ -370,7 +370,8 @@ D=examples/mission-sim/wsts/Mission; pytest tests/e2e -p fprime_wsts.pytest_plug
 
 Built and tested against F´ v4.4.2, on Linux. Flight projects on
 [F´ v4.1 to v4.3](docs/getting-started/installation.md#flight-software-on-f-v43) work too, those on v4.3 also in
-[one system with v4.4](docs/user-guide/systems.md#mixing-f-v43-and-v44).
+[one system with v4.4](docs/user-guide/systems.md#mixing-f-v43-and-v44). F´'s development branch works as well, ahead of
+its next release.
 
 - **Working:** everything under [What you get](#what-you-get) but the repeatable runs, with
   multi-element systems with byte stream, datagram, GPIO and multi-drop bus links; 32-bit builds; a
