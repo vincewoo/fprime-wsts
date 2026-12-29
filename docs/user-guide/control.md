@@ -25,6 +25,7 @@ flowchart LR
 | Action | `wstsControl` command | Python (`WstsBridge`) | Effect |
 |---|---|---|---|
 | `pause`, `resume` | `SIM_PAUSE`, `SIM_RESUME` | `pause()`, `resume()` | Stop / restart the simulation tick, and with it the flight rate groups |
+| `reboot` | `SIM_REBOOT` | `reboot()` | Power-cycle the computer: it goes down, and boots again after its boot time ([Reboots](reboots.md)) |
 | `step` | `SIM_STEP` | `step(5)` | Run for that many ticks, then pause again |
 | `set_stepped` | `SIM_SET_STEPPED` | `set_stepped(True)` | Stepped time: ticks are taken when the last one is finished |
 | `set_rate` | `SIM_SET_RATE` | `set_rate(2.0)` | Simulated time per wall-clock time (0.01–1000) |

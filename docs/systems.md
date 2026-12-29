@@ -530,7 +530,7 @@ The endpoint is an enumeration of the element's endpoints of the kind the comman
 (`WstsAdapted.<Deployment>ByteStreams`, `...GpioPins`, ...: [Endpoint
 commands](reference.md#endpoint-commands)), so the GDS offers only those, and a command is there
 only where the element has such an endpoint.
-| `SIM_PAUSE`, `SIM_RESUME` | `pause`, `resume` of that element |
+| `SIM_PAUSE`, `SIM_RESUME`, `SIM_REBOOT` | `pause`, `resume`, `reboot` of that element |
 
 ```text
 Host.wstsNodeB.FAULT_SET  busUart DROP BOTH 0 0 0

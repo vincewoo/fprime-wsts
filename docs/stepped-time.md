@@ -435,8 +435,10 @@ What it is **not**:
   system is stepped.
 - **One conductor at a time.** A client that steps a system that `run` conducts freely
   races it: pause the system first, then step it.
-- **An element restarted in the middle** comes back with its link counts at zero: the
-  other end then waits for messages that will not come, and the tick is reported stuck.
+- **An element killed and started by hand in the middle** comes back with its link counts at
+  zero: the other end then waits for messages that will not come, and the tick is reported
+  stuck. [`reboot`](user-guide/reboots.md) does it in step: between two instants, with both
+  ends of each link told.
 - **No common tick in a recording.** Each element records its own, at its own ticks;
   `--record-merged` puts them in one file without sorting them by time.
 - **Python device models** answer between instants, whenever their process gets to it,

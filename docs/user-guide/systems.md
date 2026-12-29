@@ -416,6 +416,7 @@ with WstsSystem("my-mission-sim/wsts/Mission") as system:
     system.pause(); system.resume(); system.set_rate(2.0)        # every element
     print(system.links_up(), system.status())
 
+    system.reboot("payload")            # power-cycle one computer; the others go on
     system.set_stepped(True)            # lockstep
     system.step(seconds=2.0)            # every element to the same simulated time, finished
     system.set_stepped(False); system.resume()
@@ -446,6 +447,8 @@ lockstep too, step the system in the background while they wait, as the `conduct
 - **Pausing one element** stops its rate groups while the others run: a good test of how
   the rest of the system reacts to a computer that has gone quiet. What it sends from
   other threads (events through a hub, for instance) still arrives.
+- **A computer that goes away and comes back** is a [reboot](reboots.md): the others keep running
+  without it, and find it again as their flight software would.
 - **Message boundaries are kept.** Each send is delivered whole to the other side, which a
   real UART or TCP stream does not guarantee, so missing framing does not show up. Give the link
   `merge_messages: true` to merge messages as TCP does ([Merging messages](../systems.md#merging-messages)):

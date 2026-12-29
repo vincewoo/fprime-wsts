@@ -93,6 +93,7 @@ they were. A single deployment with plants is handed over as a `WstsSystem` of o
 | `... was taken of another build` | The executable is not the one the snapshot was taken of (their SHA-256 differ): rebuild from the state it was taken at, or take a new snapshot |
 | `the restored run differs from the snapshotted one at tick T on E, bus record N` | Flight software was given something the journal does not hold. The message shows both records |
 | `a snapshot needs a run in stepped time`, `... keeps no journal` | Start the run with `--stepped --journal` |
+| `E has rebooted in this run, or is about to` | A journal replays in one process, from its first tick: a run can be snapshotted up to its first [reboot](reboots.md) only |
 | `plant 'P': the restored run differs from the snapshotted one at exchange N` | The plant gave other values than it did when the run was snapshotted: another plant file, other parameters, a plant that reads the host's clock or random numbers it does not seed, or compiled code built differently. The message shows both lines of its trace |
 | `the snapshot holds no trace of plant 'P'` | The snapshot was taken of a run without that plant. Restore it without plants (`WstsSystem(..., dynamics=False)`), or snapshot it again with the plant |
 

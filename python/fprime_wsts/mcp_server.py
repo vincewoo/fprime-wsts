@@ -791,9 +791,9 @@ class Session:
         before = bridge.status()
         self._touch(run)
         bridge.request("reboot", **({"cause": cause} if cause else {}))
-        if before.get("paused") and before.get("stepped"):
+        if before.get("paused") and before.get("lockstep"):
             return {"rebooting": name, "note": "the run is paused: the computer goes down, and boots again after its "
-                                               "boot time, once it is resumed or stepped"}
+                                               "boot time, once it is resumed"}
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             running = run.run_file()
