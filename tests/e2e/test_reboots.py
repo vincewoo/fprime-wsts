@@ -188,7 +188,8 @@ def test_a_single_deployment_reboots_in_the_middle_of_a_step(mission, tmp_path, 
 
 def test_the_run_command_reboots_and_says_so(mission, tmp_path):
     scenario = tmp_path / "scenario.jsonl"
-    scenario.write_text('{"tick": 40, "op": "reboot", "cause": "watchdog"}\n{"tick": 100, "op": "log", "text": "x"}\n')
+    scenario.write_text('{"tick": 40, "op": "reboot", "cause": "watchdog"}\n'
+                        '{"tick": 45, "op": "fault_set", "endpoint": "task:Payload.fpga", "kind": "slow", "arg": 3}\n')
     done = subprocess.run([sys.executable, "-m", "fprime_wsts.cli", "run", str(mission / "payload"), "--stepped",
                            "--json", "--auto-ports", "--duration", "6", "--log-dir", str(tmp_path / "logs"),
                            "--scenario", str(scenario), "--record", str(tmp_path / "record.jsonl")],
@@ -196,6 +197,7 @@ def test_the_run_command_reboots_and_says_so(mission, tmp_path):
     summary = json.loads(done.stdout)
     assert done.returncode == 0, done.stderr
     assert summary["sim_seconds"] == 6 and summary["final_status"]["scenario_state"] == "completed"
+    assert summary["final_status"]["active_faults"] == 1, "set while it was down"
     assert summary["boots"] == [{"boot": 1, "tick": 0}, {"boot": 2, "tick": 60, "cause": "watchdog"}]
 
 

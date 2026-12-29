@@ -4838,7 +4838,7 @@ TEST_F(CoreTest, ALaterBootGoesOnWhereTheRunIs) {
     ASSERT_TRUE(Boot::get().open(files.path, 1, ""));
     EXPECT_TRUE(Boot::get().supervised());
     ASSERT_TRUE(run(R"({"op": "set_rate", "rate": 2.5})"));
-    control.setTickPeriod(50000);
+    control.setTickPeriod(50000000);
     for (int i = 0; i < 7; i++) {
         control.onTick();
     }
@@ -4948,6 +4948,8 @@ TEST_F(CoreTest, AScenarioGoesOnAfterAReboot) {
              << R"({"tick": 5, "op": "inject_bytes", "endpoint": "uart", "text": "lost"})" << "\n"
              << R"({"tick": 6, "op": "gpio_force", "endpoint": "pin", "level": true})" << "\n"
              << R"({"tick": 7, "op": "fault_set", "endpoint": "i2c", "kind": "error", "arg": 2})" << "\n"
+             << R"({"tick": 7, "op": "fault_set", "endpoint": "uart", "kind": "delay", "arg": 2, "ticks": 2})" << "\n"
+             << R"({"tick": 7, "op": "fault_set", "endpoint": "task:late", "kind": "slow", "arg": 2, "ticks": 9})" << "\n"
              << R"({"tick": 12, "op": "inject_bytes", "endpoint": "uart", "text": "after"})" << "\n";
     }
     Control& control = Control::get();
@@ -4964,16 +4966,27 @@ TEST_F(CoreTest, AScenarioGoesOnAfterAReboot) {
     control.reset();
     Bus::get().bindByteStream("uart", [this](const Bytes& data) { received.push_back(data); });
     Bus::get().bindGpio("pin", [this](bool level) { edges.push_back(level); });
+    Bus::get().attachI2c("i2c", 0x68, &imu);
     ASSERT_TRUE(Boot::get().open(files.path, 2, "test"));
     control.resumeRun(10, false);
     control.resumeWorld();
     EXPECT_EQ(edges, std::vector<bool>{true}) << "set while it was down";
-    EXPECT_EQ(Bus::get().activeFaults(), 1u);
+    const std::vector<Wsts::Fault> faults = Bus::get().faults();
+    ASSERT_EQ(faults.size(), 2u) << "one would have worn off by now";
+    EXPECT_EQ(faults[1].endpoint, "task:late") << "a task that has not started yet";
+    EXPECT_EQ(faults[1].expireTick, 16u);
     EXPECT_EQ(control.status().scenarioState, Wsts::ScenarioState::RUNNING);
     for (int i = 0; i < 4; i++) {
         control.onTick();
     }
     EXPECT_EQ(received, std::vector<Bytes>{text("after")}) << "what was sent to nobody is lost";
+    EXPECT_EQ(control.status().scenarioState, Wsts::ScenarioState::COMPLETED);
+
+    // One that has nothing left to do completes with the first tick
+    ASSERT_TRUE(run(R"({"op": "scenario_start"})"));
+    bootAgain(files, 3, 40);
+    EXPECT_EQ(control.status().scenarioState, Wsts::ScenarioState::RUNNING);
+    control.onTick();
     EXPECT_EQ(control.status().scenarioState, Wsts::ScenarioState::COMPLETED);
     std::remove(path.c_str());
 }
@@ -4984,7 +4997,7 @@ TEST_F(CoreTest, FlightClockKeepsGoingOverARebootOrStartsAgain) {
     ASSERT_TRUE(Boot::get().open(files.path, 1, ""));
     control.setStepped(true);
     control.setEpoch(1000);
-    control.setTickPeriod(100000);
+    control.setTickPeriod(100000000);
     control.onTick();
     control.setFlightTimeNs(5000ull * 1000000000ull);  // flight software sets its clock at 0.1 s
     control.reset();

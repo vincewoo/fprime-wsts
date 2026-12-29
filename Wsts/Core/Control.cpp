@@ -379,7 +379,7 @@ void Control::restoreFault(const JsonObj& kept) {
     Fault fault;
     const std::uint64_t tick = m_tick.load();
     fault.expireTick = kept.unum("until");
-    if (!faultKindFromName(kept.str("kind"), fault.kind) || !faultDirFromName(kept.str("dir"), fault.dir) ||
+    if (!faultKindFromName(kept.str("kind"), fault.kind) || !faultDirFromName(kept.str("dir", "both"), fault.dir) ||
         (fault.expireTick != 0 && fault.expireTick <= tick)) {
         return;  // it wore off while the computer was down
     }
@@ -392,6 +392,7 @@ void Control::restoreFault(const JsonObj& kept) {
     JsonObj action = kept;
     action.remove("kept");
     action.remove("until");
+    action.remove("tick");
     action.setNum("ticks", static_cast<std::int64_t>(fault.expireTick != 0 ? fault.expireTick - tick : 0));
     this->recordAction(action);
 }
@@ -2079,6 +2080,11 @@ void Control::scenarioResume() {
             const std::string op = action.str("op");
             if (staysSet(op) || op == "fault_set" || op == "fault_clear") {
                 missed.push_back(action);
+                if (op == "fault_set" && action.num("ticks") > 0) {
+                    // It lasts from when it was due
+                    missed.back().setNum("until", static_cast<std::int64_t>(m_scenarioStartTick + m_steps[next].tick) +
+                                                      action.num("ticks"));
+                }
             }
             next++;
         }
@@ -2091,9 +2097,12 @@ void Control::scenarioResume() {
         page.scenarioStartTick.store(m_scenarioStartTick);
         page.scenarioNext.store(next);
         page.scenarioRunning.store(1);
+        m_scenarioFinishing = next >= m_steps.size();  // nothing left: completed with the first tick
     }
     for (const JsonObj& action : missed) {
-        if (!this->exec(action, error)) {
+        if (action.str("op") == "fault_set") {
+            this->restoreFault(action);  // on a task too, and those have not started yet
+        } else if (!this->exec(action, error)) {
             this->post(SimEvent::SCENARIO_ERROR, action.str("endpoint"), action.str("op") + ": " + error);
         }
     }

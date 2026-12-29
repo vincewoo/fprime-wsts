@@ -72,7 +72,8 @@ class Down:
     cause: str
     boot_ns: int  # the simulated time at which its start-up runs
     period_ns: int  # of its ticks
-    waiting: List[dict] = field(default_factory=list)  # what was set on it meanwhile (boots.STAYS_SET)
+    #: What was set on it meanwhile (boots.STAYS_SET), each with the time it was
+    waiting: List[Tuple[int, dict]] = field(default_factory=list)
 
 
 def _seconds_to_ns(seconds: float) -> int:
@@ -430,8 +431,13 @@ class Conductor:
         if actions:
             self.bridges[name].request("batch", actions="\n".join(
                 json.dumps(action, separators=(",", ":")) for action in actions))
-        for action in down.waiting:
+        for since, action in down.waiting:
             action = dict(action)
+            if action["op"] == "fault_set" and int(action.get("ticks", 0)) > 0:
+                # It lasts from when it was set
+                action["ticks"] = int(action["ticks"]) - (at // down.period_ns - since // down.period_ns)
+                if action["ticks"] <= 0:
+                    continue
             self.bridges[name].request(action.pop("op"), **action)
         if actions or down.waiting:
             self.refresh([name])
@@ -611,7 +617,7 @@ class Conductor:
             op = step.pop("op")
             if element in self.down:
                 if op in STAYS_SET:
-                    self.down[element].waiting.append({"op": op, **step})
+                    self.down[element].waiting.append((self.time_ns, {"op": op, **step}))
                 continue  # nobody there to send bytes to, or to reboot
             try:
                 self.bridges[element].request(op, **step)

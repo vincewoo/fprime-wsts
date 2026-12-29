@@ -1069,7 +1069,7 @@ class WstsSystem:
                 bridge.fault_clear("*")
             if self._conductor is not None:  # those that are down have the ones armed on them again when they boot
                 for down in self._conductor.down.values():
-                    down.waiting.append({"op": "fault_clear", "endpoint": "*"})
+                    down.waiting.append((0, {"op": "fault_clear", "endpoint": "*"}))
             return
         element, endpoint, _ = self.resolve(target)
         self[element].fault_clear(endpoint)
