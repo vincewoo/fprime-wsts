@@ -6,7 +6,7 @@ import json
 import pytest
 import yaml
 
-from fprime_wsts import manifest, system
+from fprime_wsts import boots, manifest, system
 from fprime_wsts.manifest import TOOLKIT_ROOT
 
 SCHEMAS = TOOLKIT_ROOT / "schemas"
@@ -38,6 +38,7 @@ def test_the_deployment_schema_has_the_keys_the_parser_accepts():
     assert keys(properties["files"]) == manifest.FILES_KEYS
     assert keys(properties["host"]) == manifest.HOST_KEYS
     assert keys(properties["time"]) == manifest.TIME_KEYS
+    assert keys(properties["reboot"]) == manifest.REBOOT_KEYS == set(boots.DEFAULTS)
     assert keys(properties["ground_relay"]) == manifest.GROUND_RELAY_KEYS
     assert keys(properties["ground_relay"]["properties"]["passes"]["oneOf"][1]) == manifest.GROUND_PASS_KEYS
     assert set(properties["time"]["properties"]["mode"]["enum"]) <= set(manifest.TIME_MODES)

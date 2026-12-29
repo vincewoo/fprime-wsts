@@ -151,8 +151,47 @@ void LinkGpio::deliver(const Bytes& data) {
     Bus::get().gpioSetInput(m_endpoint, data.at(0) != 0, "link");
 }
 
+bool LinkGpio::peerDown(bool down, std::chrono::milliseconds limit) {
+    // The connection says so: it ends once everything the other end had sent has been read
+    const auto until = std::chrono::steady_clock::now() + limit;
+    while (m_running.load() && m_up.load() == down) {
+        if (std::chrono::steady_clock::now() >= until) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    bool wentLow = false;
+    LinkStamp low;
+    {
+        std::lock_guard<std::mutex> lock(m_sendMutex);
+        m_peerDown.store(down);
+        if (down) {
+            m_outbox.clear();
+            m_sent = 0;
+            m_inbox.restart();
+            // A pin of a computer without power drives nothing: this end reads it as low
+            wentLow = m_received.exchange(false);
+            low.timeNs = Control::get().sendTimeNs();
+        }
+    }
+    if (wentLow && Control::get().lockstep()) {
+        m_inbox.add(low, Bytes(1, 0));  // at the next tick, after what the other end had still sent
+    } else if (wentLow) {
+        this->deliver(Bytes(1, 0));
+    }
+    if (!down && m_level.load()) {
+        this->onWrite(true);  // the wire still has the level this end drives it to
+    }
+    return true;
+}
+
 void LinkGpio::onWrite(bool level) {
     std::lock_guard<std::mutex> lock(m_sendMutex);
+    m_level.store(level);
+    if (m_peerDown.load()) {
+        m_dropped++;
+        return;
+    }
     LinkStamp stamp;
     (void)m_timer.plan(LEVEL_MESSAGE, stamp);  // a wire has no transmit buffer to overflow
     if (this->writeMessage(stamp, level)) {
@@ -259,6 +298,7 @@ void LinkGpio::serve(int fd) {
         if (!this->readFully(fd, &payload, 1)) {
             break;
         }
+        m_received.store(payload != 0);
         m_inbox.put(stamp, Bytes(1, payload));
     }
 

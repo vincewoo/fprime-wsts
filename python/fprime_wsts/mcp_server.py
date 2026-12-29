@@ -31,6 +31,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from . import boots
 from .fpp import WstsError
 
 #: What the server tells a client about itself, before any tool is called
@@ -461,8 +462,13 @@ class Session:
                 bridges = client.elements.values() if run.is_system else [client]
                 if not any(getattr(b, "_closed", False) for b in bridges):
                     return client
+                running = run.run_file() or {}
+                if run.is_system and (running.get("boots") or running.get("down")):
+                    return client  # an element rebooted: WstsSystem takes up its connection again
                 run.disconnect()
             running = run.run_file()
+            if running is not None and running.get("down") is True:
+                raise WstsError(f"{run.name} is down: it is rebooting")
             if running is None:
                 raise WstsError(f"{run.name} is not running ({run.state()}): start it with run_start"
                                 + (f"; it ended: {self._ending(run)}" if run.summary else ""))
@@ -487,7 +493,7 @@ class Session:
         name = run.element(element)
         if name not in client.elements:
             raise WstsError(f"element '{name}' of {run.name} has no bridge (bridge: none)")
-        return client.elements[name]
+        return client[name]
 
     def _bridges(self, run: Run, element: Optional[str]) -> Dict[str, Any]:
         """{element: bridge} for every element, or the one asked for"""
@@ -496,7 +502,8 @@ class Session:
             return {run.element(element): client}
         if element is not None:
             return {run.element(element): self._bridge(run, element)}
-        return dict(client.elements)
+        down = client.down()
+        return {name: client[name] for name in client.elements if name not in down}
 
     def _gds(self, run: Run) -> GdsLink:
         with self._lock:
@@ -732,6 +739,8 @@ class Session:
                 except BridgeError:
                     pass  # a deployment built with an older toolkit
             found[name] = status
+        if run.is_system and element is None:
+            found.update({name: {"down": True} for name in self._client(run).down()})
         return {"run": run.name, "state": run.state(),
                 **({"elements": found} if run.is_system else {"status": next(iter(found.values()))})}
 
@@ -773,6 +782,29 @@ class Session:
         for bridge in self._bridges(run, element).values():
             bridge.wait_quiescent(timeout)
         return {"quiescent": True, "status": self._brief(run, element)}
+
+    def reboot(self, target: Optional[str] = None, element: Optional[str] = None, cause: Optional[str] = None,
+               timeout: float = 60.0) -> dict:
+        run = self.run(target)
+        bridge = self._bridge(run, element)
+        name = run.element(element)
+        before = bridge.status()
+        self._touch(run)
+        bridge.request("reboot", **({"cause": cause} if cause else {}))
+        if before.get("paused") and before.get("lockstep"):
+            return {"rebooting": name, "note": "the run is paused: the computer goes down, and boots again after its "
+                                               "boot time, once it is resumed"}
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            running = run.run_file()
+            if running is None:
+                raise WstsError(f"{run.name} ended while {name} was rebooting: see tail_log")
+            boot = running.get("boots", {}).get(name, 1) if run.is_system else running.get("boot", 1)
+            down = name in running.get("down", []) if run.is_system else running.get("down")
+            if int(boot) > int(before.get("boot", 1)) and not down:
+                return {"rebooted": name, "boot": int(boot), "status": self._brief(run, element)}
+            time.sleep(0.05)
+        raise WstsError(f"{name} did not boot again within {timeout:g} s: see tail_log")
 
     def _fault_target(self, run: Run, endpoint: str, element: Optional[str], direction: str):
         """(bridge, endpoint, direction): a link name or "<element>.<endpoint>" on a system"""
@@ -1021,6 +1053,7 @@ class Session:
             if log == "gds" and run.is_system and element is None:
                 element = run.ground
             path = run.element_log_dir(element) / self.LOGS[log]
+            path = (boots.files(path) or [path])[-1]  # of the latest boot
         else:
             raise WstsError(f"log is one of {', '.join([*self.LOGS, 'run'])}")
         if not path.is_file():
@@ -1039,6 +1072,7 @@ class Session:
         found = {}
         for name in names:
             log = run.element_log_dir(name if run.is_system else None) / "sim.log"
+            log = (boots.files(log) or [log])[-1]
             if not log.is_file():
                 found[name] = None
                 continue
@@ -1140,6 +1174,12 @@ def _tools(session: Session) -> List[Callable]:
         error names the queues that still hold work."""
         return s.wait_quiescent(run, element, timeout)
 
+    def reboot(run: Optional[str] = None, element: Optional[str] = None, cause: Optional[str] = None) -> dict:
+        """Power-cycle a simulated computer (on a system, give element) and wait until it is up again. The
+        others go on without it. Its files stay; memory, queues and device registers are lost; faults that
+        are armed and values set from outside stay. cause: a text for the boot's event."""
+        return s.reboot(run, element, cause)
+
     def fault_set(endpoint: str, kind: str, arg: int = 0, count: int = 0, ticks: int = 0,
                   direction: str = "both", run: Optional[str] = None, element: Optional[str] = None) -> dict:
         """Arm a fault on a bus endpoint. kind: drop, corrupt, delay, duplicate, error, stuck,
@@ -1240,7 +1280,7 @@ def _tools(session: Session) -> List[Callable]:
 
     def tail_log(log: str = "sim", run: Optional[str] = None, element: Optional[str] = None,
                  lines: int = 60, grep: Optional[str] = None) -> dict:
-        """The end of a log: sim (the deployment's output), gds, models (Python device models), build, or
+        """The end of a log: sim (the deployment's output, of its latest boot), gds, models (Python device models), build, or
         run (what `fprime-wsts run` said, for a run started here). grep: keep matching lines only."""
         return s.tail_log(log, run, element, lines, grep)
 
@@ -1250,7 +1290,7 @@ def _tools(session: Session) -> List[Callable]:
         return s.last_assert(run, element)
 
     return [build, run_start, run_stop, runs_list, snapshot, status, pause, resume, set_rate, step, wait_quiescent,
-            fault_set, fault_clear, inject, gpio, register_set, raise_irq, model_set, scenario_run, action,
+            reboot, fault_set, fault_clear, inject, gpio, register_set, raise_irq, model_set, scenario_run, action,
             bus_records, dictionary, send_command, wait_event, recent_events, read_telemetry, tail_log,
             last_assert]
 

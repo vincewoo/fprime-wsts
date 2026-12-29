@@ -23,6 +23,7 @@ from . import flight_cmake
 from . import fpp
 from . import hostcheck
 from . import hostwait
+from . import boots
 from . import forward as forwarding
 from . import endpoint_cmd, model_cmd
 from . import model_tlm
@@ -2502,6 +2503,8 @@ def build_report(plan: Plan, model: fpp.Model, manifest: Manifest, libraries: Di
                  "tick_source": next(
             (s.instance.name for s in plan.substitutions if s.surrogate.name == "Wsts.SimTick"), "internal ticker"),
                  **({"time_source": time_source} if time_source else {})},
+        # Only what the manifest gives, so that reports of other deployments are unchanged
+        **({"reboot": manifest.reboot} if manifest.reboot else {}),
         "substitutions": substitutions,
         "kept_hardware_instances": plan.kept_hardware,
         # Only when there is one, so that reports of other deployments are unchanged: the flight
@@ -2716,6 +2719,18 @@ def render_time(time: dict) -> List[str]:
     return lines
 
 
+def render_reboot(given: dict) -> List[str]:
+    """The report's 'Reboots' section, when the manifest has one"""
+    how = boots.settings({"reboot": given})
+    ends = ("the run stops and reports it" if how["on_exit"] == "stop" else
+            f"the computer starts again, up to {how['max_boots']} times")
+    clock = "has kept going" if how["clock"] == "keeps" else "starts again at the epoch"
+    return ["## Reboots", "",
+            f"- The deployment ends by itself (an assert, a crash): {ends} (`reboot.on_exit`)",
+            f"- From going down to start-up: {how['boot_ms']:g} ms of simulated time (`reboot.boot_ms`)",
+            f"- Flight software's clock after a reboot {clock} (`reboot.clock`)", ""]
+
+
 def render_report(report: dict) -> str:
     lines = [
         f"# WSTS report: {report['topology']}",
@@ -2886,6 +2901,8 @@ def render_report(report: dict) -> str:
         lines += [f"- `{item}`" for item in items]
         lines.append("")
     lines += render_time(report["time"]) + [""]
+    if report.get("reboot"):
+        lines += render_reboot(report["reboot"])
     if report.get("skipped"):
         lines += ["## Left out: flight names this topology lacks", "",
                   "These manifest entries depend on a flight name that is not in this topology, and are not part of "

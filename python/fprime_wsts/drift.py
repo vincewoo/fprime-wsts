@@ -274,6 +274,10 @@ def diff_reports(old: dict, new: dict) -> List[dict]:
         changes.append(_change("time", "changed", "time_source",
                                f"{(ot.get('time_source') or {}).get('instance')} -> "
                                f"{(nt.get('time_source') or {}).get('instance')}"))
+    before, after = old.get("reboot", {}), new.get("reboot", {})
+    for key in sorted(set(before) | set(after)):
+        if before.get(key) != after.get(key):
+            changes.append(_change("reboot", "changed", key, f"{before.get(key)} -> {after.get(key)}"))
     changes += _compare("waits on the host",
                         {",".join(w.get("instances") or w.get("components") or []): ",".join(w.get("kinds", []))
                          for w in ot.get("waits_on_host", [])},
@@ -303,7 +307,7 @@ def diff_reports(old: dict, new: dict) -> List[dict]:
                         lambda v: "", decide_added=lambda k, v: "run check-host before building")
     covered = {"topology", "flight_toolchain", "bridge", "substitutions", "kept_hardware_instances", "models",
                "links", "skipped", "register_blocks", "simulators", "project_modules", "libraries", "stub_variants",
-               "testing_variants", "dictionary", "time", "capacity", "warnings", "fidelity_notes",
+               "testing_variants", "dictionary", "time", "reboot", "capacity", "warnings", "fidelity_notes",
                "host_requirements", "_dir"}
     for key in sorted((set(old) | set(new)) - covered):
         if old.get(key) != new.get(key):

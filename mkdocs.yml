@@ -127,6 +127,7 @@ nav:
       - Operating a Simulation:
           - Control and Fault Injection: user-guide/control.md
           - Scenarios, Recording and Replay: user-guide/scenarios.md
+          - Reboots: user-guide/reboots.md
           - Snapshots: user-guide/snapshots.md
           - Testing with pytest: user-guide/testing.md
       - Larger Projects:

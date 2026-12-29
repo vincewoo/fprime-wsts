@@ -31,6 +31,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from . import boots
 from .fpp import WstsError
 
 #: The stock models of `Wsts/Core/Models.hpp`, and what each gives flight software
@@ -256,6 +257,8 @@ def element_inventory(name: str, report: dict, traffic: Optional[Dict[str, dict]
             "removed": removed,
         },
         "time": {k: time.get(k) for k in ("mode", "tick_source", "time_source")},
+        # How it reboots, with the defaults (docs/user-guide/reboots.md)
+        "reboot": boots.settings(report),
         "waits_on_host": time.get("waits_on_host", []),
         "sets_clock": time.get("sets_clock", []),
         "capacity": report.get("capacity", {}),

@@ -21,6 +21,7 @@
 #include <map>
 #include <sstream>
 
+#include <Wsts/Core/Boot.hpp>
 #include <Wsts/Core/Bus.hpp>
 #include <Wsts/Core/Control.hpp>
 #include <Wsts/Core/GroundRelay.hpp>
@@ -337,12 +338,42 @@ class Bridge::Client : public std::enable_shared_from_this<Bridge::Client> {
             }
         } else if (op == "advance") {
             ok = this->advance(request, response, error);
+        } else if (op == "link_peer") {
+            // The conductor, or who runs the system: the computer at the other end of a link went
+            // down, or is up again (Boot.hpp)
+            const std::string name = request.str("link");
+            const std::string state = request.str("state");
+            LinkEnd* link = LinkRegistry::find(name);
+            if (link == nullptr || (state != "down" && state != "up")) {
+                ok = false;
+                error = link == nullptr ? "no link '" + name + "' in this element" : "state is down or up";
+            } else if (!link->peerDown(state == "down", std::chrono::seconds(10))) {
+                ok = false;
+                error = "link " + name + " did not go " + state + " within 10 s";
+            }
+        } else if (op == "power_off") {
+            Control::get().powerOff();  // the conductor, between two instants: no answer comes
         } else {
-            // In stepped time: between two ticks, and finished before the next one
-            Control::ActionGate gate;
-            // An action may run flight handlers on this thread (injected bytes, an interrupt)
-            Activity::Scope actionWork;
-            ok = Control::get().exec(request, error);
+            const bool reboot = (op == "reboot");
+            if (reboot) {
+                Control::get().holdPowerOff(true);  // until it is answered, below
+            }
+            {
+                // In stepped time: between two ticks, and finished before the next one
+                Control::ActionGate gate;
+                // An action may run flight handlers on this thread (injected bytes, an interrupt)
+                Activity::Scope actionWork;
+                ok = Control::get().exec(request, error);
+            }
+            if (reboot) {
+                response.setBool("ok", ok).setBool("supervised", Boot::get().supervised());
+                if (!ok) {
+                    response.set("error", error);
+                }
+                this->send(response);
+                Control::get().holdPowerOff(false);
+                return;
+            }
         }
         response.setBool("ok", ok);
         if (!ok) {

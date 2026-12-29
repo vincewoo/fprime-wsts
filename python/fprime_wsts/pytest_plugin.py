@@ -180,6 +180,8 @@ def wsts(request, wsts_simulation):
     bridge.subscribe()
     yield bridge
     try:
+        if bridge.lost:
+            bridge.reconnect()  # the deployment rebooted at the end of the test
         bridge.fault_clear("*")
         bridge.resume()
     finally:

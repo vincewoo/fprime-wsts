@@ -20,10 +20,12 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
 
+#include <Wsts/Core/Boot.hpp>
 #include <Wsts/Core/Bridge.hpp>
 #include <Wsts/Core/Bus.hpp>
 #include <Wsts/Core/Clock.hpp>
@@ -4790,6 +4792,364 @@ TEST_F(CoreTest, AnElementClientAppliesActionsThroughAnotherElementsBridge) {
     ASSERT_TRUE(bridge.start("tcp:0"));
     Wsts::ElementClient again("sensor", "tcp:" + std::to_string(bridge.port()));
     ASSERT_TRUE(again.request(query, answer, error)) << error;
+    bridge.stop();
+}
+
+// ----------------------------------------------------------------------
+// Reboots (Boot.hpp). Two boots of one computer, one after the other, in this process: reset() is
+// the power going, and what the next one takes over comes from the files alone
+// ----------------------------------------------------------------------
+
+namespace {
+using Wsts::Boot;
+
+struct BootFiles {
+    BootFiles() : path(tempFile("boot.state")) { this->remove(); }
+    ~BootFiles() { this->remove(); }
+    void remove() {
+        std::remove(path.c_str());
+        std::remove((path + ".kept").c_str());
+    }
+    std::string path;
+};
+
+//! What Runtime::start does for a later boot
+void bootAgain(const BootFiles& files, std::uint64_t number, std::uint64_t tick, bool clockEpoch = false) {
+    Control::get().reset();
+    ASSERT_TRUE(Boot::get().open(files.path, number, "test"));
+    Control::get().resumeRun(tick, clockEpoch);
+    Control::get().resumeWorld();
+}
+
+std::size_t keptLines(const BootFiles& files) {
+    std::ifstream file(files.path + ".kept");
+    std::string line;
+    std::size_t count = 0;
+    while (std::getline(file, line)) {
+        count++;
+    }
+    return count;
+}
+}  // namespace
+
+TEST_F(CoreTest, ALaterBootGoesOnWhereTheRunIs) {
+    BootFiles files;
+    Control& control = Control::get();
+    ASSERT_TRUE(Boot::get().open(files.path, 1, ""));
+    EXPECT_TRUE(Boot::get().supervised());
+    ASSERT_TRUE(run(R"({"op": "set_rate", "rate": 2.5})"));
+    control.setTickPeriod(50000000);
+    for (int i = 0; i < 7; i++) {
+        control.onTick();
+    }
+    ASSERT_TRUE(run(R"({"op": "reboot", "cause": "watchdog"})"));
+    EXPECT_EQ(control.status().reboot, "watchdog");
+    EXPECT_STREQ(Boot::get().page().rebootCause, "watchdog");
+    EXPECT_EQ(Boot::get().page().tick.load(), 7u);
+
+    bootAgain(files, 2, 27);
+    EXPECT_EQ(control.tick(), 27u);
+    EXPECT_EQ(control.status().boot, 2u);
+    EXPECT_TRUE(control.status().reboot.empty()) << "it has been done";
+    EXPECT_DOUBLE_EQ(control.status().rate, 2.5);
+    EXPECT_FALSE(control.paused());
+    control.onTick();
+    EXPECT_EQ(control.tick(), 28u);
+
+    // A pause outlives a reboot too
+    ASSERT_TRUE(run(R"({"op": "pause"})"));
+    bootAgain(files, 3, 40);
+    EXPECT_TRUE(control.paused());
+}
+
+TEST_F(CoreTest, ALaterBootTakesTheRestOfAStep) {
+    BootFiles files;
+    Control& control = Control::get();
+    ASSERT_TRUE(Boot::get().open(files.path, 1, ""));
+    control.setStepped(true);
+    ASSERT_TRUE(run(R"({"op": "pause"})"));
+    ASSERT_TRUE(run(R"({"op": "step", "ticks": 100})"));
+    bootAgain(files, 2, 60);
+    EXPECT_TRUE(control.stepped());
+    EXPECT_FALSE(control.paused()) << "forty more to take";
+    bootAgain(files, 3, 130);
+    EXPECT_TRUE(control.paused()) << "the step ended while the computer was down";
+    control.setStepped(false);
+}
+
+TEST_F(CoreTest, FaultsAndValuesSetFromOutsideOutliveAReboot) {
+    BootFiles files;
+    Bus& bus = Bus::get();
+    ASSERT_TRUE(Boot::get().open(files.path, 1, ""));
+    ASSERT_TRUE(run(R"({"op": "fault_set", "endpoint": "uart", "kind": "drop"})"));
+    ASSERT_TRUE(run(R"({"op": "fault_set", "endpoint": "i2c", "kind": "error", "arg": 3, "count": 5})"));
+    ASSERT_TRUE(run(R"({"op": "fault_set", "endpoint": "pin", "kind": "stuck", "ticks": 10})"));
+    ASSERT_TRUE(run(R"({"op": "gpio_force", "endpoint": "pin", "level": false})"));
+    ASSERT_TRUE(run(R"({"op": "gpio_force", "endpoint": "pin", "level": true})"));
+    ASSERT_TRUE(run(R"({"op": "i2c_reg_set", "endpoint": "i2c", "addr": 104, "reg": 9, "value": 66})"));
+    // What a plant gives comes again by itself
+    ASSERT_TRUE(run(R"({"op": "i2c_reg_set", "endpoint": "i2c", "addr": 104, "reg": 10, "value": 7, "via": "plant"})"));
+    std::uint8_t value = 0;
+    EXPECT_EQ(readRegister(9, value), 3);  // one of the five
+    ASSERT_TRUE(run(R"({"op": "fault_clear", "endpoint": "uart"})"));
+
+    // The device registers are those of a device that has just been switched on
+    Wsts::RegisterMapI2c fresh;
+    Control::get().reset();
+    bus.bindGpio("pin", [this](bool level) { edges.push_back(level); });
+    bus.attachI2c("i2c", 0x68, &fresh);
+    edges.clear();
+    ASSERT_TRUE(Boot::get().open(files.path, 2, "test"));
+    Control::get().resumeRun(20, false);
+    Control::get().resumeWorld();
+    std::vector<Wsts::Fault> faults = bus.faults();
+    ASSERT_EQ(faults.size(), 1u) << "one was cleared, and one has worn off";
+    EXPECT_EQ(faults[0].endpoint, "i2c");
+    EXPECT_EQ(faults[0].arg, 3u);
+    EXPECT_EQ(faults[0].count, 4u) << "as many as were left";
+    EXPECT_EQ(edges, std::vector<bool>{true}) << "the last level, once";
+    ASSERT_TRUE(run(R"({"op": "fault_clear", "endpoint": "*"})"));
+    EXPECT_EQ(readRegister(9, value), 0);
+    EXPECT_EQ(value, 66);
+    EXPECT_EQ(readRegister(10, value), 0);
+    EXPECT_EQ(value, 0);
+    EXPECT_EQ(Boot::get().takeKept().size(), 2u) << "and they are kept for the next boot";
+}
+
+TEST_F(CoreTest, WhatIsKeptIsNotKeptTwice) {
+    BootFiles files;
+    ASSERT_TRUE(Boot::get().open(files.path, 1, ""));
+    for (int i = 0; i < 3; i++) {
+        ASSERT_TRUE(run(R"({"op": "fault_set", "endpoint": "uart", "kind": "drop"})"));
+    }
+    ASSERT_TRUE(run(R"({"op": "fault_clear", "endpoint": "uart"})"));
+    ASSERT_TRUE(run(R"({"op": "fault_set", "endpoint": "i2c", "kind": "error", "arg": 1})"));  // the fourth
+    for (std::uint64_t boot = 2; boot < 6; boot++) {
+        // Its number starts again from 1 with each process: the old one must be gone
+        bootAgain(files, boot, 10 * boot);
+        EXPECT_EQ(Bus::get().faults().size(), 1u) << "boot " << boot;
+        EXPECT_EQ(keptLines(files), 1u) << "boot " << boot;
+    }
+    // A line cut off as the computer went down is passed over
+    {
+        std::ofstream file(files.path + ".kept", std::ios::app);
+        file << R"({"op": "gpio_force", "endpo)";
+    }
+    bootAgain(files, 6, 100);
+    EXPECT_EQ(Bus::get().faults().size(), 1u);
+}
+
+TEST_F(CoreTest, AScenarioGoesOnAfterAReboot) {
+    BootFiles files;
+    const std::string path = tempFile("reboot-scenario.jsonl");
+    {
+        std::ofstream file(path);
+        file << R"({"tick": 2, "op": "inject_bytes", "endpoint": "uart", "text": "before"})" << "\n"
+             << R"({"tick": 5, "op": "inject_bytes", "endpoint": "uart", "text": "lost"})" << "\n"
+             << R"({"tick": 6, "op": "gpio_force", "endpoint": "pin", "level": true})" << "\n"
+             << R"({"tick": 7, "op": "fault_set", "endpoint": "i2c", "kind": "error", "arg": 2})" << "\n"
+             << R"({"tick": 7, "op": "fault_set", "endpoint": "uart", "kind": "delay", "arg": 2, "ticks": 2})" << "\n"
+             << R"({"tick": 7, "op": "fault_set", "endpoint": "task:late", "kind": "slow", "arg": 2, "ticks": 9})" << "\n"
+             << R"({"tick": 12, "op": "inject_bytes", "endpoint": "uart", "text": "after"})" << "\n";
+    }
+    Control& control = Control::get();
+    ASSERT_TRUE(Boot::get().open(files.path, 1, ""));
+    ASSERT_TRUE(run(R"({"op": "scenario_load", "path": ")" + path + R"("})"));
+    ASSERT_TRUE(run(R"({"op": "scenario_start"})"));
+    for (int i = 0; i < 4; i++) {
+        control.onTick();
+    }
+    EXPECT_EQ(received, std::vector<Bytes>{text("before")});
+
+    received.clear();
+    edges.clear();
+    control.reset();
+    Bus::get().bindByteStream("uart", [this](const Bytes& data) { received.push_back(data); });
+    Bus::get().bindGpio("pin", [this](bool level) { edges.push_back(level); });
+    Bus::get().attachI2c("i2c", 0x68, &imu);
+    ASSERT_TRUE(Boot::get().open(files.path, 2, "test"));
+    control.resumeRun(10, false);
+    control.resumeWorld();
+    EXPECT_EQ(edges, std::vector<bool>{true}) << "set while it was down";
+    const std::vector<Wsts::Fault> faults = Bus::get().faults();
+    ASSERT_EQ(faults.size(), 2u) << "one would have worn off by now";
+    EXPECT_EQ(faults[1].endpoint, "task:late") << "a task that has not started yet";
+    EXPECT_EQ(faults[1].expireTick, 16u);
+    EXPECT_EQ(control.status().scenarioState, Wsts::ScenarioState::RUNNING);
+    for (int i = 0; i < 4; i++) {
+        control.onTick();
+    }
+    EXPECT_EQ(received, std::vector<Bytes>{text("after")}) << "what was sent to nobody is lost";
+    EXPECT_EQ(control.status().scenarioState, Wsts::ScenarioState::COMPLETED);
+
+    // One that has nothing left to do completes with the first tick
+    ASSERT_TRUE(run(R"({"op": "scenario_start"})"));
+    bootAgain(files, 3, 40);
+    EXPECT_EQ(control.status().scenarioState, Wsts::ScenarioState::RUNNING);
+    control.onTick();
+    EXPECT_EQ(control.status().scenarioState, Wsts::ScenarioState::COMPLETED);
+    std::remove(path.c_str());
+}
+
+TEST_F(CoreTest, FlightClockKeepsGoingOverARebootOrStartsAgain) {
+    BootFiles files;
+    Control& control = Control::get();
+    ASSERT_TRUE(Boot::get().open(files.path, 1, ""));
+    control.setStepped(true);
+    control.setEpoch(1000);
+    control.setTickPeriod(100000000);
+    control.onTick();
+    control.setFlightTimeNs(5000ull * 1000000000ull);  // flight software sets its clock at 0.1 s
+    control.reset();
+    ASSERT_TRUE(Boot::get().open(files.path, 2, "test"));
+    control.setEpoch(1000);
+    control.resumeRun(21, false);
+    EXPECT_EQ(control.flightTimeNs(), 5002ull * 1000000000ull) << "two seconds later";
+    control.reset();
+    ASSERT_TRUE(Boot::get().open(files.path, 3, "test"));
+    control.setEpoch(1000);
+    control.resumeRun(41, true);
+    EXPECT_EQ(control.flightTimeNs(), 1000ull * 1000000000ull);
+    control.setStepped(false);
+}
+
+TEST_F(CoreTest, WithoutASupervisorNothingIsKept) {
+    ASSERT_TRUE(run(R"({"op": "gpio_force", "endpoint": "pin", "level": true})"));
+    EXPECT_FALSE(Boot::get().supervised());
+    EXPECT_TRUE(Boot::get().takeKept().empty());
+    std::string error;
+    EXPECT_FALSE(Boot::get().open("/nonexistent/boot.state", 1, ""));
+    EXPECT_FALSE(Boot::get().supervised());
+}
+
+// The other computer of a link goes down, and comes back (LinkEnd::peerDown): both counts start
+// again, and what is sent meanwhile is lost
+TEST_F(CoreTest, AStreamLinkIsToldThatItsPeerWentDown) {
+    Control::get().setLockstep(true);
+    std::vector<Bytes> atA;
+    Bus::get().bindByteStream("linkA", [&](const Bytes& data) { atA.push_back(data); });
+    Bus::get().bindByteStream("linkB", [](const Bytes&) {});
+    const std::string path = tempFile("peer.sock");
+    Wsts::LinkByteStream a;
+    auto b = std::make_unique<Wsts::LinkByteStream>();
+    ASSERT_TRUE(a.set("endpoint", "linkA") && a.set("link", "x") && a.set("role", "listen") && a.set("address", path));
+    const auto connect = [&]() {
+        (void)(b->set("endpoint", "linkB") && b->set("link", "x") && b->set("role", "connect") && b->set("address", path));
+        Bus::get().attachByteStream("linkB", b.get());
+        b->start();
+    };
+    Bus::get().attachByteStream("linkA", &a);
+    a.start();
+    connect();
+    ASSERT_TRUE(eventually([&]() { return a.up() && b->up(); }));
+    EXPECT_FALSE(a.peerDown(true, std::chrono::milliseconds(20))) << "it is up";
+    (void)Bus::get().byteStreamSend("linkA", text("1"));
+    (void)Bus::get().byteStreamSend("linkB", text("2"));
+    ASSERT_TRUE(eventually([&]() { return a.received() == 1 && b->received() == 1; }));
+
+    b->stop();
+    Bus::get().detach("linkB");
+    ASSERT_TRUE(a.peerDown(true, std::chrono::seconds(5)));
+    EXPECT_EQ(a.sent(), 0u);
+    EXPECT_EQ(a.received(), 0u);
+    const std::uint64_t dropped = a.dropped();
+    (void)Bus::get().byteStreamSend("linkA", text("nobody there"));
+    EXPECT_EQ(a.dropped(), dropped + 1) << "in lockstep too, where a peer that has not come up yet is waited for";
+    EXPECT_FALSE(a.peerDown(false, std::chrono::milliseconds(20))) << "it is not back";
+
+    b = std::make_unique<Wsts::LinkByteStream>();
+    connect();
+    ASSERT_TRUE(a.peerDown(false, std::chrono::seconds(5)));
+    (void)Bus::get().byteStreamSend("linkA", text("3"));
+    ASSERT_TRUE(eventually([&]() { return b->received() == 1; }));
+    EXPECT_EQ(a.sent(), 1u);
+    a.stop();
+    b->stop();
+    Bus::get().detach("linkA");
+    Bus::get().detach("linkB");
+}
+
+TEST_F(CoreTest, AWireReadsLowWhileItsDriverIsDown) {
+    std::mutex mutex;
+    std::vector<bool> atB;
+    Bus::get().bindGpio("linkA", [](bool) {});
+    Bus::get().bindGpio("linkB", [&](bool level) {
+        std::lock_guard<std::mutex> lock(mutex);
+        atB.push_back(level);
+    });
+    const auto levels = [&]() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return atB;
+    };
+    const std::string path = tempFile("peer-gpio.sock");
+    const auto set = [&](Wsts::LinkGpio& end, const char* endpoint, const char* role) {
+        return end.set("endpoint", endpoint) && end.set("link", "sep") && end.set("role", role) && end.set("address", path);
+    };
+    Wsts::LinkGpio a;
+    Wsts::LinkGpio b;
+    ASSERT_TRUE(set(a, "linkA", "listen") && set(b, "linkB", "connect"));
+    Bus::get().attachGpio("linkA", &a);
+    Bus::get().attachGpio("linkB", &b);
+    a.start();
+    b.start();
+    ASSERT_TRUE(eventually([&]() { return a.up() && b.up(); }));
+    EXPECT_EQ(Bus::get().gpioWrite("linkA", true), 0);
+    ASSERT_TRUE(eventually([&]() { return levels().size() == 1; }));
+
+    a.stop();  // the computer that drives it
+    ASSERT_TRUE(b.peerDown(true, std::chrono::seconds(5)));
+    EXPECT_EQ(levels(), (std::vector<bool>{true, false}));
+    a.start();
+    ASSERT_TRUE(b.peerDown(false, std::chrono::seconds(5)));
+    EXPECT_EQ(levels().size(), 2u) << "low until flight software drives it again";
+
+    // The other way round: the end that stayed up still drives the wire when the reader is back
+    b.stop();
+    ASSERT_TRUE(a.peerDown(true, std::chrono::seconds(5)));
+    b.start();
+    ASSERT_TRUE(a.peerDown(false, std::chrono::seconds(5)));
+    ASSERT_TRUE(eventually([&]() { return levels().size() == 3; }));
+    EXPECT_TRUE(levels()[2]);
+    a.stop();
+    b.stop();
+    Bus::get().detach("linkA");
+    Bus::get().detach("linkB");
+}
+
+TEST_F(CoreTest, ADatagramLinkIsToldThatItsPeerWentDown) {
+    DatagramPair pair;
+    pair.a.start();
+    pair.b.start();
+    (void)Bus::get().byteStreamSend("linkA", text("1"));
+    (void)Bus::get().byteStreamSend("linkB", text("2"));
+    ASSERT_TRUE(eventually([&]() { return pair.sizeAtA() == 1 && pair.sizeAtB() == 1; }));
+    pair.b.stop();
+    ASSERT_TRUE(pair.a.peerDown(true, std::chrono::seconds(5)));
+    EXPECT_EQ(pair.a.sent(), 0u);
+    EXPECT_EQ(pair.a.received(), 0u);
+    (void)Bus::get().byteStreamSend("linkA", text("nobody there"));
+    EXPECT_EQ(pair.a.sent(), 0u);
+    pair.b.start();
+    ASSERT_TRUE(pair.a.peerDown(false, std::chrono::seconds(5)));
+    (void)Bus::get().byteStreamSend("linkA", text("3"));
+    ASSERT_TRUE(eventually([&]() { return pair.sizeAtB() == 2; }));
+    EXPECT_EQ(pair.atB[1], text("3"));
+}
+
+TEST_F(CoreTest, TheBridgeSaysWhetherSomeoneStartsTheComputerAgain) {
+    Wsts::Bridge& bridge = Wsts::Bridge::get();
+    ASSERT_TRUE(bridge.start("tcp:0"));
+    Wsts::ElementClient client("element", "tcp:" + std::to_string(bridge.port()));
+    JsonObj action;
+    JsonObj answer;
+    std::string error;
+    action.set("op", "reboot").set("cause", "x");
+    ASSERT_TRUE(client.request(action, answer, error)) << error;
+    EXPECT_FALSE(answer.flag("supervised", true));
+    action = JsonObj();
+    action.set("op", "link_peer").set("link", "ghost").set("state", "down");
+    EXPECT_FALSE(client.request(action, answer, error));
+    EXPECT_NE(error.find("no link 'ghost'"), std::string::npos) << error;
     bridge.stop();
 }
 

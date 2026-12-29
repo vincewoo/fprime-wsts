@@ -367,6 +367,9 @@ def test_a_system_is_paused_throughout_before_any_element_is_stopped(tmp_path, m
         def __init__(self, bridge, sim, name):
             self.bridge, self.sim, self.name = bridge, sim, name
 
+        def end_reboots(self):
+            pass
+
         def stop(self):
             events.append(("stop", self.name))
             return 0
@@ -506,6 +509,7 @@ def test_a_stepped_run_waits_for_the_tick_source_to_say_how_long_a_tick_is(tmp_p
 
     class Bridge:
         statuses = 0
+        lost = False
 
         def status(self):
             Bridge.statuses += 1

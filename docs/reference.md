@@ -171,6 +171,11 @@ time:
   journal: false                 # true: runs keep a journal (run --journal), to be snapshotted; needs mode: stepped
   highest_priority: low          # which task priority is the most urgent on the target, for the fault `slow`: low (0, as
                                  # on VxWorks) or high. Default: low with fprime-vxworks components or the vxworks shim
+reboot:                          # how the computer reboots (docs/user-guide/reboots.md); each key has this default
+  on_exit: stop                  # a crash stops the run; reboot: the computer starts again
+  boot_ms: 1000                  # simulated milliseconds from going down to the start-up of flight software
+  clock: keeps                   # flight software's clock has kept going; epoch: it starts again
+  max_boots: 10                  # with on_exit: reboot, crashes before the run stops and reports a boot loop
 
 catalogs: [wsts-catalog.yaml]    # project surrogate catalogs, searched before the built-in one
 sources:
@@ -921,6 +926,7 @@ Used identically by the bridge, scenario files and (through its commands) `Wsts.
 | `op` | Fields | Effect |
 |---|---|---|
 | `pause`, `resume` | | Stop / restart the simulation tick |
+| `reboot` | `cause`=`requested` | Power-cycle the computer: it goes down when the tick it is in is finished, and `fprime-wsts run` (or whoever started it) boots it again after `reboot.boot_ms`. See [Reboots](user-guide/reboots.md). `status` has `boot`, the number of this boot, and `reboot`, the cause, from the action until it is down |
 | `step` | `ticks`=1 | Run until the tick count is `ticks` higher, then pause (`SimPaused`). Exact from a paused simulation and from a scenario; `pause` or `resume` ends a step under way. `status` has `stepping`, the ticks still to go |
 | `set_stepped` | `stepped`=true, `lockstep` | Stepped time: a tick is taken when flight software has finished the last one, not when the wall clock says so; what a bridge client sends is applied between two ticks. `false` returns to real time. `status` has `stepped`, `sim_seconds`, `tick_period_ns`, `clock_offset_ns` (how far flight software has set its wall clock, in either mode) and, after a tick that did not finish, `stuck`. `lockstep: true` (an element of a system stepped as a whole): a tick is taken only when the system's conductor grants one (`advance`), and what links bring is held until the first tick after the simulated time it was sent at (what flight software sends while an action is applied, between two ticks, counts as sent at the next tick, which the action is recorded in); `step` is then refused. `lockstep: false` delivers what the links hold |
 | `set_rate` | `rate` (0.01–1000) | Simulated time per wall-clock time. In stepped time a limit, and 0 (the default there) is none |
@@ -1109,6 +1115,9 @@ lines starting with `#` are skipped.
 | `WSTS_STEP_LIMIT_MS` | Stepped time: wall-clock milliseconds a tick may take to finish before it is reported and the simulation pauses (default 10000) |
 | `WSTS_GROUND_ADDRESS` | `host:port` the [ground relay](#ground-relay) connects to. Set by `fprime-wsts run --gds`; without it the relay drops downlink |
 | `WSTS_GROUND_HOLD_TICK` | The ground relay reads nothing from the GDS up to this tick. Set by `fprime-wsts run --from` to the snapshot's tick |
+| `WSTS_BOOT_FILE` | Where the deployment keeps what its next boot takes over (and in `<file>.kept`), for who starts it again when it exits with code 86. Set by `fprime-wsts run`, as the next ones are; without it a deployment that reboots just exits |
+| `WSTS_BOOT`, `WSTS_BOOT_CAUSE`, `WSTS_START_TICK` | A later boot: its number, why, and the tick it joins the run at |
+| `WSTS_BOOT_CLOCK` | `epoch`: flight software's clock starts again with this boot (`reboot.clock`) |
 | `WSTS_START_PAUSED` | `1`: start paused. `fprime-wsts run` sets it for a deployment with `run.models`, and resumes once they are attached |
 | any in `run.env` or `--env` | Set by `fprime-wsts run` and the pytest plugin for the simulator components' phase code |
 | `WSTS_LINK_DIR` | Directory of the link sockets of a system. A stream link is `<link>.sock`; a datagram link binds `<link>.a.sock` at its `a` end and `<link>.b.sock` at its `b` end. Set by `fprime-wsts run`; without it links stay down |
@@ -1223,8 +1232,8 @@ sent to the element's bridge (`Wsts::ElementClient`, addresses from `WSTS_ELEMEN
 `MODEL_SET` (opcode 0x00, the model an enumeration of the element's models, only where it has
 some), the [endpoint commands](#endpoint-commands) with the endpoint an enumeration of the
 element's endpoints of the command's kind (each only where the element has one; the
-enumerations are named after the element's deployment), `SIM_PAUSE` (0x09) and `SIM_RESUME`
-(0x0A). Events: `Applied(commandName)` and `Failed(commandName, reason)`; a failure answers
+enumerations are named after the element's deployment), `SIM_PAUSE` (0x09), `SIM_RESUME`
+(0x0A) and `SIM_REBOOT` (0x0D). Events: `Applied(commandName)` and `Failed(commandName, reason)`; a failure answers
 `EXECUTION_ERROR`. Channels, published with `wstsControl`'s in real time only: `Reachable`,
 `Tick`, `SimSeconds`, `Paused`, `ActiveFaults`, `LinksUp`, and per bus endpoint of the element
 `<endpoint>_BytesOut`, `_BytesIn`, `_Errors`, `_Unanswered`. The report lists them under
@@ -1264,12 +1273,13 @@ Without `wstsControl` (`control: false`) there is no `wstsTlm`. The report's
 
 ## `Wsts.SimControl`
 
-Commands mirror the actions (see the README); `SIM_STEP` (`ticks`) is `step` and `SIM_SET_STEPPED` (`stepped`) is `set_stepped`; `REG_SET` (`endpoint`, `offset`, `value`,
+Commands mirror the actions (see the README); `SIM_STEP` (`ticks`) is `step`,
+`SIM_SET_STEPPED` (`stepped`) is `set_stepped` and `SIM_REBOOT` is `reboot`; `REG_SET` (`endpoint`, `offset`, `value`,
 both 64 bits) and `IRQ_RAISE` (`endpoint`, `number`) are those of the register kind. Events: `SimPaused`, `SimResumed`,
 `SimRateSet`, `FaultArmed`, `FaultTriggered` (first application of a fault only),
 `FaultExpired`, `FaultsCleared`, `Injected`, `ScenarioLoaded`, `ScenarioStarted`,
 `ScenarioCompleted`, `ScenarioStopped`, `ScenarioError`, `RecordStarted`,
-`RecordStopped`, `ActionFailed`, `SimLog`, `UnansweredTraffic` (`endpoint`, `kind`: `i2c`, `spi` or
+`RecordStopped`, `ActionFailed`, `SimLog`, `SimBooted` (`boot`, `cause`: at the start of every boot but the first), `UnansweredTraffic` (`endpoint`, `kind`: `i2c`, `spi` or
 `register`, `address`: the first access of flight software that nothing answered at that endpoint and
 address, once each; `unanswered` on the bridge's event stream, with the address in `a` and its high
 32 bits in `b`). Telemetry, once a second: `SimTicks`,

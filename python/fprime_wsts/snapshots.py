@@ -286,6 +286,15 @@ def _copy_element(log_dir: Path, target: Path, tick: int, status: dict, kind: st
     return snapshot
 
 
+def _refuse_rebooted(statuses: Dict[str, dict]) -> None:
+    """A journal is replayed by one process from its first tick on: it cannot go through a reboot"""
+    rebooted = [name for name, status in statuses.items()
+                if status.get("down") or status.get("reboot") or int(status.get("boot", 1)) > 1]
+    if rebooted:
+        raise SnapshotError(f"{', '.join(rebooted)} has rebooted in this run, or is about to: a run can be snapshotted "
+                            "up to its first reboot only (docs/user-guide/reboots.md)")
+
+
 def take(target, path, resume: Optional[bool] = None, timeout: float = 30.0) -> Snapshot:
     """Snapshot the run of a generated directory (or of a log directory): one deployment, or a
     whole system. The run is paused between two ticks for it; `resume` (default: whether it
@@ -306,6 +315,7 @@ def take(target, path, resume: Optional[bool] = None, timeout: float = 30.0) -> 
     conducted = bool(run.get("conducted"))  # a deployment with plants, in lockstep as a system of one
     with WstsBridge(run["bridge"], request_timeout=timeout) as sim:
         before = sim.status()
+        _refuse_rebooted({"the deployment": before})
         if not before.get("stepped") or (before.get("lockstep") and not conducted):
             raise SnapshotError("a snapshot needs a run in stepped time (fprime-wsts run --stepped --journal); "
                                 "an element of a system in lockstep is snapshotted with its system")
@@ -344,6 +354,7 @@ def _take_system(target: Path, log_dir: Path, run: dict, path: Path, resume: Opt
         element["bridge"] = run["elements"][element["name"]]
     with WstsSystem(description) as system:
         before = system.status()
+        _refuse_rebooted(before)
         if not all(status.get("lockstep") for status in before.values()):
             raise SnapshotError("a snapshot of a system needs it in lockstep (fprime-wsts run <system> --stepped "
                                 "--journal)")
@@ -354,6 +365,7 @@ def _take_system(target: Path, log_dir: Path, run: dict, path: Path, resume: Opt
         # The conductor takes the instant it is in, sees the pause and holds: wait until every
         # element stays where it is, with nothing outstanding
         settled = _wait_held(system, timeout)
+        _refuse_rebooted(settled)
         path.mkdir(parents=True)
         try:
             elements = {}

@@ -914,6 +914,8 @@ Built:
   base, with system scenarios.
 - **Snapshots** of a run in stepped time, and runs restored from them
   ([snapshots.md](snapshots.md)).
+- **Reboots** ([user-guide/reboots.md](user-guide/reboots.md)): a computer power-cycled in the
+  middle of a run, as a new process that joins at the current simulated time.
 - **Dynamics simulators** in the loop, in stepped time ([dynamics.md](dynamics.md)): plants in
   Python, FMUs, simulators in a process of their own, and NASA's 42.
 - **VxWorks API shim** ([vxworks-shim.md](vxworks-shim.md)): a POSIX-backed subset of the
@@ -931,6 +933,9 @@ Built:
 Not built:
 
 - **Big-endian builds.**
+- **Resets that leave devices powered, and power rails that switch single devices.** A
+  [reboot](user-guide/reboots.md) is a power cycle of a whole computer.
+- **Snapshots of a run that has rebooted.**
 - **DARTS coupling**, drafted in [darts.md](darts.md). The draft also covers what it needs that
   other simulations could use: batched samples, images, link latency and Monte Carlo
   campaigns.

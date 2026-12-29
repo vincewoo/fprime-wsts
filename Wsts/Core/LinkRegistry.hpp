@@ -14,6 +14,7 @@
 #ifndef WSTS_CORE_LINKREGISTRY_HPP
 #define WSTS_CORE_LINKREGISTRY_HPP
 
+#include <chrono>
 #include <cstdint>
 #include <string>
 
@@ -52,6 +53,12 @@ class LinkEnd {
         (void)use;
         return false;
     }
+
+    //! The computer at the other end went down (true): what it had sent has arrived when this
+    //! returns, nothing goes to it from here on, and both counts start again from 0, as they do at
+    //! its next boot. Or it is up again and connected (false). False if neither showed within
+    //! `limit`. Called between two ticks in lockstep.
+    virtual bool peerDown(bool down, std::chrono::milliseconds limit) = 0;
 
     //! This link as a stream link, or null for another transport
     virtual LinkByteStream* byteStream() { return nullptr; }

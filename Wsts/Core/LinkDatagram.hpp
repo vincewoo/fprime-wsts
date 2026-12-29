@@ -69,6 +69,7 @@ class LinkDatagram : public Model, public ByteStreamDevice, public Inbound, publ
     bool isUp() const override { return false; }
 
     const std::string& name() const override { return m_name; }
+    bool peerDown(bool down, std::chrono::milliseconds limit) override;
     bool use(LinkUse& use) const override;
 
   private:
@@ -97,7 +98,9 @@ class LinkDatagram : public Model, public ByteStreamDevice, public Inbound, publ
 
     std::thread m_thread;
     std::atomic<bool> m_running{false};
+    std::atomic<bool> m_peerDown{false};  //!< the other computer is down: what is sent is lost
     std::atomic<std::uint64_t> m_dropped{0};
+    std::atomic<std::uint64_t> m_drained{0};  //!< times nothing was there to read
     std::atomic<std::uint64_t> m_sent{0};
     std::mutex m_sendMutex;  //!< m_fd, sends to it, and m_outbox
     int m_fd = -1;

@@ -54,7 +54,7 @@ Commands for the simulation of the elements the GDS does not reach, sent to thei
 - `Host.busUart.BytesRecv`
 - `Host.busUart.BytesSent`
 
-**Added (WSTS):** 145
+**Added (WSTS):** 150
 - `Host.wstsControl.FAULT_CLEAR`
 - `Host.wstsControl.FAULT_SET`
 - `Host.wstsControl.GPIO_FORCE`
@@ -71,6 +71,7 @@ Commands for the simulation of the elements the GDS does not reach, sent to thei
 - `Host.wstsControl.SCENARIO_START`
 - `Host.wstsControl.SCENARIO_STOP`
 - `Host.wstsControl.SIM_PAUSE`
+- `Host.wstsControl.SIM_REBOOT`
 - `Host.wstsControl.SIM_RESUME`
 - `Host.wstsControl.SIM_SET_RATE`
 - `Host.wstsControl.SIM_SET_STEPPED`
@@ -87,6 +88,7 @@ Commands for the simulation of the elements the GDS does not reach, sent to thei
 - `Host.wstsNodeA.SIM_PAUSE`
 - `Host.wstsNodeA.SIM_RESUME`
 - `Host.wstsNodeA.FAULT_CLEAR_ALL`
+- `Host.wstsNodeA.SIM_REBOOT`
 - `Host.wstsNodeB.FAULT_SET`
 - `Host.wstsNodeB.FAULT_CLEAR`
 - `Host.wstsNodeB.INJECT_BYTES`
@@ -94,6 +96,7 @@ Commands for the simulation of the elements the GDS does not reach, sent to thei
 - `Host.wstsNodeB.SIM_PAUSE`
 - `Host.wstsNodeB.SIM_RESUME`
 - `Host.wstsNodeB.FAULT_CLEAR_ALL`
+- `Host.wstsNodeB.SIM_REBOOT`
 - `Host.wstsNodeC.FAULT_SET`
 - `Host.wstsNodeC.FAULT_CLEAR`
 - `Host.wstsNodeC.INJECT_BYTES`
@@ -101,6 +104,7 @@ Commands for the simulation of the elements the GDS does not reach, sent to thei
 - `Host.wstsNodeC.SIM_PAUSE`
 - `Host.wstsNodeC.SIM_RESUME`
 - `Host.wstsNodeC.FAULT_CLEAR_ALL`
+- `Host.wstsNodeC.SIM_REBOOT`
 - `Host.wstsControl.ActionFailed`
 - `Host.wstsControl.FaultArmed`
 - `Host.wstsControl.FaultExpired`
@@ -114,6 +118,7 @@ Commands for the simulation of the elements the GDS does not reach, sent to thei
 - `Host.wstsControl.ScenarioLoaded`
 - `Host.wstsControl.ScenarioStarted`
 - `Host.wstsControl.ScenarioStopped`
+- `Host.wstsControl.SimBooted`
 - `Host.wstsControl.SimLog`
 - `Host.wstsControl.SimPaused`
 - `Host.wstsControl.SimRateSet`

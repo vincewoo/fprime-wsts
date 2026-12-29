@@ -601,20 +601,38 @@ class Coupling:
             answer = int(answer, 0) if isinstance(answer, str) else int(answer)
         return input_value(mapping, answer)
 
-    def read_inputs(self) -> Dict[str, Any]:
-        """Read the inputs now, with a query each (sent together)"""
+    def without_power(self, name: str) -> Any:
+        """An input read from a computer that is down: a pin nobody drives is low, and what else the
+        plant was given keeps the value it had"""
+        mapping = self.inputs[name]
+        if "gpio" in mapping:
+            return input_value(mapping, False)
+        known = self.state["inputs"].get(name)
+        return known if known is not None else input_value(mapping, 0)
+
+    def restore_outputs(self, element: str) -> List[dict]:
+        """The actions that give a computer that has booted again what the plant's outputs are now. What was
+        sent to it as bytes while it was down is lost."""
+        return [{**output.last, "via": self.name} for output in self.outputs
+                if output.element == element and output.last is not None and output.target != "bytes"]
+
+    def read_inputs(self, down: Iterable[str] = ()) -> Dict[str, Any]:
+        """Read the inputs now, with a query each (sent together). `down`: elements without power"""
         pending = {}
+        values = {}
         for name in self.inputs:
             element, query = self.query(name)
+            if element in down:
+                values[name] = self.without_power(name)
+                continue
             field = "level" if query["op"] == "gpio_get" else "value"
             pending[name] = (element, field, self.bridges[element].submit(query.pop("op"), **query))
-        values = {}
         for name, (element, field, request) in pending.items():
             try:
                 values[name] = self.input_from(name, request.result()[field])
             except (BridgeError, WstsError) as error:
                 raise DynamicsError(f"plant '{self.name}': input '{name}' on element {element}: {error}") from None
-        return values
+        return {name: values[name] for name in self.inputs}
 
     def step(self, at_ns: int, inputs: Dict[str, Any]) -> Dict[str, List[dict]]:
         """Step the plant to `at_ns` with these inputs, and trace it. Returns the actions that

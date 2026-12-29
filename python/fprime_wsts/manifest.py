@@ -400,6 +400,8 @@ class Manifest:
     time_journal: bool = False
     # Where simulated time starts in stepped time, seconds since 1970; None: the default
     time_epoch: Optional[int] = None
+    # How the computer reboots: the keys of `reboot` that were given (boots.DEFAULTS has the rest)
+    reboot: Dict[str, object] = field(default_factory=dict)
     # Which number is the most urgent task priority on the target ("low", as on VxWorks, or "high"); None: from
     # what the deployment uses (generate.lowest_priority_first)
     highest_priority: Optional[str] = None
@@ -496,11 +498,16 @@ KNOWN_KEYS = {
     "project", "deployment", "topology", "topology_dir", "output", "substitute", "keep", "models", "control", "bridge", "tick_hz",
     "catalogs", "sources", "main", "cmake", "libraries", "fpp_exclude", "defines", "simulators", "devices",
     "clocks", "run", "host", "setup", "time", "shims", "files", "ids", "gpio_endpoints", "telemetry", "dynamics",
-    "ground_relay", "requires",
+    "ground_relay", "requires", "reboot",
 }
 #: Operating system APIs the toolkit implements for project code that calls them (`shims`)
 SHIMS = {"vxworks": "Wsts/VxWorks"}
 TIME_KEYS = {"mode", "epoch", "journal", "highest_priority"}
+#: Keys of `reboot` (docs/user-guide/reboots.md), and its choices, each with the default first
+REBOOT_KEYS = {"on_exit", "boot_ms", "clock", "max_boots"}
+REBOOT_ON_EXIT = ("stop", "reboot")
+REBOOT_CLOCKS = ("keeps", "epoch")
+MAX_BOOT_MS = 24 * 3600 * 1000
 #: Keys of `ground_relay`: the byte stream endpoint a Wsts::GroundRelay carries to the ground system
 GROUND_RELAY_KEYS = {"endpoint", "backlog", "model", "uplink_bps", "downlink_bps", "downlink_buffer", "passes"}
 #: Keys of `ground_relay.passes` given as a mapping: a periodic schedule, in seconds of simulated time
@@ -576,6 +583,36 @@ def _epoch(value, where: str) -> int:
     if not 0 < seconds < 2 ** 32:
         raise WstsError(f"{where}: time.epoch must be after 1970 and fit 32 bits of seconds (it is {value})")
     return seconds
+
+
+def _reboot(data: dict, where: str) -> Dict[str, object]:
+    """The `reboot` section: what was given, checked"""
+    given = data.get("reboot")
+    if given is None:
+        return {}
+    unknown = set(given) - REBOOT_KEYS if isinstance(given, dict) else {"(not a mapping)"}
+    if unknown:
+        raise WstsError(f"{where}: reboot: unknown key(s): {unknown_keys(unknown, REBOOT_KEYS)}")
+    found: Dict[str, object] = {}
+    for key, choices, meanings in (
+            ("on_exit", REBOOT_ON_EXIT, "'stop' (a crash ends the run) or 'reboot' (the computer starts again)"),
+            ("clock", REBOOT_CLOCKS, "'keeps' (flight software's clock has kept going) or 'epoch' (it starts again)")):
+        if given.get(key) is not None:
+            if given[key] not in choices:
+                raise WstsError(f"{where}: reboot.{key} must be {meanings}, not '{given[key]}'")
+            found[key] = given[key]
+    if given.get("boot_ms") is not None:
+        boot_ms = given["boot_ms"]
+        if isinstance(boot_ms, bool) or not isinstance(boot_ms, (int, float)) or not 0 <= boot_ms <= MAX_BOOT_MS:
+            raise WstsError(f"{where}: reboot.boot_ms must be milliseconds of simulated time, 0 to {MAX_BOOT_MS} (a day), "
+                            f"not '{boot_ms}'")
+        found["boot_ms"] = boot_ms
+    if given.get("max_boots") is not None:
+        most = given["max_boots"]
+        if isinstance(most, bool) or not isinstance(most, int) or most < 1:
+            raise WstsError(f"{where}: reboot.max_boots must be a whole number, at least 1, not '{most}'")
+        found["max_boots"] = most
+    return found
 
 
 def parse_connection(text: str, where: str) -> ConnectionSpec:
@@ -835,6 +872,7 @@ def parse_manifest(data: dict, path: Optional[Path] = None) -> Manifest:
     manifest.time_journal = _flag(time.get("journal", False), f"{where}: time.journal")
     if manifest.time_journal and manifest.time_mode != "stepped":
         raise WstsError(f"{where}: time.journal needs time.mode: stepped: a journal replays only in stepped time")
+    manifest.reboot = _reboot(data, where)
     manifest.tick_hz = _int(data.get("tick_hz", 10), f"{where}: tick_hz")
     manifest.catalogs = [str(c) for c in data.get("catalogs", [])]
     manifest.fpp_exclude = [str(g) for g in data.get("fpp_exclude", [])]

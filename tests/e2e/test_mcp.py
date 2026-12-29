@@ -89,3 +89,19 @@ def test_one_element_is_stepped(system_dir, wsts_system):
             await call("resume")
 
     drive(system_dir, script)
+
+
+def test_a_computer_is_rebooted_and_the_agent_goes_on(system_dir, wsts_system):
+    async def script(call):
+        before = (await call("status", element="payload"))["elements"]["payload"]["boot"]
+        done = await call("reboot", element="payload", cause="an agent")
+        assert done["rebooted"] == "payload" and done["boot"] == before + 1, done
+        status = (await call("status"))["elements"]
+        assert status["payload"]["boot"] == before + 1 and "tick" in status["cdh"]
+        assert (await call("gpio", endpoint="heaterPin", element="payload"))["level"] is False
+        log = await call("tail_log", element="payload", grep="an agent")
+        assert log["path"].endswith(f"payload/sim.boot{before + 1}.log") and log["lines"], log
+        found = await call("send_command", command="Payload.cmdDisp.CMD_NO_OP", timeout=T)
+        assert found["result"] == "completed", found
+
+    drive(system_dir, script)

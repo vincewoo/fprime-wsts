@@ -88,6 +88,9 @@ module Wsts {
       ticks: U32 @< Ticks to run for, counted from the current tick
     ) opcode 0x03
 
+    @ Power-cycle this simulated computer: it goes down when the tick is finished, and boots again
+    async command SIM_REBOOT opcode 0x05
+
     # ----------------------------------------------------------------------
     # Commands: fault injection
     # ----------------------------------------------------------------------
@@ -202,6 +205,11 @@ module Wsts {
     event SimRateSet(rate: string size 20) \
       severity activity high id 0x02 \
       format "Simulation time scale set to {}"
+
+    @ The simulated computer has booted again and joined the run at the current simulated time
+    event SimBooted(boot: U32, cause: string size 80) \
+      severity warning high id 0x03 \
+      format "Simulated computer booted again: boot {}, {}"
 
     event FaultArmed(faultId: U32, endpoint: string size 40, kind: string size 20, arg: U32) \
       severity activity high id 0x10 \

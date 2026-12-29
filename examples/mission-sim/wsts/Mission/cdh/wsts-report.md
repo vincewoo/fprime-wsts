@@ -60,7 +60,7 @@ F´ components that the simulation adds to the topology. They are not in the fli
 **Capacity used by the simulated topology:**
 
 - Command registration ports: 13 of 30 (`CmdDispatcherComponentCommandPorts`)
-- Opcodes: 54 of 80 (`CMD_DISPATCHER_DISPATCH_TABLE_SIZE` in `../../../config/CommandDispatcherImplCfg.hpp`)
+- Opcodes: 55 of 80 (`CMD_DISPATCHER_DISPATCH_TABLE_SIZE` in `../../../config/CommandDispatcherImplCfg.hpp`)
 - Parameters: 1 of 25 (`PRMDB_NUM_DB_ENTRIES` in `../../../../../lib/fprime/default/config/PrmDbImplCfg.hpp`)
 
 ## Simulation telemetry
@@ -89,7 +89,7 @@ F´ components that the simulation adds to the topology. They are not in the fli
 - `SensorLink.uart.BytesRecv`
 - `SensorLink.uart.BytesSent`
 
-**Added (WSTS):** 78
+**Added (WSTS):** 80
 - `Cdh.wstsControl.FAULT_CLEAR`
 - `Cdh.wstsControl.FAULT_SET`
 - `Cdh.wstsControl.GPIO_FORCE`
@@ -106,6 +106,7 @@ F´ components that the simulation adds to the topology. They are not in the fli
 - `Cdh.wstsControl.SCENARIO_START`
 - `Cdh.wstsControl.SCENARIO_STOP`
 - `Cdh.wstsControl.SIM_PAUSE`
+- `Cdh.wstsControl.SIM_REBOOT`
 - `Cdh.wstsControl.SIM_RESUME`
 - `Cdh.wstsControl.SIM_SET_RATE`
 - `Cdh.wstsControl.SIM_SET_STEPPED`
@@ -128,6 +129,7 @@ F´ components that the simulation adds to the topology. They are not in the fli
 - `Cdh.wstsControl.ScenarioLoaded`
 - `Cdh.wstsControl.ScenarioStarted`
 - `Cdh.wstsControl.ScenarioStopped`
+- `Cdh.wstsControl.SimBooted`
 - `Cdh.wstsControl.SimLog`
 - `Cdh.wstsControl.SimPaused`
 - `Cdh.wstsControl.SimRateSet`

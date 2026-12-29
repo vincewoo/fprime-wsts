@@ -313,6 +313,14 @@ def _bridges(directory: Path, element=None) -> dict:
     return found
 
 
+def _down(directory: Path, found: dict) -> tuple:
+    """The computers of a run that are down now: rebooting"""
+    from .runner import read_run_file
+
+    down = (read_run_file(directory) or {}).get("down", [])
+    return tuple(down) if isinstance(down, list) else tuple(found) if down else ()
+
+
 def _field(text: str):
     """NAME=VALUE of an action. The value is a JSON value where it reads as one (3, true,
     "0x10"), else text, in which \\n, \\r, \\t and \\xNN stand for those characters."""
@@ -333,11 +341,16 @@ def _field(text: str):
 SYSTEM_WIDE = ("pause", "resume", "set_rate", "status", "fault_clear")
 
 
-def _send(found: dict, op: str, fields: dict, timeout: float) -> dict:
+def _send(found: dict, op: str, fields: dict, timeout: float, down: tuple = ()) -> dict:
     from .bridge import BridgeError, WstsBridge
 
     answers = {}
     for name, address in found.items():
+        if name in down:
+            if op != "status" and len(found) == 1:
+                raise WstsError(f"{name} is down: it is rebooting")
+            answers[name] = {"down": True}
+            continue
         try:
             with WstsBridge(address, connect_timeout=timeout) as bridge:
                 answer = bridge.status() if op == "status" and not fields else bridge.request(op, **fields)
@@ -357,7 +370,7 @@ def cmd_ctl(args: argparse.Namespace) -> int:
     if len(found) > 1 and args.op not in SYSTEM_WIDE:
         raise WstsError(f"'{args.op}' goes to one element of a system: add --element with one of {', '.join(found)} "
                         f"(only {', '.join(SYSTEM_WIDE)} go to every element)")
-    answers = _send(found, args.op, fields, args.timeout)
+    answers = _send(found, args.op, fields, args.timeout, _down(Path(args.directory), found))
     print(json.dumps(answers if len(answers) > 1 else next(iter(answers.values())), indent=2))
     return 0
 
@@ -388,21 +401,29 @@ def render_traffic(traffic: dict) -> List[str]:
 def cmd_status(args: argparse.Namespace) -> int:
     """Where a running simulation is: tick, run state, faults, bus counters"""
     found = _bridges(Path(args.directory), args.element)
-    answers = _send(found, "status", {}, args.timeout)
+    down = _down(Path(args.directory), found)
+    answers = _send(found, "status", {}, args.timeout, down)
     if getattr(args, "bus", False):
         from .bridge import bus_traffic
 
-        for name, answer in _send(found, "bus_stats", {}, args.timeout).items():
+        for name, answer in _send(found, "bus_stats", {}, args.timeout, down).items():
+            if name in down:
+                continue
             answers[name]["bus_traffic"] = bus_traffic(answer)
     if args.json:
         print(json.dumps(answers if len(answers) > 1 else next(iter(answers.values())), indent=2))
         return 0
     for name, status in answers.items():
+        if name in down:
+            print(f"{name}: down, rebooting")
+            continue
         state = "paused" if status.get("paused") else "running"
         links = (f", links {status['links']} started, {status['links_up']} up" if status.get("links") else "")
         mode = ", lockstep" if status.get("lockstep") else ", stepped" if status.get("stepped") else ""
         print(f"{name}: {state} at tick {status.get('tick')} ({status.get('sim_seconds', 0):g} s){mode}, "
-              f"rate {status.get('rate')}{links}")
+              f"rate {status.get('rate')}{links}" + (f", boot {status['boot']}" if status.get("boot", 1) > 1 else ""))
+        if status.get("reboot"):
+            print(f"  about to reboot ({status['reboot']})")
         if status.get("stuck"):
             print(f"  stuck: {status['stuck']}")
         if status.get("turn_passed_on"):

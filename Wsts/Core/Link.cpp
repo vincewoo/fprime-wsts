@@ -221,8 +221,31 @@ void LinkByteStream::onBytes(const Bytes& tx, ByteSink& reply) {
     this->transmit(tx, stamp);
 }
 
+bool LinkByteStream::peerDown(bool down, std::chrono::milliseconds limit) {
+    // The connection says so: it ends once everything the other end had sent has been read
+    const auto until = std::chrono::steady_clock::now() + limit;
+    while (m_running.load() && m_up.load() == down) {
+        if (std::chrono::steady_clock::now() >= until) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    std::lock_guard<std::mutex> lock(m_sendMutex);
+    if (down) {
+        m_outbox.clear();
+        m_sent = 0;
+        m_inbox.restart();
+    }
+    m_peerDown.store(down);
+    return true;
+}
+
 void LinkByteStream::transmit(const Bytes& tx, const LinkStamp& stamp) {
     std::lock_guard<std::mutex> lock(m_sendMutex);
+    if (m_peerDown.load()) {
+        m_dropped++;
+        return;
+    }
     if (this->writeMessage(stamp, tx)) {
         m_sent++;
         return;

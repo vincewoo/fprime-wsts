@@ -435,6 +435,11 @@ std::uint32_t Bus::activeFaults() {
     return static_cast<std::uint32_t>(m_faults.size());
 }
 
+std::vector<Fault> Bus::faults() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_faults;
+}
+
 void Bus::expireFaults(std::uint64_t tick, std::vector<Fault>& expired) {
     std::lock_guard<std::mutex> lock(m_mutex);
     for (auto it = m_faults.begin(); it != m_faults.end();) {

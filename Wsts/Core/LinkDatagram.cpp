@@ -190,6 +190,28 @@ bool LinkDatagram::sendDatagram(const std::string& path, const LinkStamp& stamp,
     return sent == static_cast<ssize_t>(datagram.size());
 }
 
+bool LinkDatagram::peerDown(bool down, std::chrono::milliseconds limit) {
+    if (down) {
+        // No connection says that the other end is gone: read until nothing it had sent is left
+        const auto until = std::chrono::steady_clock::now() + limit;
+        const std::uint64_t seen = m_drained.load();
+        while (m_running.load() && m_drained.load() < seen + 2) {  // the first may have begun before
+            if (std::chrono::steady_clock::now() >= until) {
+                return false;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    std::lock_guard<std::mutex> lock(m_sendMutex);
+    if (down) {
+        m_outbox.clear();
+        m_sent = 0;
+        m_inbox.restart();
+    }
+    m_peerDown.store(down);
+    return true;
+}
+
 void LinkDatagram::flushOutbox() {
     std::lock_guard<std::mutex> lock(m_sendMutex);
     while (!m_outbox.empty()) {
@@ -214,6 +236,10 @@ void LinkDatagram::onBytes(const Bytes& tx, ByteSink& reply) {
     LinkStamp stamp;
     if (!m_timer.plan(tx.size(), stamp)) {
         return;  // no room in the transmit buffer: counted by the timer
+    }
+    if (m_peerDown.load()) {
+        m_dropped++;
+        return;
     }
     // An older message still waits for the peer's socket: this one goes behind it, so that
     // the order flight software sent them in is the order the peer reads them in
@@ -253,6 +279,7 @@ void LinkDatagram::run() {
             break;
         }
         if (ready <= 0) {
+            m_drained += ready == 0 ? 1 : 0;
             continue;
         }
         const ssize_t got = ::recvfrom(fd, buffer.data(), buffer.size(), MSG_DONTWAIT, nullptr, nullptr);

@@ -45,6 +45,7 @@ class JsonObj {
     JsonObj& setHex(const std::string& key, std::uint64_t value);
     JsonObj& setReal(const std::string& key, double value);
     JsonObj& setBool(const std::string& key, bool value);
+    void remove(const std::string& key) { (void)m_values.erase(key); }
 
   private:
     struct Value {

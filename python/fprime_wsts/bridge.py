@@ -24,6 +24,10 @@ class BridgeError(Exception):
     """The simulation rejected a request, or the bridge is not reachable"""
 
 
+class ConnectionLost(BridgeError):
+    """The simulation went away: it ended, crashed or is rebooting"""
+
+
 def _connect(address: str, timeout: float) -> socket.socket:
     deadline = time.monotonic() + timeout
     last: Optional[Exception] = None
@@ -197,6 +201,8 @@ class PendingRequest:
         finally:
             with self.bridge._responses_lock:
                 self.bridge._responses.pop(self._id, None)
+        if response.get("closed"):
+            raise ConnectionLost(f"the simulation closed the connection before it answered '{self.op}'")
         if not response.get("ok", False):
             raise BridgeError(response.get("error", f"'{self.op}' failed"))
         return response
@@ -208,9 +214,6 @@ class WstsBridge:
     def __init__(self, address: str = "tcp:50100", connect_timeout: float = 10.0, request_timeout: float = 5.0):
         self.address = address
         self.request_timeout = request_timeout
-        self._sock = _connect(address, connect_timeout)
-        self._sock.settimeout(None)
-        self._file = self._sock.makefile("r", encoding="utf-8", newline="\n")
         self._send_lock = threading.Lock()
         self._next_id = 1
         self._responses: Dict[int, "queue.Queue[dict]"] = {}
@@ -226,13 +229,78 @@ class WstsBridge:
         self._watchers: Dict[Tuple[str, str], Callable] = {}
         self._watched: "queue.Queue[Optional[Tuple[Callable, dict]]]" = queue.Queue()
         self._watcher: Optional[threading.Thread] = None
-        self._closed = False
-        self._reader = threading.Thread(target=self._read_loop, name="wsts-bridge", daemon=True)
-        self._reader.start()
+        self._attached: List[dict] = []  # what this client serves and listens to: asked for again after a reboot
+        self._subscribed = False
+        self._left = False  # closed by this client
+        self._open(connect_timeout)
 
     # ---- Connection ----
 
+    def _open(self, timeout: float) -> None:
+        self._sock = _connect(self.address, timeout)
+        self._sock.settimeout(None)
+        self._file = self._sock.makefile("r", encoding="utf-8", newline="\n")
+        self._closed = False
+        self._reader = threading.Thread(target=self._read_loop, args=(self._file,), name="wsts-bridge", daemon=True)
+        self._reader.start()
+
+    @property
+    def lost(self) -> bool:
+        """The simulation closed the connection: it ended, or is rebooting"""
+        return self._closed and not self._left
+
+    def reconnect(self, timeout: float = 10.0) -> None:
+        """Connect again to a simulation that has rebooted. What this client served (`serve_i2c`, ...) and
+        its subscription are taken up again."""
+        self._sock.close()
+        self._reader.join(5)
+        self._open(timeout)
+        for attached in self._attached:
+            self.request("attach", **attached)
+        if self._subscribed:
+            self.request("subscribe")
+
+    def reboot(self, cause: Optional[str] = None, wait: bool = True, timeout: float = 60.0) -> None:
+        """Power-cycle the simulated computer: it goes down when the tick it is in is finished, and boots
+        again after its boot time (`reboot.boot_ms` in the manifest). With `wait`, return once it has,
+        with this client connected to the new boot. In lockstep time stands still until it is stepped,
+        and nothing is waited for. A deployment nobody starts again (one not run by `fprime-wsts run`
+        or a test) just exits."""
+        before = self.status()
+        answer = self.request("reboot", **({"cause": cause} if cause else {}))
+        if not wait or before.get("lockstep") or not answer.get("supervised"):
+            return
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                if self._closed:
+                    self.reconnect(timeout=0.1)
+                if int(self.status().get("boot", 1)) > int(before.get("boot", 1)):
+                    return
+            except BridgeError:
+                pass
+            if time.monotonic() >= deadline:
+                raise BridgeError(f"the simulation at {self.address} did not boot again within {timeout:g} s")
+            time.sleep(0.02)
+
+    def link_peer(self, link: str, state: str, timeout: float = 12.0) -> None:
+        """Tell one end of a link that the computer at the other end went `down`, or is `up` again (who
+        reboots a computer does). Returns once everything it had sent has arrived, or it is connected."""
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                self.request("link_peer", timeout, link=link, state=state)
+                return
+            except ConnectionLost:
+                raise
+            except BridgeError as error:
+                # A computer that is starting may not have come to its links yet
+                if "no link" not in str(error) or time.monotonic() >= deadline:
+                    raise
+            time.sleep(0.02)
+
     def close(self) -> None:
+        self._left = True
         self._closed = True
         try:
             self._sock.shutdown(socket.SHUT_RDWR)
@@ -251,9 +319,9 @@ class WstsBridge:
         with self._send_lock:
             self._sock.sendall(data)
 
-    def _read_loop(self) -> None:
+    def _read_loop(self, file) -> None:
         try:
-            for line in self._file:
+            for line in file:
                 line = line.strip()
                 if not line:
                     continue
@@ -282,7 +350,12 @@ class WstsBridge:
             pass
         finally:
             self._closed = True
-            self._watched.put(None)
+            with self._responses_lock:
+                waiters = list(self._responses.values())
+            for waiter in waiters:
+                waiter.put({"closed": True})  # nothing more comes on this connection
+            if self._left:
+                self._watched.put(None)
             with self._events_changed:
                 self._events_changed.notify_all()
 
@@ -308,6 +381,10 @@ class WstsBridge:
             self._watcher = threading.Thread(target=self._watch_loop, name="wsts-models", daemon=True)
             self._watcher.start()
         self.subscribe()
+
+    def _attach(self, **fields) -> None:
+        self.request("attach", **fields)
+        self._attached.append(fields)
 
     def wait_closed(self, timeout: Optional[float] = None) -> bool:
         """Block until the simulation has closed the connection (it stopped). True if it has."""
@@ -378,11 +455,13 @@ class WstsBridge:
             waiter: "queue.Queue[dict]" = queue.Queue()
             self._responses[request_id] = waiter
         try:
+            if self._closed:
+                raise OSError("the connection is closed")
             self._send({"id": request_id, "op": op, **fields})
         except OSError as error:
             with self._responses_lock:
                 self._responses.pop(request_id, None)
-            raise BridgeError(f"cannot send '{op}' to the WSTS bridge at {self.address}: {error}") from None
+            raise ConnectionLost(f"cannot send '{op}' to the WSTS bridge at {self.address}: {error}") from None
         return PendingRequest(self, op, request_id, waiter)
 
     def status(self) -> dict:
@@ -587,6 +666,7 @@ class WstsBridge:
     def subscribe(self) -> None:
         """Start receiving bus records, executed actions and simulation events"""
         self.request("subscribe")
+        self._subscribed = True
 
     def events(self, clear: bool = False) -> List[dict]:
         """Everything received since subscribe(): bus records ("rec"), actions and sim events"""
@@ -632,12 +712,12 @@ class WstsBridge:
         `handler(write, read_length)` returns `(status, data)`; status 0 is success.
         """
         self._i2c[(endpoint, addr)] = handler
-        self.request("attach", endpoint=endpoint, kind="i2c", addr=addr)
+        self._attach(endpoint=endpoint, kind="i2c", addr=addr)
 
     def serve_spi(self, endpoint: str, handler: Callable[[bytes, int], Tuple[int, bytes]]) -> None:
         """Become the SPI device on an endpoint"""
         self._spi[endpoint] = handler
-        self.request("attach", endpoint=endpoint, kind="spi")
+        self._attach(endpoint=endpoint, kind="spi")
 
     def serve_register(self, endpoint: str, read_handler: Callable, write_handler: Optional[Callable] = None) -> None:
         """Become the register block on an endpoint, in place of any model there.
@@ -650,7 +730,7 @@ class WstsBridge:
         reader thread: do not call the bridge from inside one.
         """
         self._registers[endpoint] = (read_handler, write_handler)
-        self.request("attach", endpoint=endpoint, kind="register")
+        self._attach(endpoint=endpoint, kind="register")
 
     def serve_bytestream(self, endpoint: str, handler: Callable[[bytes], Optional[bytes]]) -> None:
         """Become the device on a byte stream endpoint: `handler(data)` is called with what
@@ -673,7 +753,7 @@ class WstsBridge:
         handler runs on this client's reader thread: do not call the bridge from inside one."""
         key = "any" if str(addr).lower() == "any" else int(addr)
         self._packets[(endpoint, key)] = handler
-        self.request("attach", endpoint=endpoint, kind="packet", addr=key)
+        self._attach(endpoint=endpoint, kind="packet", addr=key)
 
     def packets_sent(self, endpoint: str) -> List[bytes]:
         """Packets flight software has sent on a packet endpoint since subscribe(), whole"""
@@ -754,7 +834,7 @@ class WstsSystem:
 
     def close(self) -> None:
         if self._conductor is not None:
-            self._conductor.close()
+            self._conductor.close(boot=True)  # no computer stays down for want of a conductor
             self._conductor = None
         for bridge in self.elements.values():
             bridge.close()
@@ -767,10 +847,48 @@ class WstsSystem:
 
     def __getitem__(self, element: str) -> WstsBridge:
         try:
-            return self.elements[element]
+            bridge = self.elements[element]
         except KeyError:
             raise BridgeError(f"no element '{element}' with a bridge in system {self.name} "
                               f"(elements: {', '.join(self.elements)})") from None
+        if bridge.lost and self._reboots(element):
+            if element in self.down():
+                raise BridgeError(f"element '{element}' is down: it is rebooting")
+            bridge.reconnect()  # it has booted again: the same client goes on
+        return bridge
+
+    # ---- Reboots (docs/user-guide/reboots.md) ----
+
+    def _run_file(self) -> dict:
+        directory = self.description.get("log_dir") or self.description.get("directory")
+        return (_running(directory) if directory else None) or {}
+
+    def _reboots(self, element: str) -> bool:
+        found = self._run_file()
+        return element in found.get("down", []) or int(found.get("boots", {}).get(element, 1)) > 1
+
+    def down(self) -> List[str]:
+        """The elements that are down now: rebooting"""
+        return list(self._run_file().get("down", []))
+
+    def _up(self) -> List[WstsBridge]:
+        """The bridges of the elements that are not down"""
+        down = self.down() if any(bridge.lost for bridge in self.elements.values()) else []
+        return [self[name] for name in self.elements if name not in down]
+
+    def reboot(self, element: str, cause: Optional[str] = None, wait: bool = True, timeout: float = 60.0) -> None:
+        """Power-cycle one computer of the system: its process ends uncleanly, the others go on without
+        it for its boot time (`reboot.boot_ms`), and it boots again with the files it had. In real time
+        this returns once it has booted and its links are up (`wait`). In lockstep it goes down at the
+        next `step`, which also has to take its boot time before it is back."""
+        bridge = self[element]
+        lockstep = bridge.status().get("lockstep")
+        bridge.reboot(cause, wait=wait, timeout=timeout)
+        deadline = time.monotonic() + timeout
+        while wait and not lockstep and element in self.down():
+            if time.monotonic() >= deadline:
+                raise BridgeError(f"the links of element '{element}' did not come up within {timeout:g} s")
+            time.sleep(0.02)
 
     def __iter__(self):
         return iter(self.elements)
@@ -778,7 +896,9 @@ class WstsSystem:
     # ---- The whole system ----
 
     def status(self) -> Dict[str, dict]:
-        return {name: bridge.status() for name, bridge in self.elements.items()}
+        """Every element's status. One that is rebooting has {"down": True} and nothing else."""
+        down = self.down() if any(bridge.lost for bridge in self.elements.values()) else []
+        return {name: {"down": True} if name in down else self[name].status() for name in self.elements}
 
     def links_up(self) -> bool:
         """Every link end that has a connection is connected to its peer. A datagram link
@@ -794,17 +914,17 @@ class WstsSystem:
         """Pause every element. In real time the elements stop one after another, not at the
         same instant. In lockstep a conductor that runs freely (`fprime-wsts run --stepped`)
         stops at the end of the instant it is in."""
-        for bridge in self.elements.values():
+        for bridge in self._up():
             bridge.pause()
 
     def resume(self) -> None:
         """Resume every element. In lockstep time runs only while a conductor runs it: one that
         runs freely goes on; otherwise `step` it."""
-        for bridge in self.elements.values():
+        for bridge in self._up():
             bridge.resume()
 
     def set_rate(self, rate: float) -> None:
-        for bridge in self.elements.values():
+        for bridge in self._up():
             bridge.set_rate(rate)
 
     # ---- Lockstep: the system stepped as a whole ----
@@ -814,7 +934,7 @@ class WstsSystem:
         conductor grants one, and what links bring held until the tick after it was sent.
         Time then runs with `step`. False returns every element to real time; `pause()`
         before and `resume()` after, as for one element."""
-        for bridge in self.elements.values():
+        for bridge in self._up():
             bridge.set_stepped(stepped, lockstep=bool(stepped))
 
     def conductor(self):
@@ -945,8 +1065,11 @@ class WstsSystem:
     def fault_clear(self, target: str = "*") -> None:
         """Clear the faults on a link or "<element>.<endpoint>"; by default, all faults everywhere"""
         if target == "*":
-            for bridge in self.elements.values():
+            for bridge in self._up():
                 bridge.fault_clear("*")
+            if self._conductor is not None:  # those that are down have the ones armed on them again when they boot
+                for down in self._conductor.down.values():
+                    down.waiting.append((0, {"op": "fault_clear", "endpoint": "*"}))
             return
         element, endpoint, _ = self.resolve(target)
         self[element].fault_clear(endpoint)

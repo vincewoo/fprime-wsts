@@ -89,6 +89,7 @@ class LinkByteStream : public Model, public ByteStreamDevice, public Inbound, pu
     //! Send a message that has been given its times
     void transmit(const Bytes& tx, const LinkStamp& stamp);
     const std::string& name() const override { return m_name; }
+    bool peerDown(bool down, std::chrono::milliseconds limit) override;
     LinkByteStream* byteStream() override { return this; }
 
     //! Links started in this process, and how many of them have a connected peer (bridge
@@ -129,6 +130,7 @@ class LinkByteStream : public Model, public ByteStreamDevice, public Inbound, pu
 
     std::thread m_thread;
     std::atomic<bool> m_running{false};
+    std::atomic<bool> m_peerDown{false};  //!< the other computer is down: what is sent is lost
     std::atomic<bool> m_up{false};
     std::atomic<std::uint64_t> m_dropped{0};
     std::atomic<std::uint64_t> m_sent{0};

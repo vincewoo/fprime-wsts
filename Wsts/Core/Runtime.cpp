@@ -11,6 +11,7 @@
 #include <cstdlib>
 
 #include <Wsts/Core/Activity.hpp>
+#include <Wsts/Core/Boot.hpp>
 #include <Wsts/Core/Bridge.hpp>
 #include <Wsts/Core/Control.hpp>
 
@@ -39,17 +40,31 @@ void Runtime::start(const RuntimeConfig& config) {
         return;
     }
     Control& control = Control::get();
-    const std::string stepped = env("WSTS_STEPPED", "");
-    control.setStepped(stepped.empty() ? config.stepped : stepped == "1");
-    if (env("WSTS_LOCKSTEP", "") == "1") {
-        // An element of a system that is stepped as a whole: its ticks are the conductor's
-        control.setLockstep(true);
+    Boot& boot = Boot::get();
+    const std::string bootFile = env("WSTS_BOOT_FILE", "");
+    if (!bootFile.empty()) {
+        // Someone starts this deployment again when it reboots (Boot.hpp)
+        (void)boot.open(bootFile, std::strtoull(env("WSTS_BOOT", "1").c_str(), nullptr, 10),
+                        env("WSTS_BOOT_CAUSE", ""));
     }
+    const bool again = boot.number() > 1;
     const std::string epoch = env("WSTS_EPOCH", "");
     if (!epoch.empty() && std::atoll(epoch.c_str()) > 0) {
         control.setEpoch(static_cast<std::uint64_t>(std::atoll(epoch.c_str())));
     } else if (config.epoch != 0) {
         control.setEpoch(config.epoch);
+    }
+    if (again) {
+        // A later boot joins the run where that has got to, driven as it was
+        control.resumeRun(std::strtoull(env("WSTS_START_TICK", "0").c_str(), nullptr, 10),
+                          env("WSTS_BOOT_CLOCK", "") == "epoch");
+    } else {
+        const std::string stepped = env("WSTS_STEPPED", "");
+        control.setStepped(stepped.empty() ? config.stepped : stepped == "1");
+        if (env("WSTS_LOCKSTEP", "") == "1") {
+            // An element of a system that is stepped as a whole: its ticks are the conductor's
+            control.setLockstep(true);
+        }
     }
     if (control.stepped()) {
         // From here to the first tick the deployment's start-up code runs by itself: what
@@ -82,10 +97,17 @@ void Runtime::start(const RuntimeConfig& config) {
     if (!record.empty()) {
         JsonObj action;
         action.set("op", "record_start").set("path", record);
+        if (again) {
+            action.setNum("from", 0);  // its ticks count on from the first boot's
+        }
         run(action);
     }
+    if (again) {
+        control.booted();
+        control.resumeWorld();
+    }
     const std::string scenario = env("WSTS_SCENARIO", "");
-    if (!scenario.empty()) {
+    if (!scenario.empty() && !again) {  // a later boot goes on with the one that was playing
         JsonObj load;
         load.set("op", "scenario_load").set("path", scenario).set("mode", env("WSTS_SCENARIO_MODE", "stimulus"));
         run(load);
