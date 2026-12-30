@@ -60,7 +60,7 @@ def shim_headers() -> Dict[str, str]:
     for name, directory in SHIMS.items():
         include = TOOLKIT_ROOT / directory / "include"
         if include.is_dir():
-            found.update({header.name: name for header in include.iterdir() if header.suffix == ".h"})
+            found.update({header.relative_to(include).as_posix(): name for header in include.rglob("*.h")})
     return found
 
 

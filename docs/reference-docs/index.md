@@ -55,6 +55,13 @@ these say exactly what each key, option and format does.
     toolchain. Flight code that calls the VxWorks kernel runs on the
     [VxWorks API shim](../vxworks-shim.md).
 
+-   :material-chip:{ .lg .middle } **[Zephyr deployments](../zephyr.md)**
+
+    ---
+
+    Flight software for a microcontroller that runs Zephyr, unchanged on a workstation: what
+    replaces its drivers, which calls to Zephyr work, and what is not covered.
+
 </div>
 
 ## Quick reference

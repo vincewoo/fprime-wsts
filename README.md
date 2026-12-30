@@ -313,6 +313,7 @@ with `mkdocs.yml`); the reference documents below are published there too.
 | [docs/surrogate-guide.md](docs/surrogate-guide.md) | Writing surrogates and device models |
 | [docs/vxworks-conversion.md](docs/vxworks-conversion.md) | Converting a non-Linux deployment |
 | [docs/vxworks-shim.md](docs/vxworks-shim.md) | The VxWorks API shim: flight code that calls the VxWorks kernel, unchanged |
+| [docs/zephyr.md](docs/zephyr.md) | Deployments on a microcontroller with Zephyr: what replaces its drivers, and flight code that calls Zephyr |
 | [docs/stepped-time.md](docs/stepped-time.md), [docs/snapshots.md](docs/snapshots.md), [docs/dynamics.md](docs/dynamics.md) | Designs of stepped time, snapshots and dynamics simulators, and what is built of each |
 | [AGENTS.md](AGENTS.md) | Working in this repository, and using the toolkit from an agent |
 
@@ -356,7 +357,7 @@ the checks below what you changed can affect. The C++ unit tests need googletest
 (`git -C lib/fprime submodule update --init --depth 1 googletest`):
 
 ```bash
-fprime-util generate --ut && (cd Wsts/Core && fprime-util check) && (cd Wsts/Os && fprime-util check) && (cd Wsts/VxWorks && fprime-util check)
+fprime-util generate --ut && (cd Wsts/Core && fprime-util check) && (cd Wsts/Os && fprime-util check) && (cd Wsts/VxWorks && fprime-util check) && (cd Wsts/Zephyr && fprime-util check)
 ```
 
 End-to-end, after building the simulated system (the merged dictionary is written when
@@ -375,7 +376,8 @@ its next release.
 
 - **Working:** everything under [What you get](#what-you-get) but the repeatable runs, with
   multi-element systems with byte stream, datagram, GPIO and multi-drop bus links; 32-bit builds; a
-  [VxWorks API shim](docs/vxworks-shim.md) for flight code that calls the VxWorks kernel; and
+  [VxWorks API shim](docs/vxworks-shim.md) for flight code that calls the VxWorks kernel; deployments for
+  microcontrollers that run [Zephyr](docs/zephyr.md); and
   a sandbox that flight software's file paths are mapped into.
 - **Experimental:** [stepped time](docs/user-guide/control.md#stepped-time-experimental)
   (`run --stepped`). Ticks are taken as fast as flight software finishes them, and two runs

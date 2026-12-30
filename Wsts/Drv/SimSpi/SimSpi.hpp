@@ -24,6 +24,9 @@ class SimSpi final : public SimSpiComponentBase {
     bool open(Args&&...) {
         return true;
     }
+    //! The same for a driver that calls it configure() (Zephyr.ZephyrSpiDriver)
+    template <typename... Args>
+    void configure(Args&&...) {}
 
   private:
     Drv::SpiStatus SpiWriteRead_handler(FwIndexType portNum, Fw::Buffer& writeBuffer, Fw::Buffer& readBuffer) override;

@@ -139,7 +139,7 @@ A watchdog of a device of your own calls
 
 A call of `reboot(RB_AUTOBOOT)` in flight software resets the simulated computer, never the host.
 On VxWorks, with the [API shim](../vxworks-shim.md), `reboot()` of `rebootLib.h` and `sysToMonitor()`
-do. The call does not return. `reboot(RB_POWER_OFF)`, `reboot(RB_HALT_SYSTEM)` and
+do, and with [Zephyr's](../zephyr.md) `sys_reboot()`. The call does not return. `reboot(RB_POWER_OFF)`, `reboot(RB_HALT_SYSTEM)` and
 `reboot(BOOT_NO_AUTOBOOT)` end the deployment, since nothing in the computer would start it again.
 
 Like the clock calls, this covers what is linked into the deployment. A command that flight

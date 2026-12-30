@@ -413,7 +413,7 @@ def topology_directory(deployment: Path, named: Optional[str] = None) -> Optiona
     if top.is_dir():
         return top
     cmake = deployment / "CMakeLists.txt"
-    if not cmake.is_file() or "register_fprime_deployment" not in cmake.read_text(errors="replace"):
+    if not cmake.is_file() or deployment_function(cmake) is None:
         return None
     found: List[Path] = []
     for call in read_calls(cmake, "add_fprime_subdirectory"):
@@ -426,6 +426,18 @@ def topology_directory(deployment: Path, named: Optional[str] = None) -> Optiona
     if not found and any(TOPOLOGY_DEFINITION.search(f.read_text(errors="replace")) for f in deployment.glob("*.fpp")):
         return deployment  # the model is registered with the deployment itself: there is no module of its own
     return found[0] if len(found) == 1 else None
+
+
+#: A platform's own function in its place: F Prime's for Zephyr is register_fprime_zephyr_deployment()
+_DEPLOYMENT_FUNCTION = re.compile(r"\bregister_fprime_(?:[a-z0-9]+_)?deployment\b")
+
+
+def deployment_function(cmake: Path) -> Optional[str]:
+    """The function by which a CMakeLists.txt registers its deployment, which takes the arguments of
+    register_fprime_deployment(); None when it registers none"""
+    found = set(_DEPLOYMENT_FUNCTION.findall(cmake.read_text(errors="replace"))) if cmake.is_file() else set()
+    # Both, for two platforms: the framework's own is the one for a workstation
+    return "register_fprime_deployment" if "register_fprime_deployment" in found else min(found, default=None)
 
 
 def find_config_overrides(roots: Iterable[Path], suffixes: Tuple[str, ...] = (".fpp",),

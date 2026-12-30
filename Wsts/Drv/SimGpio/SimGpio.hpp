@@ -23,7 +23,10 @@ class SimGpio final : public SimGpioComponentBase {
         GPIO_INTERRUPT_RISING_EDGE,
         GPIO_INTERRUPT_FALLING_EDGE,
         GPIO_INTERRUPT_BOTH_RISING_AND_FALLING_EDGES,
-        MAX_GPIO_CONFIGURATION
+        MAX_GPIO_CONFIGURATION,
+        // The names Zephyr.ZephyrGpioDriver has for the first two
+        OUT = GPIO_OUTPUT,
+        IN = GPIO_INPUT
     };
 
     explicit SimGpio(const char* compName);
@@ -36,6 +39,12 @@ class SimGpio final : public SimGpioComponentBase {
     //! the interrupt port; the device and pin arguments are accepted and ignored.
     template <typename Device, typename Pin, typename... Rest>
     Os::File::Status open(Device&&, Pin&&, GpioConfiguration configuration, Rest&&...) {
+        m_configuration = configuration;
+        return Os::File::OP_OK;
+    }
+    //! The same for a driver that takes a pin described in one argument (a Zephyr gpio_dt_spec)
+    template <typename Pin>
+    Os::File::Status open(Pin&&, GpioConfiguration configuration) {
         m_configuration = configuration;
         return Os::File::OP_OK;
     }

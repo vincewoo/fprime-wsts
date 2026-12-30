@@ -25,6 +25,7 @@ names no drivers.
 | Toolchain build options (`FPRIME_PLATFORM=VxWorks`, …) | Not carried over (reported) |
 | Simple values in the flight root `CMakeLists.txt` | Carried over; the rest reported with the key to use |
 | Flight code that calls the VxWorks kernel without guards | `shims: [vxworks]` ([below](#code-that-calls-the-vxworks-kernel)) |
+| A microcontroller with Zephyr | Its drivers are in the catalog, and `shims: [zephyr]` for code that calls Zephyr ([Zephyr deployments](../zephyr.md)) |
 
 ## What you write
 

@@ -134,6 +134,11 @@ the flight source (`#ifndef WSTS_SIM` or `#ifdef TGT_OS_TYPE_VXWORKS`), or its c
 substituted. A guard is a change to the flight project, so propose it to the user and do not
 make it yourself. See `docs/vxworks-conversion.md`.
 
+For a microcontroller with Zephyr the same goes for `shims: [zephyr]`: sleeps, the uptime, spin locks,
+`printk`, `sys_reboot` and devices by name (`docs/zephyr.md`). The drivers of `fprime-zephyr` are in the
+catalog. A component that calls Zephyr's sensor, driver or file system API itself has to be
+substituted or guarded, and `CONFIG_...` macros that project code uses go in `defines`.
+
 ## 5. Hardware instances
 
 **Survey table, column "What happens":**

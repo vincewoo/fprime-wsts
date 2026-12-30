@@ -141,6 +141,7 @@ SOURCE_FILES = (*flight_cmake.SOURCE_SUFFIXES, *flight_cmake.HEADER_SUFFIXES)
 #: do not wait on the host.
 SHIMMED: Dict[str, Tuple[str, ...]] = {
     "vxworks": ("taskDelay", "tickGet", "taskSpawn", "semTake", "msgQReceive"),
+    "zephyr": (),
 }
 
 

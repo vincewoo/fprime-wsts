@@ -71,8 +71,9 @@ class SimByteStream final : public SimByteStreamComponentBase {
     //! Stand-in for starting the driver's read thread: reception needs no thread here. A
     //! socket driver reports ready once its task has connected, so this does too.
     template <typename... Args>
-    void start(Args&&...) {
+    Os::Task::Status start(Args&&...) {
         this->signalReady();
+        return Os::Task::OP_OK;
     }
     void stop() {}
     void quitReadThread() {}

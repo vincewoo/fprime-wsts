@@ -248,6 +248,8 @@ class Control : public BusObserver {
     std::uint64_t simTimeNs() const;
     //! Simulated time since start-up: the ticks taken so far times the tick period
     std::uint64_t elapsedNs() const;
+    //! Simulated time since the computer booted: elapsedNs(), but from zero after each reboot
+    std::uint64_t uptimeNs() const;
     //! The time a link stamps what it sends with: elapsedNs(), except in lockstep while an
     //! action holds the gate (ActionGate), between two ticks. The action is recorded in the
     //! next tick, and so is what flight software sends while handling it: a receiver due at
@@ -453,6 +455,10 @@ class Control : public BusObserver {
     //! Flight software switches the computer off, and nothing in it starts it again: the
     //! deployment ends here
     [[noreturn]] void switchOff(const std::string& how);
+
+    //! End the process as a run that was stopped does, from flight software that never returns from
+    //! its main loop (SimTick::cycle)
+    [[noreturn]] void endProcess();
     //! It is to reboot once the tick is finished
     bool rebootRequested() const { return m_reboot.load(); }
     //! Write out what the devices hold, for the next boot (Model::save). Once in a process
@@ -642,6 +648,7 @@ class Control : public BusObserver {
     std::vector<PendingCycle> m_cycles;  //!< stepped time: granted by this tick, to issue (tick thread only)
 
     std::atomic<std::uint64_t> m_tick{0};
+    std::atomic<std::uint64_t> m_bootTick{0};  //!< the tick this boot of the computer began at
     std::atomic<bool> m_reboot{false};  //!< asked for: at the end of the tick
     std::atomic<bool> m_held{false};    //!< hold()
     std::atomic<int> m_powerOffHeld{0};

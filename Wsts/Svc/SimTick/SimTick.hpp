@@ -6,6 +6,7 @@
 #define WSTS_SIM_TICK_HPP
 
 #include <atomic>
+#include <chrono>
 #include <thread>
 
 #include <Fw/Time/TimeInterval.hpp>
@@ -34,13 +35,26 @@ class SimTick final : public SimTickComponentBase {
     }
     void quit();
 
+    // Those of a driver whose topology code cycles it in a loop of its own, as the drivers of
+    // microcontroller platforms are (Zephyr.ZephyrRateDriver): configure(), start(), then
+    // cycle() for ever. A cycle() waits for the next tick and takes it.
+    void configure(U32 intervalMs) { m_intervalUs = static_cast<U64>(intervalMs) * 1000u; }
+    void start();
+    void cycle();
+    void stop() { this->quit(); }
+
   private:
     void begin(U64 microseconds);
     void loop(U64 microseconds);
+    //! Wait until the next tick is due, and take it. Returns with none taken while the simulation
+    //! is paused
+    void tick(U64 microseconds);
 
     bool m_threaded;
     FwSizeType m_tickHz;
     std::atomic<bool> m_quit;
+    U64 m_intervalUs;                              //!< as configure() was told
+    std::chrono::steady_clock::time_point m_next;  //!< when the next tick is due (the cycling thread's)
     std::thread m_thread;
 };
 
