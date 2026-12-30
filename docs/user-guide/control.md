@@ -249,7 +249,7 @@ gives tasks their priorities.
 
 A health ping, a command and a rate group's cycle are messages alike: a task that is pinged once a
 second and cycled once a second pays twice. Priorities are read as Linux has them, the highest
-number first, or, for a deployment that uses `fprime-vxworks` components or the VxWorks shim, with 0
+number first, or, for a deployment that uses `fprime-vxworks` or `fprime-zephyr` components or a shim of either, with 0
 first; `time.highest_priority: low` or `high` in the manifest settles it. Tasks of the simulation
 (`wstsControl`, simulator components) are never slowed. [What it leaves
 out](../fidelity.md#an-overloaded-processor).

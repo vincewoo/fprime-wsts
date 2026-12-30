@@ -41,7 +41,7 @@ from . import fpp, hostcheck, hostwait, infer, registers
 from .cli import format_warning
 from .fpp import WstsError
 from .generate import generate, read_registration
-from .manifest import DEFAULT_CATALOG, TOOLKIT_ROOT, load_catalog, parse_manifest
+from .manifest import DEFAULT_CATALOG, SHIM_DOCS, TOOLKIT_ROOT, load_catalog, parse_manifest
 
 WSTS_ROOT = TOOLKIT_ROOT
 #: Where editors find the schemas of the manifests (completion and checking while typing)
@@ -72,6 +72,7 @@ HARDWARE_MARKERS = [
     (re.compile(r"\bmmap\s*\("), "mmap()"),
     (re.compile(r"#\s*include\s*<(termios|linux/[\w/]+|sys/ioctl|gpiod|libusb[\w./-]*|i2c/smbus)\.h>"), "Linux device header"),
     (re.compile(r"#\s*include\s*[<\"](vxWorks|sysLib|intLib|iosLib|ioLib|taskLib|semLib|drv/[\w/]+)\.h[>\"]"), "VxWorks header"),
+    (re.compile(r"#\s*include\s*[<\"]zephyr/(?:drivers|fs|storage|net|usb|bluetooth)/[\w/]+\.h[>\"]"), "Zephyr driver header"),
     (re.compile(r"\bintConnect\s*\(|\bsysClkConnect\s*\("), "connects an interrupt"),
     (re.compile(r"\bvolatile\s+(U32|U16|U8|uint32_t|uint16_t|uint8_t)\s*\*"), "volatile register pointer"),
 ]
@@ -175,7 +176,7 @@ def find_deployments(project: Path, settings: fpp.ProjectSettings) -> List[Path]
         if top is None:
             continue
         cmake = directory / "CMakeLists.txt"
-        registers_deployment = cmake.is_file() and "register_fprime_deployment" in cmake.read_text(errors="replace")
+        registers_deployment = fpp.deployment_function(cmake) is not None
         has_topology = any(fpp.TOPOLOGY_DEFINITION.search(f.read_text(errors="replace")) for f in top.glob("*.fpp"))
         if registers_deployment or has_topology:
             deployments.append(directory)
@@ -759,7 +760,7 @@ def starter_manifest(project_root: Path, d: dict, sim_dir: Path, system: bool,
     filled = trial.get("filled_in", {})
     if filled.get("shims"):
         lines += ["", "# Project code calls this operating system's API without a guard: the toolkit's shim of it",
-                  "# compiles that code unchanged and runs it in simulated time (docs/vxworks-shim.md)",
+                  f"# compiles that code unchanged and runs it in simulated time ({', '.join(SHIM_DOCS[s] for s in filled['shims'])})",
                   f"shims: [{', '.join(filled['shims'])}]"]
     # A surrogate of the toolkit settles these, unless the trial could not generate with it
     settled = [h for h in stand_ins(d) if "filled_in" not in trial or h["instance"] in filled.get("substitute", [])]

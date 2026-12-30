@@ -23,6 +23,10 @@ surrogates:
       - Drv.PosixUartDriver
       - Drv.LinuxUartDriver
       - VxWorksDrv.VxWorksUartDriver
+      - Zephyr.ZephyrUartDriver
+    ports_for:
+      # Polled by a rate group: that a real driver delivers what it received then makes no difference here
+      Zephyr.ZephyrUartDriver: {schedIn: run}
 
   # The time source: the host's clock in real time, as the components it replaces give;
   # simulated time in stepped time. It talks to flight components only.
@@ -32,10 +36,12 @@ surrogates:
       - Svc.PosixTime
       - Svc.ChronoTime
       - Svc.OsTime
+      - Zephyr.ZephyrTime
 
   - surrogate: Wsts.SimI2c
     replaces:
       - Drv.LinuxI2cDriver
+      - Zephyr.ZephyrI2cDriver
 
   # SpaceWire: a driver written to F Prime's passive buffer driver interface
   # (Drv.PassiveBufferDriver), one packet per buffer. F Prime has no SpaceWire driver of its
@@ -47,6 +53,7 @@ surrogates:
   - surrogate: Wsts.SimSpi
     replaces:
       - Drv.LinuxSpiDriver
+      - Zephyr.ZephyrSpiDriver
     compat: |
       namespace Drv {
       enum SpiFrequency {
@@ -67,6 +74,7 @@ surrogates:
   - surrogate: Wsts.SimGpio
     replaces:
       - Drv.LinuxGpioDriver
+      - Zephyr.ZephyrGpioDriver
 
   # For register interface components: what flight device drivers read and write
   # memory-mapped registers through. Those are components of a project or its libraries, so
@@ -79,7 +87,16 @@ surrogates:
     replaces:
       - Svc.LinuxTimer
       - VxWorksSvc.VxWatchDogTimer
+      # Cycled by a loop of the topology's own: cycle() takes one tick
+      - Zephyr.ZephyrRateDriver
     options: "mode=block"
     options_for:
       # A watchdog timer fires from interrupt context: startTimer() returns immediately
       VxWorksSvc.VxWatchDogTimer: "mode=thread tick_hz=60"
+
+  # Reboots a board into its boot loader when a host opens its USB port at a certain speed: there is
+  # neither here
+  - surrogate: Wsts.SimTouchReset
+    endpoint: none
+    replaces:
+      - Zephyr.ZephyrTouchReset

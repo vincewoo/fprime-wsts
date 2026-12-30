@@ -37,7 +37,7 @@ def test_the_manifest_names_shims():
 
 @pytest.mark.parametrize("value, message", [
     ("vxworks", "shims must be a list"),
-    (["rtems"], "no shim for rtems; there is one for: vxworks"),
+    (["rtems"], "no shim for rtems; there is one for: vxworks, zephyr"),
 ])
 def test_a_shim_that_does_not_exist_is_an_error(value, message):
     with pytest.raises(WstsError, match=message):

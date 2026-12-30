@@ -171,7 +171,7 @@ time:
                                  # says otherwise) or seconds since 1970. Default 2000-01-01T00:00:00Z
   journal: false                 # true: runs keep a journal (run --journal), to be snapshotted; needs mode: stepped
   highest_priority: low          # which task priority is the most urgent on the target, for the fault `slow`: low (0, as
-                                 # on VxWorks) or high. Default: low with fprime-vxworks components or the vxworks shim
+                                 # on VxWorks) or high. Default: low with fprime-vxworks or fprime-zephyr components or a shim
   hung_task: watchdog            # a task that never finishes, in stepped time: time goes on without it if a watchdog is
                                  # on; stop: the run pauses; go_on: it always goes on (user-guide/reboots.md)
 reboot:                          # how the computer reboots (docs/user-guide/reboots.md); each key has this default
@@ -612,8 +612,8 @@ Recipes and reasons:
 ### Shims
 
 `shims` lists operating system APIs that project code calls and the toolkit implements on
-the host. The one there is, `vxworks`, is the [VxWorks API shim](vxworks-shim.md)
-(`Wsts/VxWorks`). For each, the overlay puts the shim's headers on every module's include
+the host: `vxworks`, the [VxWorks API shim](vxworks-shim.md) (`Wsts/VxWorks`), and `zephyr`, a
+small part of [Zephyr's](zephyr.md#code-that-calls-zephyr) (`Wsts/Zephyr`). For each, the overlay puts the shim's headers on every module's include
 path (after the module's own), links the shim into the deployment as a whole archive, and
 the host check counts its headers as provided. The calls it implements in simulated time
 are left out of the report's "Code that waits on the host". Report: `shims`, and a section

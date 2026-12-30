@@ -32,7 +32,7 @@ from . import sim_tlm
 from . import registers
 from . import simulators as sims
 from .fpp import MissingFlightName, WstsError
-from .manifest import ALL_MODULES, DEFAULT_CATALOG, I2C_ANY_ADDRESS, SHIMS, TOOLKIT_ROOT, LinkEnd, Manifest, ModelSpec, Requirement, Surrogate, describe_timing, join_code, load_catalog
+from .manifest import ALL_MODULES, DEFAULT_CATALOG, I2C_ANY_ADDRESS, SHIM_DOCS, SHIMS, TOOLKIT_ROOT, LinkEnd, Manifest, ModelSpec, Requirement, Surrogate, describe_timing, join_code, load_catalog
 
 SETUP_COMPONENT = "Wsts.SimSetup"
 CONTROL_COMPONENT = "Wsts.SimControl"
@@ -1991,6 +1991,9 @@ def alias_declaration(sub: PlannedSubstitution) -> str:
 STANDIN_DIR = "wsts-include"
 #: Include directory of each operating system shim (`shims` in the manifest)
 SHIM_INCLUDE = {name: TOOLKIT_ROOT / directory / "include" for name, directory in SHIMS.items()}
+#: What each API is called in the generated files (and its module: Wsts_<name>), and some of its headers
+SHIM_NAMES = {name: directory.rsplit("/", 1)[-1] for name, directory in SHIMS.items()}
+SHIM_EXAMPLES = {"vxworks": "vxWorks.h, taskLib.h", "zephyr": "zephyr/kernel.h, zephyr/device.h"}
 #: Defined for a flight driver's own module where that module is still part of the build
 FLIGHT_DRIVER_MACRO = "WSTS_FLIGHT_DRIVER_BUILD"
 
@@ -2134,12 +2137,12 @@ ATTACH = {
 
 def lowest_priority_first(plan: Plan, manifest: Manifest) -> bool:
     """Whether 0 is the most urgent task priority on the target: what the manifest says, or that the deployment uses
-    fprime-vxworks components or VxWorks itself (`shims`). Not the project's toolchain: a project may build its
+    fprime-vxworks or fprime-zephyr components, or either kernel itself (`shims`). Not the project's toolchain: a project may build its
     computers with several"""
     if manifest.highest_priority:
         return manifest.highest_priority == "low"
     components = [sub.instance.component for sub in plan.substitutions]
-    return "vxworks" in manifest.shims or any(name.startswith("VxWorks") for name in components)
+    return bool(manifest.shims) or any(name.startswith(("VxWorks", "Zephyr.")) for name in components)
 
 
 def render_setup(plan: Plan, manifest: Manifest, topology_header: str) -> str:
@@ -3075,7 +3078,8 @@ def render_report(report: dict) -> str:
     if report.get("shims"):
         lines += ["", "## Operating system shims", "",
                   "From `shims` in the manifest. Project code includes the API's headers and calls it unchanged; "
-                  "the toolkit implements it on the host, in simulated time (`docs/vxworks-shim.md` of fprime-wsts).", ""]
+                  "the toolkit implements it on the host, in simulated time "
+                  f"({', '.join(f'`{SHIM_DOCS[shim]}`' for shim in report['shims'])} of fprime-wsts).", ""]
         for shim in report["shims"]:
             lines.append(f"- `{shim}`: headers from `{SHIMS[shim]}/include`, after every module's own; "
                          f"`Wsts_{SHIMS[shim].rsplit('/', 1)[-1]}` linked whole into the deployment")
@@ -3303,7 +3307,9 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
             containing = [root for root in roots if root in path.parents]
             return max(containing, key=lambda root: len(root.parts)) if containing else None
         top_registration = read_registration(
-            top_dir / "CMakeLists.txt", "register_fprime_deployment" if topology_in_deployment else "register_fprime_module")
+            top_dir / "CMakeLists.txt",
+            (fpp.deployment_function(top_dir / "CMakeLists.txt") or "register_fprime_deployment") if topology_in_deployment
+            else "register_fprime_module")
         if manifest.topology_fpp:
             top_fpp = [manifest.resolve(f, project_root) for f in manifest.topology_fpp]
         else:
@@ -3965,7 +3971,9 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
     if "Wsts_Core" not in top_depends:
         top_depends.append("Wsts_Core")
 
-    deployment_registration = read_registration(deployment_dir / "CMakeLists.txt", "register_fprime_deployment")
+    deployment_registration = read_registration(
+        deployment_dir / "CMakeLists.txt",
+        fpp.deployment_function(deployment_dir / "CMakeLists.txt") or "register_fprime_deployment")
     main_spec = manifest.main
     if main_spec.sources is not None:
         main_sources = [manifest.resolve(s, project_root) for s in main_spec.sources]
@@ -4058,6 +4066,10 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
             f"        ${{FPRIME_CURRENT_MODULE}}{top_module}",
             *[f"        {d}" for d in deployment_depends],
         ]
+    framework_settings = [c.text for c in flight_cmake.deployment_settings(deployment_dir / "CMakeLists.txt")]
+    if framework_settings:
+        at = next(i for i, line in enumerate(deployment_cmake) if line.startswith("register_fprime_deployment("))
+        deployment_cmake[at:at] = ["# Set for the framework in the flight deployment's CMakeLists.txt", *framework_settings, ""]
     # After v4.4 the framework's Os implementations are selected when it compiles, for the whole build:
     # a configuration module chooses them (Wsts/Os/Selection), and a deployment may not
     os_for_build = not (settings.framework_path / "Os" / "Delegate.hpp").is_file()
@@ -4082,10 +4094,10 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
         "if (TARGET Wsts_Os_HostClock)",
         '    target_link_libraries(${FPRIME_CURRENT_MODULE} PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,Wsts_Os_HostClock>")',
         "endif()",
-        *(["# The VxWorks API shim (`shims` in the manifest), whole: any module may call it, whatever the",
-           "# order in which the static libraries are linked",
-           'target_link_libraries(${FPRIME_CURRENT_MODULE} PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,Wsts_VxWorks>")']
-          if "vxworks" in manifest.shims else []),
+        *[line for shim in manifest.shims for line in (
+            f"# The {SHIM_NAMES[shim]} API shim (`shims` in the manifest), whole: any module may call it, whatever the",
+            "# order in which the static libraries are linked",
+            f'target_link_libraries(${{FPRIME_CURRENT_MODULE}} PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,Wsts_{SHIM_NAMES[shim]}>")')],
         "",
     ]
     (out_deployment / "CMakeLists.txt").write_text("\n".join(deployment_cmake))
@@ -4203,10 +4215,10 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
         f"add_compile_definitions({' '.join(defines)})",
         *(["# Carried over from the flight project's CMakeLists.txt",
            f"add_compile_definitions({' '.join(flight_root.defines_early)})"] if flight_root.defines_early else []),
-        *(["# The VxWorks API shim (`shims` in the manifest): vxWorks.h, taskLib.h, ... for every module,",
-           "# found after the directories of the build's own",
-           f'include_directories(AFTER "${{CMAKE_CURRENT_LIST_DIR}}/{rel(SHIM_INCLUDE["vxworks"])}")']
-          if "vxworks" in manifest.shims else []),
+        *[line for shim in manifest.shims for line in (
+            f"# The {SHIM_NAMES[shim]} API shim (`shims` in the manifest): {SHIM_EXAMPLES[shim]}, ... for every module,",
+            "# found after the directories of the build's own",
+            f'include_directories(AFTER "${{CMAKE_CURRENT_LIST_DIR}}/{rel(SHIM_INCLUDE[shim])}")')],
         *(["# Headers that stand in for those of replaced flight drivers: found before the originals",
            f'include_directories(BEFORE "${{CMAKE_CURRENT_LIST_DIR}}/{STANDIN_DIR}")'] if standin_files else []),
         *(["# From `cmake.cxx_flags` in the manifest: for every C++ source of this build",
@@ -4488,7 +4500,7 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
             f"{', '.join(sorted(needed))} {'is' if len(needed) == 1 else 'are'} included without a guard "
             f"(first in {first['file']}:{first['line']}, module {first['module']}). The toolkit has a shim of the "
             f"{shim} API that provides {'it' if len(needed) == 1 else 'them'} on the host: add\n  shims: [{shim}]\n"
-            f"to the manifest (docs/vxworks-shim.md), or guard the include with #ifndef WSTS_SIM.")
+            f"to the manifest ({SHIM_DOCS[shim]}), or guard the include with #ifndef WSTS_SIM.")
     if manifest.shims:
         report["shims"] = manifest.shims
     if manifest.files_sandbox:

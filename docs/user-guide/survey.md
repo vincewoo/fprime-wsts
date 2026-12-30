@@ -31,9 +31,9 @@ topology `.cpp`) and its `Main.cpp`:
       `CMakeLists.txt`) is found as it is.
 - [ ] **Drivers of the standard F´ interfaces** (`Drv.LinuxI2cDriver`, `Drv.LinuxSpiDriver`,
       `Drv.LinuxGpioDriver`, `Drv.PosixUartDriver`, `Drv.LinuxUartDriver`,
-      `VxWorksDrv.VxWorksUartDriver`). These are replaced automatically from the catalog.
+      `VxWorksDrv.VxWorksUartDriver`, those of [`fprime-zephyr`](../zephyr.md)). These are replaced automatically from the catalog.
       Note what device sits behind each, because that device needs a model.
-- [ ] **The tick source.** `Svc.LinuxTimer` and `VxWorksSvc.VxWatchDogTimer` are replaced
+- [ ] **The tick source.** `Svc.LinuxTimer`, `VxWorksSvc.VxWatchDogTimer` and `Zephyr.ZephyrRateDriver` are replaced
       automatically. A project component that is both clock and tick (a "time unit"
       driver) is not, and the deployment would start and then do nothing.
 - [ ] **The ground link.** Usually a `Drv.TcpClient` or `Drv.TcpServer` named `comDriver`.

@@ -463,7 +463,7 @@ class Manifest:
     drop_libraries: List[str] = field(default_factory=list)
     fpp_exclude: List[str] = field(default_factory=list)
     defines: List[str] = field(default_factory=list)
-    # Operating system APIs implemented for project code (SHIMS): "vxworks"
+    # Operating system APIs implemented for project code (SHIMS): "vxworks", "zephyr"
     shims: List[str] = field(default_factory=list)
     # Where the files of flight software land on the host (`files.sandbox`). Carried into the
     # report as written: a relative path is relative to the generated directory (the runner
@@ -518,7 +518,9 @@ KNOWN_KEYS = {
     "ground_relay", "requires", "reboot", "power",
 }
 #: Operating system APIs the toolkit implements for project code that calls them (`shims`)
-SHIMS = {"vxworks": "Wsts/VxWorks"}
+SHIMS = {"vxworks": "Wsts/VxWorks", "zephyr": "Wsts/Zephyr"}
+#: Where each is documented
+SHIM_DOCS = {"vxworks": "docs/vxworks-shim.md", "zephyr": "docs/zephyr.md"}
 TIME_KEYS = {"mode", "epoch", "journal", "highest_priority", "hung_task"}
 #: time.hung_task: simulated time goes on without the task if there is a watchdog that is on, never, or always
 HUNG_TASK = ("watchdog", "stop", "go_on")

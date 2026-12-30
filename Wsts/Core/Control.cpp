@@ -191,6 +191,7 @@ void Control::reset() {
         m_eventTap = nullptr;
     }
     m_tick.store(0);
+    m_bootTick.store(0);
     m_reboot.store(false);
     m_held.store(false);
     m_powerOffHeld.store(0);
@@ -447,6 +448,7 @@ void Control::resumeRun(std::uint64_t tick, bool clockEpoch) {
     const BootPage& before = Boot::get().before();
     m_measuredPeriodNs.store(before.periodNs.load());
     m_tick.store(tick);
+    m_bootTick.store(tick);
     Boot::get().page().tick.store(tick);
     Bus::get().setTick(tick);
     // Before stepped time begins, which takes the simulated time it starts at for the monotonic clock
@@ -588,6 +590,10 @@ void Control::rebootNow(BootKind kind, const std::string& cause) {
 void Control::switchOff(const std::string& how) {
     std::fprintf(stderr, "[WSTS] flight software switched the computer off (%s) at tick %llu\n", how.c_str(),
                  static_cast<unsigned long long>(m_tick.load()));
+    this->endProcess();
+}
+
+void Control::endProcess() {
     (void)LastCall::run();
     (void)std::fflush(nullptr);
     ::_exit(0);
@@ -1050,6 +1056,10 @@ void Control::watch(bool stalled) {
 
 std::uint64_t Control::elapsedNs() const {
     return m_tick.load() * this->tickPeriodNs();
+}
+
+std::uint64_t Control::uptimeNs() const {
+    return (m_tick.load() - m_bootTick.load()) * this->tickPeriodNs();
 }
 
 std::uint64_t Control::sendTimeNs() const {

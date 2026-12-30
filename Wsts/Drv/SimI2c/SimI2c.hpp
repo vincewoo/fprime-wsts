@@ -9,6 +9,8 @@
 
 #include <Wsts/Drv/SimI2c/SimI2cComponentAc.hpp>
 
+struct device;  // Zephyr's
+
 namespace Wsts {
 
 class SimI2c final : public SimI2cComponentBase {
@@ -24,6 +26,8 @@ class SimI2c final : public SimI2cComponentBase {
     bool open(Args&&...) {
         return true;
     }
+    //! Zephyr.ZephyrI2cDriver takes a device, and answers with the status of a bus
+    Drv::I2cStatus open(const struct ::device*) { return Drv::I2cStatus::I2C_OK; }
 
   private:
     Drv::I2cStatus write_handler(FwIndexType portNum, U32 addr, Fw::Buffer& serBuffer) override;

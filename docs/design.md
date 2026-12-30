@@ -36,7 +36,7 @@ There are three places a deployment can be cut, and they trade effort against fi
 | S1b manager | A whole device-manager instance, replaced by a project surrogate | Everything above the manager | Built (same mechanism) |
 | S1r registers | A register interface component: what device drivers read and write memory-mapped registers through | Everything above it, the device drivers included | Built (same mechanism) |
 | S2 OSAL | An `Os_*` implementation (time, files, queues) | All F´ code, including drivers | Built: the host's OS layer, with the toolkit's own queue, task, raw time and files (`Wsts/Os`) |
-| S3 OS API | The target OS's headers, implemented on POSIX | Project code that calls the OS directly | Built for VxWorks ([shim](vxworks-shim.md)) |
+| S3 OS API | The target OS's headers, implemented on POSIX | Project code that calls the OS directly | Built for VxWorks ([shim](vxworks-shim.md)), and a small part of Zephyr's ([zephyr.md](zephyr.md)) |
 
 The seam is chosen per instance. The default is S1 from the surrogate catalog.
 
@@ -925,6 +925,8 @@ Built:
 - **VxWorks API shim** ([vxworks-shim.md](vxworks-shim.md)): a POSIX-backed subset of the
   VxWorks kernel API, turned on with `shims: [vxworks]`, so that project code that calls the
   kernel compiles and runs unchanged, in simulated time.
+- **Zephyr deployments** ([zephyr.md](zephyr.md)): the drivers of `fprime-zephyr` in the
+  catalog, and the calls to Zephyr that topologies and `main()` make beside them (`shims: [zephyr]`).
 - **File-system remapping** (`Wsts_Os_File`, the `files` section of
   [reference.md](reference.md#files)): every path flight software gives the framework's file
   system is mapped into a sandbox directory of the run, so target paths (`/ram0`, `/tffs0`)

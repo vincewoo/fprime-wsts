@@ -351,6 +351,20 @@ def read_root(project_root: Path, framework: Path, manifest_cache: Iterable[str]
     return root
 
 
+def deployment_settings(cmake_file: Path) -> List[Command]:
+    """What a deployment's CMakeLists.txt sets for the framework before it registers the deployment:
+    `set(FPRIME_... <plain value>)` outside any condition. The framework's own functions read these
+    (FPRIME_TLM_PACKETIZER_OMIT_LIST), so the overlay's deployment sets them too."""
+    found: List[Command] = []
+    for command in read_commands(cmake_file.read_text(errors="replace")) if cmake_file.is_file() else []:
+        if (command.name == "set" and not command.depth and command.args and command.args[0].startswith("FPRIME_")
+                and command.args[0] not in OVERLAY_VARIABLES and not TOOLCHAIN_VARIABLES.fullmatch(command.args[0])):
+            values, _ = _set_values(command)
+            if values:
+                found.append(command)
+    return found
+
+
 def _indent(text: str, by: str = "    ") -> str:
     return "\n".join(by + line for line in text.splitlines())
 
