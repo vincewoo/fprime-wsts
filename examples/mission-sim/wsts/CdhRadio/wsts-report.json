@@ -998,6 +998,13 @@
       ]
     },
     {
+      "file": "ComCcsdsConfig.fpp",
+      "uses": "../../../mission/config/project/ComCcsdsConfig.fpp",
+      "replaces": [
+        "../../../../lib/fprime/Svc/Subtopologies/ComCcsds/ComCcsdsConfig/ComCcsdsConfig.fpp"
+      ]
+    },
+    {
       "file": "SensorLinkConfig.fpp",
       "uses": "../../../mission/config/project/SensorLinkConfig.fpp",
       "replaces": [

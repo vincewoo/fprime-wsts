@@ -39,6 +39,8 @@ module SensorSim {
   @ with parameters needs one to load them from. Its file is named as it would be on a
   @ target (under /ram0), so it lands in the sandbox of the run: PrmDb opens its files
   @ through an Os::SandboxedFile of its own, restricted to /ram0 here.
+  @ It reads that file as it is configured, not in the phase readParameters: a flight topology
+  @ without a parameter database, as Cdh's, does not call readParameters().
   instance prmDb: Svc.PrmDb base id 0x18003000 \
     queue size 10 \
     stack size 64 * 1024 \
@@ -47,8 +49,6 @@ module SensorSim {
     phase Fpp.ToCpp.Phases.configComponents """
     SensorSim::prmDb.configure("/ram0/SensorSimPrmDb.dat");
     SensorSim::prmDb.configureSandbox("/ram0");
-    """
-    phase Fpp.ToCpp.Phases.readParameters """
     SensorSim::prmDb.readParamFile();
     """
   }

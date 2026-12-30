@@ -423,6 +423,14 @@ What to get right:
 
 A longer sequence has to be sent at the pace of its responses.
 
+The events of a burst can stop the computer too. In F´'s `ComCcsds` subtopology, `ComQueue` takes the packets for the
+ground and the status of each send on one task queue, 50 deep by default. A packet that finds it full is dropped, but the
+status asserts. That takes a busy processor and some timing, so it shows only now and then: 100 commands at once
+stopped the example's Cdh in one CI run. Its queue has room for 350 messages now (`ComCcsdsConfig.QueueSizes.comQueue`, overridden in
+`examples/mission/config/project`), enough for the three events of each of 100 commands. To see whether your own
+deployment has the problem, slow the two tasks (`slow` on `task:ComCcsds.comQueue` and on
+`task:ComCcsds.aggregator`, a few milliseconds a message) and send a burst.
+
 ### ID windows
 
 `ids` is the range of IDs that the flight software routes to an element, for example the

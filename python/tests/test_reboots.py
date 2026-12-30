@@ -246,7 +246,8 @@ def test_a_run_stopped_while_the_computer_is_down(tmp_path):
     with simulation.connect() as bridge:
         bridge.reboot(wait=False)
     eventually(lambda: simulation.down)
-    assert not simulation.gone() and runner.read_run_file(tmp_path)["down"] is True
+    eventually(lambda: runner.read_run_file(tmp_path).get("down") is True)  # written just after
+    assert not simulation.gone()
     began = time.monotonic()
     assert simulation.stop() is None, "it has no exit code: it was down"
     assert time.monotonic() - began < 5

@@ -236,7 +236,7 @@ def test_simulation_override_wins_in_the_analysis_and_is_built_last(default):
     assert [Path(r).parent.name for r in constants["replaces"]] == ["project", "config"], \
         "the flight project's override, and the framework default under it"
     # Flight's own overrides are listed apart, without the files the simulation took over
-    assert sorted(o["file"] for o in report["config_overrides"]) == ["CdhCoreConfig.fpp", "SensorLinkConfig.fpp"]
+    assert sorted(o["file"] for o in report["config_overrides"]) == ["CdhCoreConfig.fpp", "ComCcsdsConfig.fpp", "SensorLinkConfig.fpp"]
 
     # The value in force is the simulation's: the flight project gives its rate groups 6
     # ports, all used by flight, and the patched model uses a seventh and an eighth (FPP has
