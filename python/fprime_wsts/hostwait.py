@@ -142,6 +142,7 @@ SOURCE_FILES = (*flight_cmake.SOURCE_SUFFIXES, *flight_cmake.HEADER_SUFFIXES)
 SHIMMED: Dict[str, Tuple[str, ...]] = {
     "vxworks": ("taskDelay", "tickGet", "taskSpawn", "semTake", "msgQReceive"),
     "zephyr": (),
+    "cortex-m": (),
 }
 
 

@@ -37,11 +37,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
-from . import fpp, hostcheck, hostwait, infer, registers
+from . import flight_cmake, fpp, hostcheck, hostwait, infer, registers
 from .cli import format_warning
 from .fpp import WstsError
 from .generate import generate, read_registration
-from .manifest import DEFAULT_CATALOG, SHIM_DOCS, TOOLKIT_ROOT, load_catalog, parse_manifest
+from .manifest import CORTEX_M, DEFAULT_CATALOG, SHIM_DOCS, TOOLKIT_ROOT, load_catalog, parse_manifest
 
 WSTS_ROOT = TOOLKIT_ROOT
 #: Where editors find the schemas of the manifests (completion and checking while typing)
@@ -59,6 +59,10 @@ SURROGATE_KIND = {
     "Wsts.SimRegister": "register",
     "Wsts.SimSpaceWire": "packet",
     "Wsts.SimTick": None,
+    "Wsts.SimSamdUsart": "bytestream",
+    "Wsts.SimSamdI2c": "i2c",
+    "Wsts.SimSamdSpi": "spi",
+    "Wsts.SimSamdAdc": "register",
 }
 SOCKET_DRIVERS = {"Drv.TcpClient", "Drv.TcpServer", "Drv.Udp"}
 HOST_TICK_SOURCES = {"Svc.LinuxTimer"}
@@ -173,8 +177,8 @@ def find_deployments(project: Path, settings: fpp.ProjectSettings) -> List[Path]
         if directory.resolve() in excluded or any(e in directory.resolve().parents for e in excluded):
             continue
         top = fpp.topology_directory(directory)
-        if top is None:
-            continue
+        if top is None or (directory.parent in deployments and fpp.topology_directory(directory.parent) == directory):
+            continue  # nothing, or the topology of the deployment above
         cmake = directory / "CMakeLists.txt"
         registers_deployment = fpp.deployment_function(cmake) is not None
         has_topology = any(fpp.TOPOLOGY_DEFINITION.search(f.read_text(errors="replace")) for f in top.glob("*.fpp"))
@@ -207,19 +211,8 @@ def load_model(project: Path, settings: fpp.ProjectSettings, deployment: Path, w
 
 
 def restriction(component: fpp.Component, stop_at: List[Path]) -> Optional[str]:
-    directory = component.file.parent
-    stops = {p.resolve() for p in stop_at}
-    while True:
-        for name in ("CMakeLists.txt", "library.cmake"):
-            candidate = directory / name
-            if candidate.is_file():
-                for match in re.finditer(r"restrict_platforms\(([^)]*)\)", candidate.read_text(errors="replace")):
-                    platforms = {p.strip().strip('"').lower() for p in match.group(1).split()}
-                    if platforms and not platforms & {"linux", "posix", "sockets"}:
-                        return f"restrict_platforms({match.group(1).strip()})"
-        if directory in stops or directory.parent == directory:
-            return None
-        directory = directory.parent
+    found = flight_cmake.restricted_from_host(component.file.parent, stop_at)
+    return f"restrict_platforms({found[0]})" if found else None
 
 
 def hardware_markers(component: fpp.Component) -> List[str]:
@@ -368,6 +361,10 @@ def analyse(project: Path, settings: fpp.ProjectSettings, deployment: Path, cata
     topology = local[0]
     result["topology"] = topology.name
     framework = settings.framework_path.resolve()
+    used = {model.instances[name].component for name in topology.instances}
+    configured = any("framing-selection" in f.read_text(errors="replace") for f in deployment.glob("fprime-gds.y*ml"))
+    if "Svc.FprimeDeframer" in used and "Svc.Ccsds.TcDeframer" not in used and not configured:
+        result["gds_framing"] = "fprime"
 
     instances = []
     ids = []
@@ -540,7 +537,7 @@ def trial_generate(project: Path, deployment: Path, analysis: dict) -> dict:
         if requirements is None:
             return trial
         missing = hostcheck.probe(requirements, base / "out")["missing"]
-        shims = sorted(hostcheck.shims_needed(requirements["system_headers"]))
+        shims = sorted({*hostcheck.shims_needed(requirements["system_headers"]), *requirements.get("shims", [])})
         shimmed = hostcheck.shim_headers() if shims else {}
         stubs = infer.stub_candidates(requirements, [m for m in missing if m["name"] not in shimmed])
         entries = [("shims", shim) for shim in shims] + [("stub_variants", module) for module in stubs] \
@@ -758,7 +755,10 @@ def starter_manifest(project_root: Path, d: dict, sim_dir: Path, system: bool,
             lines.append(f"  stop: {calls.stop if calls else 'TODO()'}")
     trial = d.get("trial", {})
     filled = trial.get("filled_in", {})
-    if filled.get("shims"):
+    if filled.get("shims") == [CORTEX_M]:
+        lines += ["", "# Project code sleeps with the processor's own instruction (wfi): the toolkit's shim has it wait",
+                  f"# for the next tick of the simulation ({SHIM_DOCS[CORTEX_M]})", f"shims: [{CORTEX_M}]"]
+    elif filled.get("shims"):
         lines += ["", "# Project code calls this operating system's API without a guard: the toolkit's shim of it",
                   f"# compiles that code unchanged and runs it in simulated time ({', '.join(SHIM_DOCS[s] for s in filled['shims'])})",
                   f"shims: [{', '.join(filled['shims'])}]"]
@@ -837,6 +837,10 @@ def starter_manifest(project_root: Path, d: dict, sim_dir: Path, system: bool,
         if not t["handled"]:
             lines += ["", f"# TODO: {t['role']} {t['instance']} ({t['component']}) is a project component that will "
                       "probably not run on a workstation: it needs a project surrogate (docs/surrogate-guide.md)."]
+    if ground and d.get("gds_framing"):
+        lines += ["", "# The ground link is framed with the F Prime protocol (Svc.FprimeDeframer), not with the CCSDS'",
+                  "# that the GDS expects by default",
+                  "run:", f"  gds_args: [--framing-selection, {d['gds_framing']}]"]
     if not system:
         if not ground:
             lines += ["", "# NOTE: no ground link of its own: the GDS cannot connect to this deployment alone.",

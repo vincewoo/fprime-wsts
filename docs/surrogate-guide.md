@@ -476,6 +476,15 @@ surrogates:
     replaces: [Proj.FpgaDriver]
 ```
 
+A surrogate for a library's driver may use port types or enumerations of that library in its own
+FPP. Such an entry says so, and is left out where the library is not part of the project:
+
+```yaml
+  - surrogate: Proj.SimAdc
+    replaces: [Chip.AdcDriver]
+    needs: [Chip.AdcDriver]        # FPP names of components that have to be there
+```
+
 A surrogate may declare its own commands, events and telemetry. They appear in the
 simulated dictionary under the replaced instance's base ID, and the report lists the
 difference from flight.
@@ -624,6 +633,54 @@ If the time unit driver reaches its hardware through a register interface compon
 narrower cut keeps the driver itself: replace the register interface, and model the time
 unit's registers and interrupt ([A time unit](#a-time-unit), below). The driver then runs
 as in flight, and no surrogate for it is written.
+
+### Without an operating system
+
+On a microcontroller without an operating system the timer's interrupt wakes a main loop out of `wfi`, and
+that loop does all the work ([SAMD21 deployments, and others](samd.md)). A surrogate for a project's
+timer starts no thread. It gives the main loop its period, and what its interrupt handler would do:
+
+```cpp
+#include <Wsts/Core/Control.hpp>
+#include <Wsts/Core/MainLoop.hpp>
+
+SimTimer::SimTimer(const char* name) : SimTimerComponentBase(name) {
+    Wsts::Control::get().registerTickSource();
+}
+
+void SimTimer::start() {
+    Wsts::MainLoop::get().start(periodNanoseconds, [this]() { m_fired = true; });
+}
+
+// Called by the main loop, which then finds what the interrupt left
+void SimTimer::poll_handler(FwIndexType) {
+    if (m_fired) {
+        m_fired = false;
+        Os::RawTime start;
+        (void)start.now();
+        this->tickOut_out(0, start);
+    }
+}
+```
+
+With `shims: [cortex-m]` each `wfi` of flight software waits for the next tick. A main loop that only polls
+never gets there: call `MainLoop::get().polled()` where a pass has found nothing to do, and `worked()` where it
+has. After 100 idle passes the loop waits for the tick.
+
+A driver on such a target must not call flight code from another thread either. Hand over what arrives
+from the bus:
+
+```cpp
+Wsts::Bus::get().bindByteStream(m_endpoint, [this](const Wsts::Bytes& data) {
+    if (!Wsts::MainLoop::get().post([this, data]() { this->receive(data); })) {
+        this->receive(data);  // no timer runs yet
+    }
+});
+```
+
+`post()` runs it on the main loop's thread at the next tick. `Wsts.SimByteStream` and `Wsts.SimGpio` do this by
+themselves, and I2C, SPI and register accesses are answered within the call.
+`Wsts/Samd21/SimSamdRtc` and `SimSamdUsart` are complete examples.
 
 ### A register block
 

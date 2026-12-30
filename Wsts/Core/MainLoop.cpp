@@ -1,0 +1,117 @@
+// ======================================================================
+// \title  MainLoop.cpp
+// \brief  The main loop of flight software that runs without an operating system
+// ======================================================================
+#include <Wsts/Core/MainLoop.hpp>
+
+#include <csignal>
+#include <cstring>
+#include <thread>
+#include <utility>
+
+#include <Wsts/Core/Control.hpp>
+
+namespace Wsts {
+
+namespace {
+
+std::atomic<bool> s_ended{false};
+
+extern "C" void wstsRunEnded(int) {
+    s_ended.store(true);
+}
+
+}  // namespace
+
+MainLoop& MainLoop::get() {
+    static MainLoop* loop = new MainLoop();  // never destroyed: the process may end in the middle of a tick
+    return *loop;
+}
+
+void MainLoop::endOnSignals() {
+    for (const int signal : {SIGINT, SIGTERM}) {
+        struct sigaction current;
+        if (::sigaction(signal, nullptr, &current) != 0 || (current.sa_flags & SA_SIGINFO) != 0 ||
+            current.sa_handler != SIG_DFL) {
+            continue;  // flight software has a handler: it keeps it
+        }
+        struct sigaction ours;
+        std::memset(&ours, 0, sizeof(ours));
+        ours.sa_handler = wstsRunEnded;
+        ours.sa_flags = SA_RESTART;
+        (void)::sigemptyset(&ours.sa_mask);
+        (void)::sigaction(signal, &ours, nullptr);
+    }
+}
+
+bool MainLoop::ended() {
+    return s_ended.load();
+}
+
+void MainLoop::start(std::uint64_t periodNs, Work interrupt) {
+    m_periodNs = periodNs;
+    m_interrupt = std::move(interrupt);
+    m_next = std::chrono::steady_clock::now();
+    Control::get().setTickPeriod(periodNs);
+    endOnSignals();
+    m_active.store(true);
+}
+
+bool MainLoop::post(Work work) {
+    if (!m_active.load()) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_posted.push_back(std::move(work));
+    return true;
+}
+
+void MainLoop::wait() {
+    m_slept = true;
+    this->take();
+}
+
+void MainLoop::polled(unsigned limit) {
+    if (!m_slept && ++m_idle >= limit) {
+        m_idle = 0;
+        this->take();
+    }
+}
+
+void MainLoop::take() {
+    Control& control = Control::get();
+    if (!m_active.load()) {
+        // No timer runs: on the target too nothing would wake the loop up
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return;
+    }
+    if (m_tick) {
+        m_tick.reset();
+        control.finishTick();
+    }
+    static const std::atomic<bool> never{false};
+    for (;;) {
+        if (ended()) {
+            control.endProcess();  // between two ticks
+        }
+        if (control.awaitTick(m_periodNs / 1000u, m_next, never)) {
+            break;
+        }
+        control.onIdle();
+    }
+    m_tick.reset(new Activity::Scope());
+    control.onTick();
+    std::vector<Work> posted;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        posted.swap(m_posted);
+    }
+    for (const Work& work : posted) {
+        work();
+    }
+    if (m_interrupt) {
+        m_interrupt();
+    }
+}
+
+}  // namespace Wsts

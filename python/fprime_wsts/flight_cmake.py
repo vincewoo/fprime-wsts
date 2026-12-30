@@ -171,6 +171,7 @@ class RootCMake:
     cache: Dict[str, List[str]] = field(default_factory=dict)  # variables set before F Prime is read
     defines_early: List[str] = field(default_factory=list)  # compile definitions made before F Prime is read
     defines_late: List[str] = field(default_factory=list)  # ... and after it: project modules only
+    autocoders: List[str] = field(default_factory=list)  # register_fprime_build_autocoder(), before modules are added
     carried: List[dict] = field(default_factory=list)  # {"line", "statement", "as"}
     not_carried: List[dict] = field(default_factory=list)  # {"line", "statement", "why", "key"}
     warnings: List[str] = field(default_factory=list)
@@ -297,6 +298,13 @@ def read_root(project_root: Path, framework: Path, manifest_cache: Iterable[str]
             if dropped:
                 how = (how + "; " if kept else "") + "the manifest's 'defines' set " + ", ".join(d.split("=", 1)[0] for d in dropped)
             carried(command, how)
+            continue
+
+        if name == "register_fprime_build_autocoder" and not inside and command.args and all(map(is_literal, command.args)) \
+                and not (project_root / command.args[0]).with_suffix(".cmake").is_file():
+            # One that a library or the framework has on CMake's module path
+            root.autocoders.append(command.text)
+            carried(command, "autocoder of a library, for every module, as in flight")
             continue
 
         if name == "include" and command.args and not inside:
@@ -637,6 +645,23 @@ def in_variant(command: Command, testing: Optional[bool]) -> bool:
     return testing is None or state is None or state == testing
 
 
+_PLATFORM_TEST = re.compile(
+    r"if\s*\(\s*(NOT\s+)?\"?(?:\$\{)?FPRIME_(?:PLATFORM|TOOLCHAIN_NAME|TOOLCHAIN)\}?\"?\s+STREQUAL\s+\"?([\w.-]+)\"?\s*\)", re.I)
+
+
+def off_host(command: Command) -> bool:
+    """Whether a command is read for another platform than the host only: it is under a plain comparison
+    of the platform's or toolchain's name"""
+    for text, in_else in command.conditions:
+        plain = _PLATFORM_TEST.fullmatch(text)
+        if plain:
+            holds = (plain.group(2).lower() in HOST_PLATFORMS) != bool(plain.group(1))
+            if plain.group(2).lower() not in HOST_PLATFORMS and holds == in_else:
+                return True
+            # Which of the host's names it is, is the build's to say
+    return False
+
+
 SOURCE_SUFFIXES = (".c", ".cc", ".cpp", ".cxx", ".C", ".S", ".s")
 HEADER_SUFFIXES = (".h", ".hh", ".hpp", ".hxx")
 _FUNCTION = re.compile(
@@ -749,7 +774,8 @@ def testing_branches(module: Path) -> TestingBranches:
 # The CMake files a build root reads on the host
 # ----------------------------------------------------------------------
 
-HOST_PLATFORMS = {"linux", "posix", "sockets"}
+#: `native` is the toolchain the simulated build uses
+HOST_PLATFORMS = {"linux", "posix", "sockets", "native"}
 
 
 def restricts_host(command: Command) -> bool:
@@ -760,6 +786,35 @@ def restricts_host(command: Command) -> bool:
     return bool(platforms) and not (platforms & HOST_PLATFORMS)
 
 
+def restricted_from_host(directory: Path, stop_at: Iterable[Path], allowed: Iterable[Path] = ()) -> Optional[Tuple[str, Path]]:
+    """Why a module is not built on a Linux host: the `restrict_platforms()` call that keeps it off,
+    its own or one of a directory above that adds it, and the file it is in. The call returns from
+    the file it is in, so what that file registers or adds before it is built. The walk up ends at
+    a directory in `stop_at` (the build roots) and at one in `allowed`, which is built anyway."""
+    roots, allowed = {r.resolve() for r in stop_at}, {d.resolve() for d in allowed}
+    module = here = directory.resolve()
+    while True:
+        if here in allowed:
+            return None
+        for name in ("CMakeLists.txt", "library.cmake"):
+            cmake_file = here / name
+            if not cmake_file.is_file():
+                continue
+            for command in read_commands(cmake_file.read_text(errors="replace")):
+                if restricts_host(command):
+                    return " ".join(command.args), cmake_file
+                if here == module and command.name.startswith("register_fprime_") \
+                        and command.name not in ("register_fprime_config", "register_fprime_implementation"):
+                    break
+                if command.name in ("add_fprime_subdirectory", "add_subdirectory") and command.args:
+                    target = _resolved(command.args[0], cmake_file)
+                    if target is not None and target != here and (target == module or target in module.parents):
+                        break
+        if here in roots or here.parent == here:
+            return None
+        here = here.parent
+
+
 @dataclass
 class BuildTree:
     """What is read on the host when a CMake file is included or a directory added: the
@@ -767,6 +822,23 @@ class BuildTree:
     files: Dict[Path, List[Command]] = field(default_factory=dict)  # CMake file -> commands read on the host
     directories: Dict[Path, Path] = field(default_factory=dict)  # added directory -> the file that adds it
     unread: List[Tuple[Path, Command]] = field(default_factory=list)  # add/include calls whose path needs a variable
+    conditional: Dict[Path, str] = field(default_factory=dict)  # CMake file -> the if() it is read under, not evaluated
+
+
+def undecided(command: Command) -> str:
+    """The condition a command is under, other than BUILD_TESTING and the platform (which are decided)"""
+    for text, in_else in reversed(command.conditions):
+        if TESTING not in text and not _PLATFORM_TEST.fullmatch(text) and text.split("(")[0].strip().lower() in ("if", "elseif"):
+            return ("else of " if in_else else "") + text
+    return ""
+
+
+def adds_outside(cmake_file: Path) -> bool:
+    """Whether a library's file adds a directory with CMake's add_subdirectory() and no binary directory: CMake
+    allows that for a directory of the project only, and in the simulated build a library is outside it"""
+    return cmake_file.is_file() and any(
+        c.name == "add_subdirectory" and len([a for a in c.args if a not in ("EXCLUDE_FROM_ALL", "SYSTEM")]) == 1
+        for c in read_commands(cmake_file.read_text(errors="replace")))
 
 
 _FOREACH = re.compile(r"foreach\s*\(\s*(\w+)\s+(?:IN\s+(LISTS|ITEMS)\s+)?(.*)\)", re.I | re.S)
@@ -802,14 +874,16 @@ def read_tree(start: Path, stub_variants: Iterable[Path] = (), excluded: Iterabl
     tree = tree if tree is not None else BuildTree()
     variables = variables or {}
 
-    def read(cmake_file: Path, testing: bool) -> None:
+    def read(cmake_file: Path, testing: bool, under: str = "") -> None:
         cmake_file = cmake_file.resolve()
         if cmake_file in tree.files or not cmake_file.is_file():
             return
         applied: List[Command] = []
         tree.files[cmake_file] = applied
+        if under:
+            tree.conditional[cmake_file] = under
         for command in read_commands(cmake_file.read_text(errors="replace")):
-            if not in_variant(command, testing):
+            if not in_variant(command, testing) or off_host(command):
                 continue
             if restricts_host(command) and cmake_file.parent not in hosted:
                 break
@@ -829,14 +903,14 @@ def read_tree(start: Path, stub_variants: Iterable[Path] = (), excluded: Iterabl
                 for target in targets:
                     if command.name == "include":
                         if target.is_file():
-                            read(target, testing)
+                            read(target, testing, under or undecided(command))
                     # A module's own directory is not read again, but a library.cmake that adds the
                     # directory it is in (a library whose modules hang off a root CMakeLists.txt) does
                     # reach it
                     elif target.is_dir() and (target != cmake_file.parent or cmake_file.name != "CMakeLists.txt") \
                             and target not in excluded:
                         tree.directories.setdefault(target, cmake_file)
-                        read(target / "CMakeLists.txt", target in stub_variants)
+                        read(target / "CMakeLists.txt", target in stub_variants, under or undecided(command))
 
     start = start.resolve()
     read(start, start.parent in stub_variants)

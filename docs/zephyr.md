@@ -111,5 +111,5 @@ simulation's own channels from them; its state is in `fprime-wsts status`.
 - **`Zephyr.LoRa` and `Zephyr.ZephyrADCDriver`** have no surrogate in the catalog.
 - **What the board limits**: memory, stack sizes, flash, processor speed and 32-bit types
   ([Fidelity](fidelity.md); `cmake.bits: 32` builds for a 32-bit host).
-- **Other microcontroller platforms** (Arduino, STM32, SAMD) have drivers of their own, which
-  the catalog does not have yet.
+- **Other microcontroller platforms** (Arduino, STM32) have drivers of their own, which the catalog
+  does not have yet. For the SAMD21 without Zephyr, see [SAMD21 deployments](samd.md).

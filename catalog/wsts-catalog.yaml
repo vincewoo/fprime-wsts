@@ -17,6 +17,8 @@
 #                polled UART), and a link of a system may end at it
 #   gpio_endpoint  true: the surrogate serves a GPIO pin through ports of its own shape (a pulse-capture
 #                driver), and a gpio link of a system may end at it
+#   needs        FPP names of components whose definitions the surrogate's own FPP uses (port types and
+#                enumerations of a library): it is offered only where they are all there
 surrogates:
   - surrogate: Wsts.SimByteStream
     replaces:
@@ -75,6 +77,7 @@ surrogates:
     replaces:
       - Drv.LinuxGpioDriver
       - Zephyr.ZephyrGpioDriver
+      - Samd21.GpioDriver
 
   # For register interface components: what flight device drivers read and write
   # memory-mapped registers through. Those are components of a project or its libraries, so
@@ -100,3 +103,38 @@ surrogates:
     endpoint: none
     replaces:
       - Zephyr.ZephyrTouchReset
+
+  # fprime-samd, F Prime's library for the Microchip SAMD21 without an operating system (docs/samd.md).
+  # Its main loop asks each driver for work (activeIn) and sleeps (wfi, the cortex-m shim). There is no
+  # DMA controller: the ports that lead to it are left out at both ends
+  - surrogate: Wsts.SimSamdRtc
+    endpoint: none
+    needs: [Samd21.RtcDriver]
+    replaces: [Samd21.RtcDriver]
+  - surrogate: Wsts.SimSamdProcTime
+    endpoint: none
+    needs: [Samd21.ProcTime]
+    replaces: [Samd21.ProcTime]
+  - surrogate: Wsts.SimSamdDma
+    endpoint: none
+    needs: [Samd21.DmaDriver]
+    replaces: [Samd21.DmaDriver]
+    ports: {sendTransactionIn: null, linkToFrontIn: null, abortTransactionIn: null, readWritebackIn: null, transactionIsrOut: null}
+  - surrogate: Wsts.SimSamdUsart
+    needs: [Samd21.UsartDriver]
+    replaces: [Samd21.UsartDriver]
+    bytestream_endpoint: true
+    ports: {dmaQueueOut: null, dmaRxCircular: null, dmaRxRead: null, dmaReplyIn: null}
+  - surrogate: Wsts.SimSamdI2c
+    needs: [Samd21.I2cDriver]
+    replaces: [Samd21.I2cDriver]
+    ports: {dmaTransactionOut: null, dmaTransactionAbortOut: null, dmaReplyIn: null}
+  - surrogate: Wsts.SimSamdSpi
+    needs: [Samd21.SpiDriver]
+    replaces: [Samd21.SpiDriver]
+    ports: {dmaTransactionOut: null, dmaTransactionAbortOut: null, dmaReplyIn: null}
+  # Analog input n is the register at offset 4 * n of its endpoint
+  - surrogate: Wsts.SimSamdAdc
+    needs: [Samd21.AdcDriver]
+    replaces: [Samd21.AdcDriver]
+    register_endpoint: true

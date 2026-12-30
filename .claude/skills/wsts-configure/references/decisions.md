@@ -139,6 +139,12 @@ For a microcontroller with Zephyr the same goes for `shims: [zephyr]`: sleeps, t
 catalog. A component that calls Zephyr's sensor, driver or file system API itself has to be
 substituted or guarded, and `CONFIG_...` macros that project code uses go in `defines`.
 
+For a microcontroller without an operating system (`docs/samd.md`), `shims: [cortex-m]` makes `wfi` in the
+main loop wait for the next tick. The drivers of `fprime-samd` (SAMD21) are in the catalog. A project
+with drivers of its own needs a surrogate for each, and the timer first: `Wsts.SimTick` with
+`options: "mode=interrupt"` where it has the ports of `Drv.Tick`, else one written after
+"Without an operating system" in `docs/surrogate-guide.md`.
+
 ## 5. Hardware instances
 
 **Survey table, column "What happens":**

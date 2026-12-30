@@ -835,12 +835,13 @@
       "type": "array",
       "items": {
         "enum": [
+          "cortex-m",
           "vxworks",
           "zephyr"
         ]
       },
       "uniqueItems": true,
-      "description": "Operating system APIs implemented for project code that calls them. vxworks: a POSIX-backed subset of taskLib, semLib, msgQLib, wdLib, sysLib, tickLib, intLib, logLib, errnoLib and ioLib (docs/vxworks-shim.md). zephyr: k_sleep, the uptime, spin locks, printk, sys_reboot and devices named in the device tree (docs/zephyr.md)"
+      "description": "Operating system APIs implemented for project code that calls them. vxworks: a POSIX-backed subset of taskLib, semLib, msgQLib, wdLib, sysLib, tickLib, intLib, logLib, errnoLib and ioLib (docs/vxworks-shim.md). zephyr: k_sleep, the uptime, spin locks, printk, sys_reboot and devices named in the device tree (docs/zephyr.md). cortex-m: wfi and other instructions in the inline assembly of a program without an operating system (docs/samd.md)"
     },
     "ids": {
       "type": "array",

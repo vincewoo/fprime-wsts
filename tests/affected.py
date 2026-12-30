@@ -57,13 +57,14 @@ E2E = {
 }
 
 #: Each check, in the order to run them: the one that says something soonest first
-CHECKS = ["python", "core", *E2E, "package", "release-core", "release-ref", "release-devel", "release-zephyr",
+CHECKS = ["python", "core", *E2E, "package", "release-core", "release-ref", "release-devel", "release-zephyr", "release-samd",
           *(f"release-{name}" for name in E2E)]
 #: Those that only CI runs: installed with pip from an archive, and the same on older F Prime releases:
 #: v4.3, and v4.1 and v4.2 with the framework's Ref in place of the examples (release-ref). And on its
 #: development branch (release-devel: the Mission system). And a microcontroller's flight software: F Prime's
-#: reference project for Zephyr (release-zephyr), which is on a commit of that branch
-CI_ONLY = {"package", "release-core", "release-ref", "release-devel", "release-zephyr", *(f"release-{name}" for name in E2E)}
+#: reference project for Zephyr (release-zephyr), and that of fprime-samd, which runs without an operating
+#: system (release-samd), both on commits of that branch
+CI_ONLY = {"package", *(name for name in CHECKS if name.startswith("release-"))}
 
 ALL = frozenset(CHECKS)
 RELEASE = {name for name in CHECKS if name.startswith("release-")}
@@ -87,6 +88,8 @@ RULES = [
     ("tests/e2e-multidrop/*", {"multidrop", "release-multidrop"}),
     ("tests/e2e-ref/*", {"release-ref"}),
     ("tests/e2e-zephyr/*", {"release-zephyr"}),
+    ("tests/e2e-samd/*", {"release-samd"}),
+    ("Wsts/Samd21/*", {"python", "release-samd"}),  # built only where fprime-samd is a library
     ("tests/release/*", RELEASE),
     ("tests/affected.py", {"python"}),
     ("Wsts/*/test/*", {"core", "release-core"}),
@@ -94,8 +97,8 @@ RULES = [
     (".claude/*", {"python"}),
     ("examples/multidrop/*", {"python", "core", "multidrop", "release-multidrop"}),
     ("examples/multidrop-sim/*", {"python", "core", "multidrop", "release-multidrop"}),
-    ("examples/mission/*", ALL - {"package", "release-core", "release-ref", "release-zephyr", "multidrop", "release-multidrop"}),
-    ("examples/mission-sim/*", ALL - {"package", "release-core", "release-ref", "release-zephyr", "multidrop", "release-multidrop"}),
+    ("examples/mission/*", ALL - {"package", "release-core", "release-ref", "release-zephyr", "release-samd", "multidrop", "release-multidrop"}),
+    ("examples/mission-sim/*", ALL - {"package", "release-core", "release-ref", "release-zephyr", "release-samd", "multidrop", "release-multidrop"}),
     ("python/*", ALL - {"release-core"}),  # which compiles and runs C++ only
 ]
 
@@ -123,7 +126,7 @@ def commands(check: str) -> list:
     if check == "core":
         return [*(f"fprime-wsts generate {e2e['manifest']} --check" for e2e in E2E.values()),
                 "fprime-util generate --ut  # once",
-                *(f"(cd Wsts/{part} && fprime-util check)" for part in ("Core", "Os", "VxWorks", "Zephyr"))]
+                *(f"(cd Wsts/{part} && fprime-util check)" for part in ("Core", "Os", "VxWorks", "Zephyr", "CortexM"))]
     e2e = E2E[check]
     test = (f"pytest {e2e['tests']} -p fprime_wsts.pytest_plugin {e2e['option']} {e2e['directory']} --wsts-auto-ports "
             f"--wsts-gds --dictionary {e2e['directory']}/{e2e['dictionary']}")

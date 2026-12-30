@@ -62,6 +62,13 @@ these say exactly what each key, option and format does.
     Flight software for a microcontroller that runs Zephyr, unchanged on a workstation: what
     replaces its drivers, which calls to Zephyr work, and what is not covered.
 
+-   :material-memory:{ .lg .middle } **[SAMD21 deployments](../samd.md)**
+
+    ---
+
+    Flight software for a microcontroller without an operating system: the main loop, what
+    replaces the drivers of `fprime-samd`, and a project with drivers of its own.
+
 </div>
 
 ## Quick reference

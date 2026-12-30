@@ -613,7 +613,10 @@ Recipes and reasons:
 
 `shims` lists operating system APIs that project code calls and the toolkit implements on
 the host: `vxworks`, the [VxWorks API shim](vxworks-shim.md) (`Wsts/VxWorks`), and `zephyr`, a
-small part of [Zephyr's](zephyr.md#code-that-calls-zephyr) (`Wsts/Zephyr`). For each, the overlay puts the shim's headers on every module's include
+small part of [Zephyr's](zephyr.md#code-that-calls-zephyr) (`Wsts/Zephyr`). A third, `cortex-m`, is for
+programs without an operating system: it gives `wfi` and a few other instructions in inline assembly
+[a meaning on the host](samd.md#the-main-loop) (`Wsts/CortexM`), through a header in front of every source.
+For each of the others, the overlay puts the shim's headers on every module's include
 path (after the module's own), links the shim into the deployment as a whole archive, and
 the host check counts its headers as provided. The calls it implements in simulated time
 are left out of the report's "Code that waits on the host". Report: `shims`, and a section
@@ -914,7 +917,8 @@ surrogates:
 ```
 
 A catalog entry may also carry `ports`, `ports_for`, `queue_size`, `stack_size`, `priority`
-and `cpu` (see [Surrogates of another kind](#surrogates-of-another-kind-or-with-other-port-names)).
+and `cpu` (see [Surrogates of another kind](#surrogates-of-another-kind-or-with-other-port-names)), and `needs`,
+components without which the entry is left out: those of a library whose types the surrogate's own FPP uses.
 
 Built-in surrogates (`catalog/wsts-catalog.yaml`):
 
@@ -926,8 +930,11 @@ Built-in surrogates (`catalog/wsts-catalog.yaml`):
 | `Wsts.SimGpio` | `Drv.Gpio` (one pin per instance) | `Drv.LinuxGpioDriver` | |
 | `Wsts.SimRegister` | 32-bit and 64-bit register reads and writes, an interrupt output ([Register blocks](#register-blocks)) | nothing by itself: the manifest names a project's register interface component | `irq=serial\|direct\|off` |
 | `Wsts.SimSpaceWire` | `Drv.PassiveBufferDriver` (one packet a buffer) + `allocate`, `deallocate`, `run` ([SpaceWire](user-guide/spacewire.md)) | nothing by itself: F´ has no SpaceWire driver, so the manifest names the project's | |
-| `Wsts.SimTick` | `Drv.Tick` | `Svc.LinuxTimer`, `VxWorksSvc.VxWatchDogTimer` | `mode=block\|thread`, `tick_hz=<n>` |
+| `Wsts.SimTick` | `Drv.Tick` | `Svc.LinuxTimer`, `VxWorksSvc.VxWatchDogTimer` | `mode=block\|thread\|interrupt`, `tick_hz=<n>`. `interrupt`: the [main loop](samd.md#a-project-with-its-own-drivers) of a program without an operating system takes a tick at each `wfi` |
 | `Wsts.SimTime` | `Svc.Time` (the time port; no bus endpoint) | `Svc.PosixTime`, `Svc.ChronoTime`, `Svc.OsTime` | |
+
+Those for the drivers of `fprime-zephyr` and `fprime-samd` are in [zephyr.md](zephyr.md#what-replaces-what)
+and [samd.md](samd.md#what-replaces-what).
 
 Stock components that are not surrogates, for instances the simulation adds:
 `Wsts.BusByteStreamDevice`, `Wsts.BusI2cDevice`, `Wsts.BusSpiDevice` and

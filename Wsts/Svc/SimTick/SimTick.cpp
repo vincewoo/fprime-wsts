@@ -6,45 +6,18 @@
 
 #include <algorithm>
 #include <chrono>
-#include <csignal>
 #include <cstdlib>
 #include <cstring>
 
 #include <Os/RawTime.hpp>
 #include <Wsts/Core/Activity.hpp>
 #include <Wsts/Core/Control.hpp>
+#include <Wsts/Core/MainLoop.hpp>
 
 namespace Wsts {
 
-namespace {
-
-//! Set by a signal that ends the run, where flight software's main() has no handler of its own
-std::atomic<bool> s_interrupted{false};
-
-extern "C" void wstsTickInterrupted(int) {
-    s_interrupted.store(true);
-}
-
-//! A program for a microcontroller ends when the power does: its main() handles no signal, and
-//! never leaves its loop. One that has a handler keeps it
-void endOnSignal(int signal) {
-    struct sigaction current;
-    if (::sigaction(signal, nullptr, &current) != 0 || (current.sa_flags & SA_SIGINFO) != 0 ||
-        current.sa_handler != SIG_DFL) {
-        return;
-    }
-    struct sigaction ours;
-    std::memset(&ours, 0, sizeof(ours));
-    ours.sa_handler = wstsTickInterrupted;
-    ours.sa_flags = SA_RESTART;
-    (void)::sigemptyset(&ours.sa_mask);
-    (void)::sigaction(signal, &ours, nullptr);
-}
-
-}  // namespace
-
 SimTick::SimTick(const char* compName)
-    : SimTickComponentBase(compName), m_threaded(false), m_tickHz(60), m_quit(true), m_intervalUs(1000) {
+    : SimTickComponentBase(compName), m_threaded(false), m_interrupt(false), m_tickHz(60), m_quit(true), m_intervalUs(1000) {
     // Registered at construction so the runtime knows not to start its fallback ticker
     Control::get().registerTickSource();
 }
@@ -56,6 +29,7 @@ SimTick::~SimTick() {
 void SimTick::wstsBind(const char* endpoint, const char* options) {
     (void)endpoint;
     m_threaded = (std::strstr(options, "mode=thread") != nullptr);
+    m_interrupt = (std::strstr(options, "mode=interrupt") != nullptr);
     const char* hz = std::strstr(options, "tick_hz=");
     if (hz != nullptr) {
         const long value = std::strtol(hz + 8, nullptr, 0);
@@ -77,7 +51,9 @@ void SimTick::begin(U64 microseconds) {
     m_quit.store(false);
     // Cycle sources with their own rate are fed from the simulated time of each tick
     Control::get().setTickPeriod(microseconds * 1000u);
-    if (m_threaded) {
+    if (m_interrupt) {
+        MainLoop::get().start(microseconds * 1000u, [this]() { this->cycleOut(); });
+    } else if (m_threaded) {
         if (!m_thread.joinable()) {
             m_thread = std::thread([this, microseconds]() { this->loop(microseconds); });
         }
@@ -108,25 +84,32 @@ void SimTick::tick(U64 microseconds) {
         // of the tick and theirs, nothing is on a queue yet
         Activity::Scope tickWork;
         control.onTick();
-        if (this->isConnected_CycleOut_OutputPort(0)) {
-            Os::RawTime cycleStart;
-            (void)cycleStart.now();
-            this->CycleOut_out(0, cycleStart);
-        }
+        this->cycleOut();
     }
     control.finishTick();
 }
 
+void SimTick::cycleOut() {
+    if (this->isConnected_CycleOut_OutputPort(0)) {
+        Os::RawTime cycleStart;
+        (void)cycleStart.now();
+        this->CycleOut_out(0, cycleStart);
+    }
+}
+
 void SimTick::start() {
+    if (m_interrupt) {
+        this->begin(m_intervalUs);
+        return;
+    }
     m_quit.store(false);
     Control::get().setTickPeriod(m_intervalUs * 1000u);
     m_next = std::chrono::steady_clock::now();
-    endOnSignal(SIGINT);
-    endOnSignal(SIGTERM);
+    MainLoop::endOnSignals();
 }
 
 void SimTick::cycle() {
-    if (s_interrupted.load()) {
+    if (MainLoop::ended()) {
         Control::get().endProcess();  // between two ticks
     }
     if (m_quit.load()) {

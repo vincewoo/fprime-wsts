@@ -169,7 +169,7 @@ def test_build_on_host_adds_a_module_that_restrict_platforms_keeps_off_a_linux_h
     cmake = project / IMU_MANAGER / "CMakeLists.txt"
     cmake.write_text('restrict_platforms("baremetal")  # its unit tests need the target\'s types\n' + cmake.read_text())
 
-    with pytest.raises(WstsError, match=r"cannot build on Linux \[restrict_platforms\(\"baremetal\"\)"):
+    with pytest.raises(WstsError, match=r"cannot build on Linux \[restrict_platforms\(baremetal\)"):
         generate(project, payload(), tmp_path / "out")
 
     result = generate(project, payload(cmake={"build_on_host": [IMU_MANAGER]}), tmp_path / "out2")

@@ -26,6 +26,7 @@ names no drivers.
 | Simple values in the flight root `CMakeLists.txt` | Carried over; the rest reported with the key to use |
 | Flight code that calls the VxWorks kernel without guards | `shims: [vxworks]` ([below](#code-that-calls-the-vxworks-kernel)) |
 | A microcontroller with Zephyr | Its drivers are in the catalog, and `shims: [zephyr]` for code that calls Zephyr ([Zephyr deployments](../zephyr.md)) |
+| A SAMD21 with `fprime-samd`, or another microcontroller without an operating system | `fprime-samd`'s drivers are in the catalog, and `shims: [cortex-m]` has the main loop's `wfi` wait for the next tick ([SAMD21 deployments](../samd.md)) |
 
 ## What you write
 

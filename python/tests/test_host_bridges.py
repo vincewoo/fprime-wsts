@@ -674,13 +674,13 @@ def test_unit_test_sources_ask_nothing_of_the_host(tmp_path):
     for stub, expected in ((True, ["Stub.cpp"]), (False, ["Sdk.cpp"])):
         tree = flight_cmake.read_tree(module / "CMakeLists.txt", stub_variants=[module] if stub else [])
         sources = hostcheck.module_sources(tree, lambda path: "Cam")
-        assert [source.name for source, _ in sources] == expected
+        assert [source.name for source, _, _ in sources] == expected
         assert hostcheck.scan_cmake(tree, lambda path: "Cam", lambda path: path.name)["libraries"] == {}
     # A module that names no sources compiles what is in its directory, not its tests'
     bare = write_cmake(tmp_path / "Bare", "register_fprime_ut(SOURCES test/ut/T.cpp)\nregister_fprime_module()\n")
     (bare / "Bare.cpp").write_text("")
     tree = flight_cmake.read_tree(bare / "CMakeLists.txt")
-    assert [source.name for source, _ in hostcheck.module_sources(tree, lambda path: "Bare")] == ["Bare.cpp"]
+    assert [source.name for source, _, _ in hostcheck.module_sources(tree, lambda path: "Bare")] == ["Bare.cpp"]
 
 
 @needs_fpp

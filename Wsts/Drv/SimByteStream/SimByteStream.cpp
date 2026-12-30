@@ -9,6 +9,7 @@
 
 #include <Wsts/Core/Bus.hpp>
 #include <Wsts/Core/Control.hpp>
+#include <Wsts/Core/MainLoop.hpp>
 
 namespace Wsts {
 
@@ -38,7 +39,12 @@ void SimByteStream::wstsBind(const char* endpoint, const char* options) {
             m_chunk = static_cast<FwSizeType>(value);
         }
     }
-    Bus::get().bindByteStream(m_endpoint, [this](const Bytes& data) { this->receive(data); });
+    Bus::get().bindByteStream(m_endpoint, [this](const Bytes& data) {
+        // Flight software without an operating system takes it in its main loop
+        if (!MainLoop::get().post([this, data]() { this->receive(data); })) {
+            this->receive(data);
+        }
+    });
     Control::get().addTickListener([this](std::uint64_t, bool) { this->reconnect(); });
 }
 

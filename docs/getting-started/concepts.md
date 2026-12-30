@@ -58,9 +58,10 @@ interfaces:
 | `Wsts.SimByteStream` | UART drivers; socket drivers at the end of a system link |
 | `Wsts.SimI2c` | `Drv.LinuxI2cDriver`, `Zephyr.ZephyrI2cDriver` |
 | `Wsts.SimSpi` | `Drv.LinuxSpiDriver`, `Zephyr.ZephyrSpiDriver` |
-| `Wsts.SimGpio` | `Drv.LinuxGpioDriver`, `Zephyr.ZephyrGpioDriver` (one pin per instance) |
+| `Wsts.SimGpio` | `Drv.LinuxGpioDriver`, `Zephyr.ZephyrGpioDriver` `Samd21.GpioDriver` (one pin per instance) |
 | `Wsts.SimTick` | `Svc.LinuxTimer`, `VxWorksSvc.VxWatchDogTimer`, `Zephyr.ZephyrRateDriver` |
 | `Wsts.SimTime` | `Svc.PosixTime`, `Svc.ChronoTime`, `Svc.OsTime`, `Zephyr.ZephyrTime` |
+| `Wsts.SimSamd...` | The other drivers of [`fprime-samd`](../samd.md) |
 | `Wsts.SimSpaceWire` | A project's SpaceWire driver, named in the manifest |
 | `Wsts.SimRegister` | A project's *register interface component*, named in the manifest |
 

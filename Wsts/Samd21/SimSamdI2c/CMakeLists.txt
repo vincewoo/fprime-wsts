@@ -1,0 +1,12 @@
+register_fprime_library(
+    AUTOCODER_INPUTS
+        "${CMAKE_CURRENT_LIST_DIR}/SimSamdI2c.fpp"
+    SOURCES
+        "${CMAKE_CURRENT_LIST_DIR}/SimSamdI2c.cpp"
+    HEADERS
+        "${CMAKE_CURRENT_LIST_DIR}/SimSamdI2c.hpp"
+    DEPENDS
+        fprime-samd_Drv_Types
+        fprime-samd_Svc_Types
+        Wsts_Core
+)

@@ -32,6 +32,7 @@ register_fprime_module(
         "${CMAKE_CURRENT_LIST_DIR}/LinkLine.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/LinkTiming.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/GroundRelay.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/MainLoop.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/Runtime.cpp"
     HEADERS
         "${CMAKE_CURRENT_LIST_DIR}/Activity.hpp"
@@ -58,6 +59,7 @@ register_fprime_module(
         "${CMAKE_CURRENT_LIST_DIR}/LinkLine.hpp"
         "${CMAKE_CURRENT_LIST_DIR}/LinkTiming.hpp"
         "${CMAKE_CURRENT_LIST_DIR}/GroundRelay.hpp"
+        "${CMAKE_CURRENT_LIST_DIR}/MainLoop.hpp"
         "${CMAKE_CURRENT_LIST_DIR}/Runtime.hpp"
     DEPENDS
         Threads::Threads

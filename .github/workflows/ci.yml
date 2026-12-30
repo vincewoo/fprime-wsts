@@ -104,6 +104,7 @@ jobs:
           (cd Wsts/Os && fprime-util check -j"$(nproc)")
           (cd Wsts/VxWorks && fprime-util check -j"$(nproc)")
           (cd Wsts/Zephyr && fprime-util check -j"$(nproc)")
+          (cd Wsts/CortexM && fprime-util check -j"$(nproc)")
 
   package:
     needs: changes
@@ -230,6 +231,7 @@ jobs:
           (cd Wsts/Os && fprime-util check -j"$(nproc)")
           (cd Wsts/VxWorks && fprime-util check -j"$(nproc)")
           (cd Wsts/Zephyr && fprime-util check -j"$(nproc)")
+          (cd Wsts/CortexM && fprime-util check -j"$(nproc)")
 
   # The releases before v4.3, on the framework's own Ref deployment: the examples are written in FPP
   # that those do not have
@@ -323,6 +325,55 @@ jobs:
       - name: Show the simulation logs when something fails
         if: failure()
         run: tail -n 100 "$SIM"/wsts/ReferenceDeployment/wsts-logs/*.log || true
+
+  # Flight software without an operating system: the reference project of fprime-samd (Microchip SAMD21), at
+  # the commits tests/release/samd.sh names, with the F Prime tools it pins
+  release-samd:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.checks), 'release-samd')
+    name: SAMD21 reference
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      FLIGHT: ${{ github.workspace }}/../samd-reference
+      SIM: ${{ github.workspace }}/../samd-sim
+    steps:
+      # Without the submodules: the simulation is built with the reference's own F Prime
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Fetch the reference, install its tools and fprime-wsts
+        run: |
+          tests/release/samd.sh "$FLIGHT"
+          pip install -r "$FLIGHT/lib/fprime/requirements.txt" -r "$FLIGHT/lib/fprime-samd/requirements.txt" -e './python[mcp]' pytest
+
+      - uses: ./.github/actions/ccache
+        with:
+          name: release-samd
+
+      # Nothing is filled in by hand: what `init` writes is what is built
+      - name: Survey, generate and build
+        run: |
+          fprime-wsts init "$FLIGHT" --deployment CuriosityReference --output "$SIM" --no-submodule
+          fprime-wsts build "$SIM/wsts.yaml"
+
+      - name: End-to-end tests
+        run: |
+          D="$SIM/wsts/CuriosityReference"
+          pytest tests/e2e-samd -p fprime_wsts.pytest_plugin --wsts-deployment "$D" --wsts-auto-ports --wsts-gds \
+            --dictionary "$(ls "$D"/build-artifacts/Linux/*/dict/TopTopologyDictionary.json)"
+
+      - name: Show the simulation logs when something fails
+        if: failure()
+        run: tail -n 100 "$SIM"/wsts/CuriosityReference/wsts-logs/*.log || true
 
   # F Prime's development branch, at the commit tests/release/prepare.sh names: what the next release
   # changes (its FPP tools, how it selects Os implementations) is supported before it is out

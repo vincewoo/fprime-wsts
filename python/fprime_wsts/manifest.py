@@ -96,6 +96,9 @@ class Surrogate:
     # True for a surrogate that serves a GPIO endpoint through ports of its own shape (a pulse-capture driver
     # with no gpioWrite and gpioRead): a gpio link of a system may end at it all the same
     gpio_endpoint: bool = False
+    # Components whose definitions the surrogate's own FPP needs (port types and enumerations of a library):
+    # it is offered, and read, only where they are all there
+    needs: List[str] = field(default_factory=list)
 
     @property
     def cpp_name(self) -> str:
@@ -200,6 +203,7 @@ def load_catalog(path: Path) -> List[Surrogate]:
                 bytestream_endpoint=_flag(entry.get("bytestream_endpoint"),
                                           f"{path}: {entry['surrogate']}: bytestream_endpoint"),
                 gpio_endpoint=_flag(entry.get("gpio_endpoint"), f"{path}: {entry['surrogate']}: gpio_endpoint"),
+                needs=[str(name) for name in entry.get("needs") or []],
             )
         )
     return surrogates
@@ -518,9 +522,11 @@ KNOWN_KEYS = {
     "ground_relay", "requires", "reboot", "power",
 }
 #: Operating system APIs the toolkit implements for project code that calls them (`shims`)
-SHIMS = {"vxworks": "Wsts/VxWorks", "zephyr": "Wsts/Zephyr"}
+SHIMS = {"cortex-m": "Wsts/CortexM", "vxworks": "Wsts/VxWorks", "zephyr": "Wsts/Zephyr"}
+#: The one that is no operating system: instructions of a microcontroller in inline assembly
+CORTEX_M = "cortex-m"
 #: Where each is documented
-SHIM_DOCS = {"vxworks": "docs/vxworks-shim.md", "zephyr": "docs/zephyr.md"}
+SHIM_DOCS = {"cortex-m": "docs/samd.md", "vxworks": "docs/vxworks-shim.md", "zephyr": "docs/zephyr.md"}
 TIME_KEYS = {"mode", "epoch", "journal", "highest_priority", "hung_task"}
 #: time.hung_task: simulated time goes on without the task if there is a watchdog that is on, never, or always
 HUNG_TASK = ("watchdog", "stop", "go_on")
