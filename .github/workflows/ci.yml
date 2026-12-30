@@ -105,6 +105,7 @@ jobs:
           (cd Wsts/VxWorks && fprime-util check -j"$(nproc)")
           (cd Wsts/Zephyr && fprime-util check -j"$(nproc)")
           (cd Wsts/CortexM && fprime-util check -j"$(nproc)")
+          (cd Wsts/Heap && fprime-util check -j"$(nproc)")
 
   package:
     needs: changes
@@ -232,6 +233,7 @@ jobs:
           (cd Wsts/VxWorks && fprime-util check -j"$(nproc)")
           (cd Wsts/Zephyr && fprime-util check -j"$(nproc)")
           (cd Wsts/CortexM && fprime-util check -j"$(nproc)")
+          (cd Wsts/Heap && fprime-util check -j"$(nproc)")
 
   # The releases before v4.3, on the framework's own Ref deployment: the examples are written in FPP
   # that those do not have
@@ -360,10 +362,13 @@ jobs:
         with:
           name: release-samd
 
-      # Nothing is filled in by hand: what `init` writes is what is built
+      # Nothing is filled in by hand: what `init` writes is what is built. Plus the chip's program, for its
+      # memory (docs/user-guide/memory.md), which is built from the same sources: tests/chip/README.md
       - name: Survey, generate and build
         run: |
           fprime-wsts init "$FLIGHT" --deployment CuriosityReference --output "$SIM" --no-submodule
+          xz -dc tests/chip/CuriosityReference.elf.xz > "$SIM/CuriosityReference.elf"
+          printf '\nmemory:\n  elf: CuriosityReference.elf\n' >> "$SIM/wsts.yaml"
           fprime-wsts build "$SIM/wsts.yaml"
 
       - name: End-to-end tests

@@ -76,6 +76,7 @@ class MainLoop {
   private:
     MainLoop() = default;
     void take();
+    void sleep(std::vector<Work>& posted);
 
     std::atomic<bool> m_active{false};
     std::uint64_t m_periodNs = 0;

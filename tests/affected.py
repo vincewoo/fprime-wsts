@@ -90,6 +90,7 @@ RULES = [
     ("tests/e2e-zephyr/*", {"release-zephyr"}),
     ("tests/e2e-samd/*", {"release-samd"}),
     ("tests/e2e-samd-own/*", {"release-samd"}),
+    ("tests/chip/*", {"python", "release-samd"}),  # a program built for the chip, and how deep its stack gets
     ("tests/release/samd*", {"release-samd"}),
     ("tests/release/own-shapes/*", {"python", "release-samd"}),
     ("Wsts/Samd21/*", {"python", "release-samd"}),  # built only where fprime-samd is a library
@@ -129,7 +130,7 @@ def commands(check: str) -> list:
     if check == "core":
         return [*(f"fprime-wsts generate {e2e['manifest']} --check" for e2e in E2E.values()),
                 "fprime-util generate --ut  # once",
-                *(f"(cd Wsts/{part} && fprime-util check)" for part in ("Core", "Os", "VxWorks", "Zephyr", "CortexM"))]
+                *(f"(cd Wsts/{part} && fprime-util check)" for part in ("Core", "Os", "VxWorks", "Zephyr", "CortexM", "Heap"))]
     e2e = E2E[check]
     test = (f"pytest {e2e['tests']} -p fprime_wsts.pytest_plugin {e2e['option']} {e2e['directory']} --wsts-auto-ports "
             f"--wsts-gds --dictionary {e2e['directory']}/{e2e['dictionary']}")

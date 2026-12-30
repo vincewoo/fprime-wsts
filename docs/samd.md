@@ -202,5 +202,6 @@ what comes out (`tests/e2e-samd-own`).
   replaced, or guarded.
 - **Interrupt timing.** No handler runs in the middle of flight code, so races between the two do not
   show.
-- **What the chip limits**: 32 KiB of memory, the stack, flash, processor speed and 32-bit types
-  ([Fidelity](fidelity.md); `cmake.bits: 32` builds for a 32-bit host).
+- **What the chip limits**: flash, processor speed and 32-bit types ([Fidelity](fidelity.md); `cmake.bits: 32`
+  builds for a 32-bit host). Its RAM and stack are counted when the manifest names the chip's program:
+  [Memory of a microcontroller](user-guide/memory.md).

@@ -28,6 +28,7 @@ from . import forward as forwarding
 from . import endpoint_cmd, model_cmd
 from . import model_tlm
 from . import power
+from . import memory
 from . import sim_tlm
 from . import registers
 from . import samd
@@ -1142,6 +1143,16 @@ def make_plan(model: fpp.Model, manifest: Manifest, catalog: List[Surrogate], to
         plan.ground_relay = _plan_ground_relay(plan, manifest, endpoints, no_endpoint_hint)
     _check_tick_sources(plan, model, framework, manifest)
 
+    if manifest.memory:
+        replaced = {sub.instance.name for sub in plan.substitutions}
+        tasks = sorted(name for name in topology.instances if name not in replaced and name in model.instances
+                       and model.components[model.instances[name].component].kind == "active")
+        if tasks:
+            plan.warnings.append(
+                f"memory: {', '.join(tasks[:4])}{f' and {len(tasks) - 4} more' if len(tasks) > 4 else ''} "
+                f"{'has a task of its' if len(tasks) == 1 else 'have tasks of their'} own. Only the stack of the main "
+                "loop is counted, and nothing of those of tasks (docs/user-guide/memory.md)")
+
     # ---- Simulator components and bus devices ----
     wsts_ids = [(prefix_of(topology) + SETUP_INSTANCE, plan.setup_base_id, plan.setup_base_id + ID_BLOCK - 1)]
     if manifest.control_enabled:
@@ -1198,7 +1209,8 @@ def make_plan(model: fpp.Model, manifest: Manifest, catalog: List[Surrogate], to
             bus if manifest.telemetry["bus"] else [],
             sorted({name for link in plan.links for name in link.registered}) if manifest.telemetry["links"] else [],
             manifest.telemetry["timing"],
-            supplies=[supply.name for supply in plan.supplies] if manifest.telemetry["bus"] else [])
+            supplies=[supply.name for supply in plan.supplies] if manifest.telemetry["bus"] else [],
+            memory=bool(manifest.memory) and manifest.telemetry["memory"])
         if manifest.telemetry["links"]:
             # A wire (gpio) has a latency, and no line to load
             timed = [link for link in plan.links if link.end.timing and link.kind != "gpio"]
@@ -2577,6 +2589,9 @@ def build_report(plan: Plan, model: fpp.Model, manifest: Manifest, libraries: Di
         # Only what the manifest gives, so that reports of other deployments are unchanged
         **({"reboot": manifest.reboot} if manifest.reboot else {}),
         **({"power": power.report(plan.supplies)} if plan.supplies else {}),
+        **({"memory": {**manifest.memory, "driver_calls": memory.driver_calls(
+            [(sub.instance.name, sub.original.name) for sub in plan.substitutions], plan.topology.connections,
+            lambda name: model.instances[name].component if name in model.instances else None)}} if manifest.memory else {}),
         "substitutions": substitutions,
         "kept_hardware_instances": plan.kept_hardware,
         # Only when there is one, so that reports of other deployments are unchanged: the flight
@@ -2615,6 +2630,7 @@ def build_report(plan: Plan, model: fpp.Model, manifest: Manifest, libraries: Di
         "sim_telemetry": ({"instance": sim_tlm.INSTANCE, "base_id": plan.sim_tlm_base_id,
                            "endpoints": plan.sim_channels.endpoints, "links": plan.sim_channels.links,
                            **({"supplies": plan.sim_channels.supplies} if plan.sim_channels.supplies else {}),
+                           **({"memory": True} if plan.sim_channels.memory else {}),
                            "timing": plan.sim_channels.timing, "channels": len(plan.sim_channels.channel_names())}
                           if plan.sim_channels else None),
         "bridge": manifest.bridge,
@@ -2942,10 +2958,13 @@ def render_report(report: dict) -> str:
         groups = ([f"bus traffic of {', '.join(f'`{e}`' for e in telemetry['endpoints'])}"] if telemetry["endpoints"] else [])
         groups += ([f"supplies {', '.join(f'`{s}`' for s in telemetry['supplies'])}"] if telemetry.get("supplies") else [])
         groups += ["timing"] if telemetry["timing"] else []
+        groups += ["the chip's memory"] if telemetry.get("memory") else []
         groups += ([f"links {', '.join(f'`{l}`' for l in telemetry['links'])}"] if telemetry["links"] else [])
         lines += ["", "## Simulation telemetry", "",
                   f"`{telemetry['instance']}` ({telemetry['channels']} channels, published with `wstsControl`'s): "
                   + "; ".join(groups) + "."]
+    if report.get("memory"):
+        lines += ["", "## Memory of the chip", "", *memory.report_lines(report["memory"])]
     lines += ["", "## Device models", ""]
     for model in report["models"]:
         address = ((" any address" if model["address"] == "any" else f" address {model['address']:#x}")
@@ -4278,6 +4297,9 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
            "if (TARGET Wsts_Samd21_Reset)",
            "    target_link_libraries(${FPRIME_CURRENT_MODULE} PRIVATE Wsts_Samd21_Reset)",
            "endif()"] if on_samd21 else []),
+        *(["# What flight software takes from the heap, counted (`memory` in the manifest)",
+           'target_link_libraries(${FPRIME_CURRENT_MODULE} PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,Wsts_Heap>")']
+          if manifest.memory else []),
         *[line for shim in manifest.shims for line in (
             f"# The {SHIM_NAMES[shim]} {'' if shim == CORTEX_M else 'API '}shim (`shims` in the manifest), whole: any module may call it, whatever the",
             "# order in which the static libraries are linked",
@@ -4441,6 +4463,13 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
            'add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-include '
            f'\\"${{CMAKE_CURRENT_LIST_DIR}}/{rel(SHIM_INCLUDE[CORTEX_M] / "wsts-cortex-m.h")}\\">")']
           if CORTEX_M in manifest.shims else []),
+        *(["# `memory` in the manifest: every function of flight software tells as it is entered and left, and",
+           "# Wsts/Core/Memory.hpp adds up what each takes on the chip",
+           "if(NOT CMAKE_CXX_COMPILER_ID STREQUAL \"GNU\")",
+           "    message(FATAL_ERROR \"`memory` in the WSTS manifest needs GCC: other compilers cannot leave the "
+           "simulation's own functions out (-finstrument-functions-exclude-file-list)\")",
+           "endif()",
+           f'add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:{memory.COMPILE_OPTIONS}>")'] if manifest.memory else []),
         *[line for shim in manifest.shims if shim != CORTEX_M for line in (
             f"# The {SHIM_NAMES[shim]} API shim (`shims` in the manifest): {SHIM_EXAMPLES[shim]}, ... for every module,",
             "# found after the directories of the build's own",
@@ -4816,6 +4845,8 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
         report.setdefault("run", {"env": {}, "env_paths": []})["models"] = files
     if manifest.run_gds_args:
         report.setdefault("run", {"env": {}, "env_paths": []})["gds_args"] = list(manifest.run_gds_args)
+    if manifest.memory:
+        report["memory"]["elf"] = rel(manifest.resolve_sim(manifest.memory["elf"], project_root))
     if manifest.dynamics:
         from . import dynamics
 

@@ -8,6 +8,7 @@
 #include <Wsts/Core/Boot.hpp>
 #include <Wsts/Core/Clock.hpp>
 #include <Wsts/Core/LastCall.hpp>
+#include <Wsts/Core/Memory.hpp>
 #include <Wsts/Core/Power.hpp>
 #include <Wsts/Core/Storage.hpp>
 
@@ -32,6 +33,7 @@ const char* const EVENT_NAMES[] = {
     "fault_expired",    "faults_cleared",    "scenario_loaded",  "scenario_started", "scenario_completed",
     "scenario_stopped", "scenario_error",    "record_started",   "record_stopped",   "injected",
     "action_failed",    "log",               "booted",           "unanswered",       "power",
+    "memory_low",       "memory_overflow",
 };
 
 const char* const SCENARIO_STATE_NAMES[] = {"idle", "loaded", "running", "completed", "failed"};
@@ -283,6 +285,7 @@ void Control::onTick() {
     if (m_tickTimed) {
         m_tickStarted = Clock::now();
     }
+    Memory::get().tell();
     // Whatever the last tick caused should be finished by now. In real time nothing waits
     // for that: counted here, it says how far a deployment is from being steppable.
     if (Activity::get().pendingElsewhere() > 0) {
@@ -601,22 +604,26 @@ void Control::endProcess() {
 
 void Control::leave(BootKind kind) {
     Boot::get().page().rebootKind.store(static_cast<std::uint64_t>(kind));
+    this->endNow(Boot::EXIT_CODE, kind != BootKind::POWER_CYCLE);
+}
+
+void Control::endNow(int code, bool keepDevices) {
     // The log is flight software's output in blocks: what is in one is not lost. Written by a
     // thread of its own, as the devices are, since a thread that ended in the middle of printing,
     // or of an access to a device, may hold it up
     static std::atomic<bool> saved{false};
     static std::atomic<bool> never{false};
-    std::thread([kind]() {
-        if (kind != BootKind::POWER_CYCLE) {
+    std::thread([code, keepDevices]() {
+        if (keepDevices) {
             Control::get().saveDevices();
         }
         saved.store(true);
         (void)std::fflush(nullptr);
-        ::_exit(Boot::EXIT_CODE);
+        ::_exit(code);
     }).detach();
     (void)LastCall::wait(saved, LastCall::LIMIT_MS);
     (void)LastCall::wait(never, 1000);
-    ::_exit(Boot::EXIT_CODE);
+    ::_exit(code);
 }
 
 void Control::powerOff() {
@@ -1873,6 +1880,10 @@ SimStatus Control::status() {
     return status;
 }
 
+void Control::onMemory(bool overflow, const std::string& calls, std::uint32_t bytes, std::uint32_t total) {
+    this->post(overflow ? SimEvent::MEMORY_OVERFLOW : SimEvent::MEMORY_LOW, "", calls, bytes, total);
+}
+
 void Control::onRecord(const Record& record) {
     if (record.unanswered) {
         // Once per endpoint and address: a polled device with no model would otherwise give an
@@ -1966,6 +1977,9 @@ void Control::recordAction(const JsonObj& action) {
     // scenario management actions are not part of the scenario itself.
     if (op.rfind("record_", 0) != 0 && op.rfind("scenario_", 0) != 0) {
         JsonObj line = action;
+        // The number of a client's request is no part of the action: how often a client has asked for the status
+        // before depends on the host's timing, and two runs would record different bytes
+        line.remove("id");
         // At the tick it takes effect in: a scenario step applied inside a tick, at that
         // tick; an action from outside, between two ticks, at the next one, where a scenario
         // applies it again (before that tick is taken, in stepped time)

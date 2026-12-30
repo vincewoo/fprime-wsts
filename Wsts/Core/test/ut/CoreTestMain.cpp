@@ -44,6 +44,7 @@
 #include <Wsts/Core/LinkDatagram.hpp>
 #include <Wsts/Core/LinkRegistry.hpp>
 #include <Wsts/Core/LinkGpio.hpp>
+#include <Wsts/Core/Memory.hpp>
 #include <Wsts/Core/Signal.hpp>
 #include <Wsts/Core/Models.hpp>
 #include <Wsts/Core/Power.hpp>
@@ -5159,7 +5160,7 @@ TEST_F(CoreTest, ActionsUnderOneGateAreRecordedTogether) {
     Control::get().setStepped(true);
     for (int i = 0; i < 2; i++) {
         Control::ActionGate gate;
-        ASSERT_TRUE(run(R"({"op": "gpio_force", "endpoint": "pin", "level": true})"));
+        ASSERT_TRUE(run(R"({"id": 7, "op": "gpio_force", "endpoint": "pin", "level": true})"));
         // One replayed from a recording says how it is applied now
         ASSERT_TRUE(run(R"({"op": "gpio_force", "endpoint": "pin", "level": false, "together": true})"));
     }
@@ -5170,6 +5171,7 @@ TEST_F(CoreTest, ActionsUnderOneGateAreRecordedTogether) {
     for (std::string line; std::getline(file, line);) {
         if (line.find("gpio_force") != std::string::npos) {
             together.push_back(line.find(R"("together":true)") != std::string::npos);
+            EXPECT_EQ(line.find(R"("id")"), std::string::npos) << "the number of a client's request: " << line;
         }
     }
     EXPECT_EQ(together, (std::vector<bool>{false, true, false, true}));
@@ -6045,6 +6047,191 @@ TEST_F(CoreTest, AWatchdogThatGetsItsPowerBackStartsAgain) {
     EXPECT_FALSE(control.rebootRequested());
     control.onTick();
     EXPECT_TRUE(control.rebootRequested());
+}
+
+// ----------------------------------------------------------------------
+// The memory of a microcontroller (Memory.hpp)
+// ----------------------------------------------------------------------
+
+extern "C" const char __ehdr_start __attribute__((visibility("hidden")));
+
+namespace {
+
+//! Addresses that stand for functions of flight software, a table of what they take, and calls between them
+class ChipMemory : public ::testing::Test {
+  protected:
+    static constexpr int FUNCTIONS = 5;
+    enum { MAIN, LOOP, DRIVER, HANDLER, INLINED };
+
+    void load(const std::string& settings) {
+        const std::string path = "wsts-memory-ut.table";
+        {
+            std::ofstream file(path);
+            file << "# a comment\nstart 8\ninterrupts 100\nram 2048\nstatic 1000\n" << settings << "\n" << std::hex;
+            const char* const lines[FUNCTIONS] = {
+                " 16 0 5 main", " 24 0 1 Flight::Helper::run", " 40 10 18 Flight::Uart::send_handler",
+                " 200 32 17 Flight::Thing::go_handler", " 0 0 0 Flight::Thing::small"};
+            for (int at = 0; at < FUNCTIONS; at++) {
+                file << "f " << (reinterpret_cast<std::uintptr_t>(&s_functions[at]) -
+                                 reinterpret_cast<std::uintptr_t>(&__ehdr_start))
+                     << lines[at] << "\n";
+            }
+        }
+        std::error_code error;
+        ASSERT_TRUE(memory().load(path, error)) << error.message();
+        (void)std::remove(path.c_str());
+        memory().setOverflowHandler([this](Wsts::Memory::Overflow what, const std::string& calls) {
+            m_overflows++;
+            m_what = what;
+            m_calls = calls;
+        });
+    }
+    void TearDown() override {
+        memory().setOverflowHandler(nullptr);
+        memory().reset();
+    }
+    static Wsts::Memory& memory() { return Wsts::Memory::get(); }
+    static void enter(int function) { memory().enter(&s_functions[function]); }
+    static void leave(int function) { memory().leave(&s_functions[function]); }
+
+    static const char s_functions[FUNCTIONS];
+    int m_overflows = 0;
+    Wsts::Memory::Overflow m_what = Wsts::Memory::Overflow::REPORT;
+    std::string m_calls;
+};
+const char ChipMemory::s_functions[FUNCTIONS] = {};
+constexpr int ChipMemory::FUNCTIONS;
+
+}  // namespace
+
+TEST_F(ChipMemory, AddsUpTheFramesOfTheChip) {
+    this->load("budget 1000\nwarn 0");
+    enter(HANDLER);  // a constructor: main() has not begun
+    leave(HANDLER);
+    EXPECT_EQ(memory().use().stack, 0u);
+    enter(MAIN);
+    enter(LOOP);
+    EXPECT_EQ(memory().use().stack, 8u + 16u + 24u);
+    enter(DRIVER);
+    enter(INLINED);  // the chip's compiler merged it into what calls it
+    enter(HANDLER);
+    const std::uint32_t most = 8 + 16 + 24 + 40 + 200 + 32;
+    EXPECT_EQ(memory().use().stack, most);
+    EXPECT_EQ(memory().use().leastFree, 1000 - 100 - static_cast<int>(most));
+    EXPECT_EQ(memory().calls(), "main 40 > Uart 40 > Thing 232");
+    EXPECT_EQ(memory().path(), "main (16) > Flight::Helper::run (24) > Flight::Uart::send_handler (40) > "
+                               "Flight::Thing::go_handler (200 and 32 below)");
+    leave(HANDLER);
+    leave(INLINED);
+    leave(DRIVER);
+    enter(DRIVER);  // from here as from anywhere: what was left is gone
+    EXPECT_EQ(memory().use().stack, most);
+    leave(LOOP);  // DRIVER ended without saying so
+    enter(LOOP);
+    enter(HANDLER);
+    EXPECT_EQ(memory().use().stack, most);
+    Wsts::JsonObj status;
+    memory().addTo(status);
+    EXPECT_EQ(status.num("memory.least_free"), 1000 - 100 - static_cast<int>(most));
+    EXPECT_EQ(status.num("memory.static"), 1000);
+}
+
+TEST_F(ChipMemory, FreeIsAskedForSinceTheLastTime) {
+    this->load("budget 1000");
+    enter(MAIN);
+    enter(HANDLER);
+    leave(HANDLER);
+    EXPECT_EQ(memory().takeRecent().free, 1000 - 100 - 8 - 16 - 232);
+    EXPECT_EQ(memory().takeRecent().free, 1000 - 100);  // nothing was entered
+    enter(LOOP);
+    const Wsts::Memory::Use use = memory().takeRecent();
+    EXPECT_EQ(use.free, 1000 - 100 - 8 - 16 - 24);
+    EXPECT_EQ(use.leastFree, 1000 - 100 - 8 - 16 - 232);
+}
+
+TEST_F(ChipMemory, WarnsOnceAndTellsOfAnOverflow) {
+    this->load("budget 400\nwarn 100\noverflow report");
+    Control& control = Control::get();
+    Wsts::SimEvent event;
+    while (control.popEvent(event)) {
+    }
+    enter(MAIN);
+    enter(LOOP);
+    memory().tell();
+    EXPECT_FALSE(control.popEvent(event));
+    enter(DRIVER);
+    enter(HANDLER);  // 8 + 16 + 24 + 50 + 232 - 10, and 100 for interrupts
+    leave(HANDLER);
+    enter(HANDLER);
+    EXPECT_EQ(m_overflows, 0) << "report: the run goes on";
+    memory().tell();
+    ASSERT_TRUE(control.popEvent(event));
+    EXPECT_EQ(event.code, Wsts::SimEvent::MEMORY_LOW);
+    ASSERT_TRUE(control.popEvent(event));
+    EXPECT_EQ(event.code, Wsts::SimEvent::MEMORY_OVERFLOW);
+    EXPECT_EQ(event.a, 20u);
+    EXPECT_EQ(event.b, 400u);
+    EXPECT_EQ(event.text, "main 40 > Uart 40 > Thing 232");
+    memory().tell();
+    EXPECT_FALSE(control.popEvent(event));
+}
+
+TEST_F(ChipMemory, AnOverflowEndsTheRunOrResetsTheComputer) {
+    this->load("budget 300\noverflow stop");
+    enter(MAIN);
+    enter(HANDLER);
+    enter(HANDLER);
+    EXPECT_EQ(m_overflows, 1);
+    EXPECT_EQ(m_what, Wsts::Memory::Overflow::STOP);
+    this->TearDown();
+    this->load("budget 300\noverflow reset");
+    enter(MAIN);
+    enter(HANDLER);
+    EXPECT_EQ(m_overflows, 2);
+    EXPECT_EQ(m_what, Wsts::Memory::Overflow::RESET);
+    EXPECT_EQ(m_calls, "main 16 > Thing 232");
+}
+
+TEST_F(ChipMemory, FollowsTheMainThreadAlone) {
+    this->load("budget 1000");
+    enter(MAIN);
+    std::thread([]() { enter(HANDLER); }).join();
+    EXPECT_EQ(memory().use().stack, 24u);
+}
+
+TEST_F(ChipMemory, TellsOfQueuesButItsOwn) {
+    this->load("budget 1000");
+    static char flight[8];
+    static char ours[8];
+    memory().setQueues([]() {
+        Wsts::Memory::QueueUse one;
+        one.at = flight;
+        one.name = "Comp";
+        one.depth = 10;
+        one.most = 4;
+        Wsts::Memory::QueueUse two = one;
+        two.most = 5;
+        Wsts::Memory::QueueUse other = one;
+        other.at = &ours[4];
+        return std::vector<Wsts::Memory::QueueUse>{one, two, other};
+    });
+    memory().ignoreQueue(ours, sizeof(ours));
+    Wsts::JsonObj status;
+    memory().addTo(status);
+    EXPECT_EQ(status.num("memory.queue.Comp.most"), 4);
+    EXPECT_EQ(status.num("memory.queue.Comp#2.most"), 5);
+    EXPECT_FALSE(status.has("memory.queue.Comp#3.most"));
+    memory().setQueues(nullptr);
+}
+
+TEST_F(ChipMemory, ATableThatIsNoneMeasuresNothing) {
+    std::error_code error;
+    EXPECT_FALSE(memory().load("no-such-file", error));
+    EXPECT_FALSE(memory().load("/dev/null", error));
+    EXPECT_FALSE(Wsts::Memory::active());
+    Wsts::JsonObj status;
+    memory().addTo(status);
+    EXPECT_FALSE(status.has("memory.left"));
 }
 
 int main(int argc, char** argv) {

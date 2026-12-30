@@ -54,7 +54,7 @@ Commands for the simulation of the elements the GDS does not reach, sent to thei
 - `Host.busUart.BytesRecv`
 - `Host.busUart.BytesSent`
 
-**Added (WSTS):** 163
+**Added (WSTS):** 165
 - `Host.wstsControl.FAULT_CLEAR`
 - `Host.wstsControl.FAULT_SET`
 - `Host.wstsControl.FILE_CORRUPT`
@@ -120,6 +120,8 @@ Commands for the simulation of the elements the GDS does not reach, sent to thei
 - `Host.wstsControl.FaultTriggered`
 - `Host.wstsControl.FaultsCleared`
 - `Host.wstsControl.Injected`
+- `Host.wstsControl.MemoryLow`
+- `Host.wstsControl.MemoryOverflow`
 - `Host.wstsControl.RecordStarted`
 - `Host.wstsControl.RecordStopped`
 - `Host.wstsControl.ScenarioCompleted`

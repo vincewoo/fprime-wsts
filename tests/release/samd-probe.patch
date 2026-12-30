@@ -133,9 +133,18 @@ index 0000000..33dc2bc
 +
 +#endif
 diff --git a/CuriosityReference/Top/instances.fpp b/CuriosityReference/Top/instances.fpp
-index b181558..0e686e6 100644
+index b181558..718c4e9 100644
 --- a/CuriosityReference/Top/instances.fpp
 +++ b/CuriosityReference/Top/instances.fpp
+@@ -156,7 +156,7 @@ module CuriosityReference {
+     instance pinOut: CuriosityReference.GpioOut base id 0xBB05
+ 
+     instance outPA25: Samd21.GpioDriver base id 0xBB09 {
+-        phase Fpp.ToCpp.Phases.startTasks """
++        phase Fpp.ToCpp.Phases.configComponents """
+         outPA25.configureOutput(
+             Samd21::GpioDriver::Group::PA,
+             Samd21::GpioDriver::Pin::PIN_25
 @@ -189,4 +189,41 @@ module CuriosityReference {
          );
          """

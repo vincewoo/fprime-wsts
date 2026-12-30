@@ -4,6 +4,8 @@
 // ======================================================================
 #include <Wsts/Drv/SimGpio/SimGpio.hpp>
 
+#include <cstdio>
+
 #include <Os/RawTime.hpp>
 #include <Wsts/Core/Bus.hpp>
 #include <Wsts/Core/MainLoop.hpp>
@@ -34,7 +36,17 @@ void SimGpio::configureOutput(Group group, Pin pin, Fw::Logic initial_state) {
     (void)group;
     (void)pin;
     m_configuration = GPIO_OUTPUT;
+    this->opened();
     (void)Bus::get().gpioWrite(m_endpoint, initial_state == Fw::Logic::HIGH);
+}
+
+void SimGpio::opened() {
+    m_opened = true;
+    if (m_early) {
+        m_early = false;
+        (void)std::fprintf(stderr, "[WSTS] pin %s was used before the topology's code opened it. That works here: on the "
+                                   "target the driver refuses it (NOT_OPENED)\n", m_endpoint.c_str());
+    }
 }
 
 Drv::GpioStatus SimGpio::toStatus(int status) {
@@ -49,11 +61,13 @@ Drv::GpioStatus SimGpio::toStatus(int status) {
 
 Drv::GpioStatus SimGpio::gpioWrite_handler(FwIndexType portNum, const Fw::Logic& state) {
     (void)portNum;
+    m_early = m_early || !m_opened;
     return toStatus(Bus::get().gpioWrite(m_endpoint, state == Fw::Logic::HIGH));
 }
 
 Drv::GpioStatus SimGpio::gpioRead_handler(FwIndexType portNum, Fw::Logic& state) {
     (void)portNum;
+    m_early = m_early || !m_opened;
     bool level = false;
     const int status = Bus::get().gpioRead(m_endpoint, level);
     if (status == 0) {

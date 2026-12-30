@@ -564,6 +564,8 @@
         "Cdh.wstsControl.FaultTriggered",
         "Cdh.wstsControl.FaultsCleared",
         "Cdh.wstsControl.Injected",
+        "Cdh.wstsControl.MemoryLow",
+        "Cdh.wstsControl.MemoryOverflow",
         "Cdh.wstsControl.RecordStarted",
         "Cdh.wstsControl.RecordStopped",
         "Cdh.wstsControl.ScenarioCompleted",

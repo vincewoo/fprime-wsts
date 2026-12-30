@@ -1,0 +1,22 @@
+{
+  "boot": 956,
+  "interrupts": 440,
+  "ticks": 1056,
+  "CuriosityReference.rg8Hz.CLEAR_STATISTICS": 2900,
+  "CuriosityReference.rg1Hz.CLEAR_STATISTICS": 2900,
+  "CuriosityReference.rg10s.CLEAR_STATISTICS": 2900,
+  "CuriosityReference.cmdDisp.CMD_NO_OP": 3060,
+  "CuriosityReference.cmdDisp.CMD_CLEAR_TRACKING": 2916,
+  "CuriosityReference.cmdDisp.SET_EVENT_EMISSION": 3068,
+  "CuriosityReference.tlm.SEND_PKT": 2844,
+  "CuriosityReference.i2cDriver.CLEAR_ERRORS": 2876,
+  "CuriosityReference.fwHealth.SET_STATE": 3052,
+  "CuriosityReference.pinIn.READ": 3076,
+  "CuriosityReference.pinOut.SET": 2844,
+  "CuriosityReference.i2cTester.SET_ADDRESS": 2876,
+  "CuriosityReference.i2cTester.SET_REGISTER": 2876,
+  "CuriosityReference.i2cTester.READ_ONCE": 2604,
+  "CuriosityReference.i2cTester.WRITE_ONCE": 2924,
+  "CuriosityReference.i2cTester.SET_POLLING": 2876,
+  "CuriosityReference.probe.ADC": 2868
+}

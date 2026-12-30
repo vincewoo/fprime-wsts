@@ -16,6 +16,8 @@ def test_flight_software_takes_a_command(gds):
 
 
 def test_telemetry_comes_down(gds):
+    # The channel is written with a command alone: the value of the last test's may have come down before this one began
+    gds.send_and_assert_command("CdhCore.cmdDisp.CMD_NO_OP", max_delay=T)
     gds.assert_telemetry("CdhCore.cmdDisp.CommandsDispatched", timeout=T)
 
 

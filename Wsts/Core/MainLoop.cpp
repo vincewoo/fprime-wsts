@@ -10,6 +10,7 @@
 #include <utility>
 
 #include <Wsts/Core/Control.hpp>
+#include <Wsts/Core/Memory.hpp>
 
 namespace Wsts {
 
@@ -107,12 +108,24 @@ void MainLoop::polled(unsigned limit) {
 }
 
 void MainLoop::take() {
-    Control& control = Control::get();
     if (!m_active.load()) {
         // No timer runs: on the target too nothing would wake the loop up
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
         return;
     }
+    std::vector<Work> posted;
+    this->sleep(posted);
+    for (const Work& work : posted) {
+        work();
+    }
+    if (m_interrupt) {
+        m_interrupt();
+    }
+}
+
+void MainLoop::sleep(std::vector<Work>& posted) {
+    Control& control = Control::get();
+    const Memory::Outside outside;  // what this takes from the heap is not flight software's
     if (m_tick) {
         m_tick.reset();
         control.finishTick();
@@ -139,17 +152,8 @@ void MainLoop::take() {
     }
     m_tick.reset(new Activity::Scope());
     control.onTick();
-    std::vector<Work> posted;
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        posted.swap(m_posted);
-    }
-    for (const Work& work : posted) {
-        work();
-    }
-    if (m_interrupt) {
-        m_interrupt();
-    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    posted.swap(m_posted);
 }
 
 }  // namespace Wsts

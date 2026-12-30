@@ -5,6 +5,7 @@
 #include <Wsts/Svc/SimControl/SimControl.hpp>
 
 #include <Wsts/Core/MainLoop.hpp>
+#include <Wsts/Core/Memory.hpp>
 
 namespace Wsts {
 
@@ -22,6 +23,7 @@ SimControl::SimControl(const char* compName)
 void SimControl::wstsBind(const char* endpoint, const char* options) {
     (void)endpoint;
     (void)options;
+    Memory::get().ignoreQueue(this, sizeof(*this));
     // Runs on the tick thread: hand the work to this component's own thread, at a bounded
     // rate so a fast tick cannot flood the queue.
     Control::get().addTickListener([this](std::uint64_t tick, bool paused) {
@@ -162,6 +164,12 @@ void SimControl::drainEvents() {
                 break;
             case SimEvent::POWER:
                 this->log_ACTIVITY_HI_SupplySwitched(endpoint, (event.a != 0) ? Fw::On::ON : Fw::On::OFF, text);
+                break;
+            case SimEvent::MEMORY_LOW:
+                this->log_WARNING_HI_MemoryLow(event.a, event.b, text);
+                break;
+            case SimEvent::MEMORY_OVERFLOW:
+                this->log_WARNING_HI_MemoryOverflow(event.a, event.b, text);
                 break;
             case SimEvent::SCENARIO_LOADED:
                 this->log_ACTIVITY_HI_ScenarioLoaded(text, event.a);

@@ -145,6 +145,8 @@ struct SimEvent {
         BOOTED,      //!< the computer has booted again (Boot.hpp)
         UNANSWERED,  //!< flight software's first access nothing answered, per endpoint and address
         POWER,       //!< a supply was switched on (a = 1) or off (Power.hpp)
+        MEMORY_LOW,       //!< a bytes of the chip's memory are left, of b (Memory.hpp)
+        MEMORY_OVERFLOW,  //!< ... or it takes a bytes more than the b there are
     };
     Code code = LOG;
     std::string endpoint;
@@ -459,6 +461,11 @@ class Control : public BusObserver {
     //! End the process as a run that was stopped does, from flight software that never returns from
     //! its main loop (SimTick::cycle)
     [[noreturn]] void endProcess();
+    //! End the process with `code` from the middle of a handler of flight software, whatever that holds.
+    //! `keepDevices`: what they hold is written out, for a next boot
+    [[noreturn]] void endNow(int code, bool keepDevices = false);
+    //! Little is left of the chip's memory, or it has run out (Memory::tell)
+    void onMemory(bool overflow, const std::string& calls, std::uint32_t bytes, std::uint32_t total);
     //! It is to reboot once the tick is finished
     bool rebootRequested() const { return m_reboot.load(); }
     //! Write out what the devices hold, for the next boot (Model::save). Once in a process

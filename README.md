@@ -315,6 +315,7 @@ with `mkdocs.yml`); the reference documents below are published there too.
 | [docs/vxworks-shim.md](docs/vxworks-shim.md) | The VxWorks API shim: flight code that calls the VxWorks kernel, unchanged |
 | [docs/zephyr.md](docs/zephyr.md) | Deployments on a microcontroller with Zephyr: what replaces its drivers, and flight code that calls Zephyr |
 | [docs/samd.md](docs/samd.md) | Deployments on a SAMD21, or another microcontroller without an operating system: the main loop, `fprime-samd`'s drivers, and a project's own |
+| [docs/user-guide/memory.md](docs/user-guide/memory.md) | How much of a microcontroller's memory a run needs: stack, interrupts, overflow |
 | [docs/stepped-time.md](docs/stepped-time.md), [docs/snapshots.md](docs/snapshots.md), [docs/dynamics.md](docs/dynamics.md) | Designs of stepped time, snapshots and dynamics simulators, and what is built of each |
 | [AGENTS.md](AGENTS.md) | Working in this repository, and using the toolkit from an agent |
 
@@ -358,7 +359,7 @@ the checks below what you changed can affect. The C++ unit tests need googletest
 (`git -C lib/fprime submodule update --init --depth 1 googletest`):
 
 ```bash
-fprime-util generate --ut && (cd Wsts/Core && fprime-util check) && (cd Wsts/Os && fprime-util check) && (cd Wsts/VxWorks && fprime-util check) && (cd Wsts/Zephyr && fprime-util check) && (cd Wsts/CortexM && fprime-util check)
+fprime-util generate --ut && (cd Wsts/Core && fprime-util check) && (cd Wsts/Os && fprime-util check) && (cd Wsts/VxWorks && fprime-util check) && (cd Wsts/Zephyr && fprime-util check) && (cd Wsts/Heap && fprime-util check) && (cd Wsts/CortexM && fprime-util check)
 ```
 
 End-to-end, after building the simulated system (the merged dictionary is written when

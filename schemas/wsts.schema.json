@@ -785,6 +785,43 @@
         }
       }
     },
+    "memory": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "elf"
+      ],
+      "description": "Counts what flight software takes of the memory of the chip it is built for, a Cortex-M without an operating system (docs/user-guide/memory.md)",
+      "properties": {
+        "elf": {
+          "type": "string",
+          "description": "The program built for the chip, as the linker writes it (.elf), relative to the manifest"
+        },
+        "ram": {
+          "type": "integer",
+          "minimum": 256,
+          "description": "Bytes of RAM to count with in place of what the program was linked for: would a smaller chip do?"
+        },
+        "warn_below": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Warn once (event MemoryLow) when fewer bytes than this are left (default 1024)"
+        },
+        "on_overflow": {
+          "enum": [
+            "stop",
+            "report",
+            "reset"
+          ],
+          "description": "What running out of memory does. stop (default): the run ends and says where. report: an event, and the run goes on. reset: the simulated computer is reset"
+        },
+        "interrupt_levels": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "How many interrupt handlers can be under way at once, because of their priorities (default 1): so many are kept room for"
+        }
+      }
+    },
     "power": {
       "type": "array",
       "description": "Supplies that flight software switches: a device without power does not answer, and loses what flight software wrote to it (docs/user-guide/power.md)",
@@ -895,6 +932,10 @@
             "timing": {
               "type": "boolean",
               "description": "SimSeconds, BusyTicks, LateTicks, Speed (wstsTlm); default true"
+            },
+            "memory": {
+              "type": "boolean",
+              "description": "With a `memory` section, MemoryFree, MemoryLeastFree, StackDeepest, HeapEstimate (wstsTlm); default true"
             },
             "links": {
               "type": "boolean",

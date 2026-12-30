@@ -17,6 +17,8 @@ def test_flight_software_takes_a_command_over_its_uart(gds, wsts):
 
 
 def test_telemetry_packets_come_down(gds):
+    # Written with a command alone: the value of the last test's may have come down before this one began
+    gds.send_and_assert_command("CdhCore.cmdDisp.CMD_NO_OP", max_delay=T)
     gds.assert_telemetry("CdhCore.cmdDisp.CommandsDispatched", timeout=T)
 
 

@@ -12,6 +12,7 @@
 
 #include <Wsts/Core/Activity.hpp>
 #include <Wsts/Core/Control.hpp>
+#include <Wsts/Core/Memory.hpp>
 
 namespace Wsts {
 
@@ -44,6 +45,8 @@ Handling& handling() {
 struct Entry {
     std::string name;
     std::int64_t waiting = 0;   // sent, not yet received
+    std::int64_t most = 0;      // ... at the worst moment
+    std::uint64_t depth = 0;
     std::int64_t handling = 0;  // received, handler not yet returned
     bool polled = false;
     bool announced = false;     // Control knows its task
@@ -78,6 +81,21 @@ std::string report() {
         }
     }
     return text;
+}
+
+//! How full each queue has been, for the memory of a chip (Wsts/Core/Memory.hpp)
+std::vector<Memory::QueueUse> queueUses() {
+    std::lock_guard<std::mutex> lock(s_mutex);
+    std::vector<Memory::QueueUse> uses;
+    for (const auto& item : entries()) {
+        Memory::QueueUse use;
+        use.at = item.first;
+        use.name = item.second.name;
+        use.depth = item.second.depth;
+        use.most = static_cast<std::uint64_t>(item.second.most);
+        uses.push_back(use);
+    }
+    return uses;
 }
 
 // A task ends by returning from the handler of its exit message, without asking for
@@ -146,6 +164,7 @@ void unparkQueues(void* parked) {
 CountedQueue::CountedQueue() {
     Activity::get().setCounting();
     Activity::get().setReporter(report);
+    Memory::get().setQueues(queueUses);
     Activity::get().setQueueParking(parkQueues, unparkQueues);
 }
 
@@ -163,6 +182,7 @@ Os::QueueInterface::Status CountedQueue::create(FwEnumStoreType id,
         std::lock_guard<std::mutex> lock(s_mutex);
         Entry& entry = entries()[this];
         entry.name = name.toChar();
+        entry.depth = static_cast<std::uint64_t>(depth);
         entry.index = created++;
     }
     return Os::Generic::PriorityQueue::create(id, name, depth, messageSize);
@@ -173,10 +193,11 @@ Os::QueueInterface::Status CountedQueue::send(const U8* buffer,
                                               FwQueuePriorityType priority,
                                               BlockingType blockType) {
     // Counted before the message can be received: the receiver may finish it at once
+    std::int64_t full = 0;
     {
         std::lock_guard<std::mutex> lock(s_mutex);
         Entry& entry = entries()[this];
-        entry.waiting++;
+        full = ++entry.waiting;
         if (!entry.polled && entry.parked == 0) {
             Activity::get().begin();
         }
@@ -203,6 +224,11 @@ Os::QueueInterface::Status CountedQueue::send(const U8* buffer,
             Activity::get().end();
         }
     } else {
+        {
+            std::lock_guard<std::mutex> lock(s_mutex);
+            Entry& entry = entries()[this];
+            entry.most = std::max(entry.most, full);
+        }
         Activity::get().poke();  // a task that waits for its turn may have something to do now
     }
     return status;

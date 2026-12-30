@@ -40,12 +40,14 @@ class SimGpio final : public SimGpioComponentBase {
     template <typename Device, typename Line, typename... Rest>
     Os::File::Status open(Device&&, Line&&, GpioConfiguration configuration, Rest&&...) {
         m_configuration = configuration;
+        this->opened();
         return Os::File::OP_OK;
     }
     //! The same for a driver that takes a pin described in one argument (a Zephyr gpio_dt_spec)
     template <typename Line>
     Os::File::Status open(Line&&, GpioConfiguration configuration) {
         m_configuration = configuration;
+        this->opened();
         return Os::File::OP_OK;
     }
     template <typename... Args>
@@ -68,6 +70,7 @@ class SimGpio final : public SimGpioComponentBase {
                           : (mode == ExternalInterruptMode::FALLING) ? GPIO_INTERRUPT_FALLING_EDGE
                           : (mode == ExternalInterruptMode::BOTH)    ? GPIO_INTERRUPT_BOTH_RISING_AND_FALLING_EDGES
                                                                      : GPIO_INPUT;
+        this->opened();
     }
     //! An output pin, which drives its first level at once
     void configureOutput(Group group, Pin pin, Fw::Logic initial_state = Fw::Logic::LOW);
@@ -82,9 +85,13 @@ class SimGpio final : public SimGpioComponentBase {
     //! Input level changed on the simulated pin
     void edge(bool level);
     static Drv::GpioStatus toStatus(int status);
+    //! Topology code has set the pin up: a flight driver refuses every access before (NOT_OPENED)
+    void opened();
 
     std::string m_endpoint;
     GpioConfiguration m_configuration;
+    bool m_opened = false;
+    bool m_early = false;  //!< used before that
 };
 
 }  // namespace Wsts

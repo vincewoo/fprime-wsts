@@ -81,6 +81,9 @@ def test_the_hubs_framing_finds_its_messages_in_a_link_that_merges_them(gds, loc
                 break
         event = gds.assert_event("Payload.instrument.SampleTaken", timeout=T)
         assert event.get_display_text().endswith("taken at gain 6")
+        # The fixture sets the pin too, and its event may have come only after the histories were cleared above. It is
+        # here by now, since it was sent before the sample's
+        gds.clear_histories()
         for _ in range(6):
             lockstep["payload"].gpio_force("switchPin", False)  # an Injected event each
         lockstep.step(seconds=2.0)

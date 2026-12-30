@@ -119,6 +119,26 @@ def power_status(response: dict) -> dict:
     return response
 
 
+def memory_status(response: dict) -> dict:
+    """Gather the flat `memory.<key>` of a status, there when the memory of the chip is counted (docs/user-guide/memory.md),
+    into response["memory"] = {"left", "least_free", "stack", ..., "queues": [{"name", "depth", "most"}]}. The
+    simulation's own queues are left out"""
+    keys = [key for key in response if key.startswith("memory.")]
+    if not keys:
+        return response
+    memory, queues = {}, {}
+    for key in keys:
+        value, name = response.pop(key), key[len("memory."):]
+        if name.startswith("queue."):
+            queue, what = name[len("queue."):].rsplit(".", 1)
+            queues.setdefault(queue, {"name": queue})[what] = value
+        else:
+            memory[name] = value
+    memory["queues"] = [queues[name] for name in sorted(queues) if not name.rsplit(".", 1)[-1].startswith("wsts")]
+    response["memory"] = memory
+    return response
+
+
 def ground_relay_status(response: dict) -> dict:
     """Gather the flat `ground.<key>` of a status, there when the deployment has a ground relay, into
     response["ground"] = {"up", "endpoint", "connections", "uplink_bytes", "downlink_bytes", "held_bytes",
@@ -517,10 +537,11 @@ class WstsBridge:
         each link sent and received is under "link_traffic": {link: {"sent", "received"}}. A
         deployment with a ground relay has "ground": {"up", "endpoint", "connections",
         "uplink_bytes", "downlink_bytes", "dropped_bytes"}. A deployment with switched power
-        (docs/user-guide/power.md) has "power": {supply: "on", "off" or "settling"}."""
+        (docs/user-guide/power.md) has "power": {supply: "on", "off" or "settling"}. One whose manifest has `memory`
+        (docs/user-guide/memory.md) has "memory": {"left", "least_free", "stack", ...}."""
         response = self.request("status")
         response["endpoints"] = [e for e in response.get("endpoints", "").split(",") if e]
-        return power_status(ground_relay_status(link_traffic(response)))
+        return memory_status(power_status(ground_relay_status(link_traffic(response))))
 
     def bus_stats(self) -> Dict[str, dict]:
         """The traffic of every bus endpoint since start-up: {endpoint: {"transactions",
