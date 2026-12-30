@@ -1977,6 +1977,9 @@ void Control::recordAction(const JsonObj& action) {
     // scenario management actions are not part of the scenario itself.
     if (op.rfind("record_", 0) != 0 && op.rfind("scenario_", 0) != 0) {
         JsonObj line = action;
+        // The number of a client's request is no part of the action: how often a client has asked for the status
+        // before depends on the host's timing, and two runs would record different bytes
+        line.remove("id");
         // At the tick it takes effect in: a scenario step applied inside a tick, at that
         // tick; an action from outside, between two ticks, at the next one, where a scenario
         // applies it again (before that tick is taken, in stepped time)

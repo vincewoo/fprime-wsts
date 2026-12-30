@@ -5160,7 +5160,7 @@ TEST_F(CoreTest, ActionsUnderOneGateAreRecordedTogether) {
     Control::get().setStepped(true);
     for (int i = 0; i < 2; i++) {
         Control::ActionGate gate;
-        ASSERT_TRUE(run(R"({"op": "gpio_force", "endpoint": "pin", "level": true})"));
+        ASSERT_TRUE(run(R"({"id": 7, "op": "gpio_force", "endpoint": "pin", "level": true})"));
         // One replayed from a recording says how it is applied now
         ASSERT_TRUE(run(R"({"op": "gpio_force", "endpoint": "pin", "level": false, "together": true})"));
     }
@@ -5171,6 +5171,7 @@ TEST_F(CoreTest, ActionsUnderOneGateAreRecordedTogether) {
     for (std::string line; std::getline(file, line);) {
         if (line.find("gpio_force") != std::string::npos) {
             together.push_back(line.find(R"("together":true)") != std::string::npos);
+            EXPECT_EQ(line.find(R"("id")"), std::string::npos) << "the number of a client's request: " << line;
         }
     }
     EXPECT_EQ(together, (std::vector<bool>{false, true, false, true}));
