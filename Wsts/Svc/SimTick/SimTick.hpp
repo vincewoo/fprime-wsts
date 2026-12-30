@@ -23,6 +23,9 @@ class SimTick final : public SimTickComponentBase {
     //!   "mode=block"   startTimer() cycles on the calling thread until quit() (Svc.LinuxTimer)
     //!   "mode=thread"  startTimer() returns at once and cycles on its own thread, like a timer
     //!                  that fires from an interrupt (VxWorks watchdog timer)
+    //!   "mode=interrupt"  startTimer() (or start()) returns at once, and the main loop of flight
+    //!                  software takes a tick each time it sleeps (`wfi`, Wsts/Core/MainLoop.hpp): a
+    //!                  timer of a microcontroller without an operating system
     //!   "tick_hz=<n>"  system clock rate assumed by startTimerTick()
     void wstsBind(const char* endpoint, const char* options = "");
 
@@ -50,7 +53,10 @@ class SimTick final : public SimTickComponentBase {
     //! is paused
     void tick(U64 microseconds);
 
+    void cycleOut();
+
     bool m_threaded;
+    bool m_interrupt;
     FwSizeType m_tickHz;
     std::atomic<bool> m_quit;
     U64 m_intervalUs;                              //!< as configure() was told

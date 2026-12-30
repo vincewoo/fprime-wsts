@@ -30,9 +30,10 @@ from . import model_tlm
 from . import power
 from . import sim_tlm
 from . import registers
+from . import samd
 from . import simulators as sims
 from .fpp import MissingFlightName, WstsError
-from .manifest import ALL_MODULES, DEFAULT_CATALOG, I2C_ANY_ADDRESS, SHIM_DOCS, SHIMS, TOOLKIT_ROOT, LinkEnd, Manifest, ModelSpec, Requirement, Surrogate, describe_timing, join_code, load_catalog
+from .manifest import ALL_MODULES, CORTEX_M, DEFAULT_CATALOG, I2C_ANY_ADDRESS, SHIM_DOCS, SHIMS, TOOLKIT_ROOT, LinkEnd, Manifest, ModelSpec, Requirement, Surrogate, describe_timing, join_code, load_catalog
 
 SETUP_COMPONENT = "Wsts.SimSetup"
 CONTROL_COMPONENT = "Wsts.SimControl"
@@ -51,7 +52,6 @@ BUS_MASTER_MODEL = "Wsts::LinkBus"
 BUS_MASTER_HEADER = "Wsts/Core/LinkBus.hpp"
 LINK_SURROGATE_GPIO = "Wsts.SimGpio"
 ID_BLOCK = 0x1000
-HOST_PLATFORMS = {"linux", "posix", "sockets"}
 ATTRIBUTE_CLAUSE = re.compile(r"\b(queue\s+size|stack\s+size|priority|cpu)\s+[^\\\n{]+")
 ATTRIBUTE_ORDER = ["queue size", "stack size", "priority", "cpu"]  # the order FPP wants them in
 DEFAULT_QUEUE_SIZE = 10
@@ -173,7 +173,7 @@ def _host_restriction(text: str) -> Optional[re.Match]:
     text = re.sub(r"(?m)#.*$", lambda comment: " " * len(comment.group(0)), text)
     for match in re.finditer(r"restrict_platforms\(([^)]*)\)", text):
         platforms = {p.strip().strip('"').lower() for p in match.group(1).split() if p.strip()}
-        if platforms and not (platforms & HOST_PLATFORMS):
+        if platforms and not (platforms & flight_cmake.HOST_PLATFORMS):
             return match
     return None
 
@@ -184,22 +184,8 @@ def _restricted_from_host(component: fpp.Component, stop_at: List[Path],
     up stops at a directory in `unrestricted`: a module the manifest lists under
     `cmake.build_on_host`, which is built anyway, and the deployment's own directories, whose
     CMake files the generator writes itself instead of reading flight's."""
-    directory = component.file.parent
-    roots = {r.resolve() for r in stop_at}
-    allowed = {d.resolve() for d in unrestricted}
-    while True:
-        if directory.resolve() in allowed:
-            return None
-        for name in ("CMakeLists.txt", "library.cmake"):
-            candidate = directory / name
-            if not candidate.is_file():
-                continue
-            match = _host_restriction(candidate.read_text(errors="replace"))
-            if match:
-                return f"restrict_platforms({match.group(1).strip()}) in {candidate}"
-        if directory in roots or directory.parent == directory:
-            return None
-        directory = directory.parent
+    found = flight_cmake.restricted_from_host(component.file.parent, stop_at, unrestricted)
+    return f"restrict_platforms({found[0]}) in {found[1]}" if found else None
 
 
 def _covers(surrogate: fpp.Component, original: fpp.Component, used_ports: Set[str],
@@ -227,7 +213,9 @@ def _covers(surrogate: fpp.Component, original: fpp.Component, used_ports: Set[s
 
 CYCLE_PORT = "Svc.Cycle"
 # Components that produce ticks by themselves on a Linux host
-HOST_TICK_SOURCES = {"Svc.LinuxTimer", "Wsts.SimTick"}
+HOST_TICK_SOURCES = {"Svc.LinuxTimer", "Wsts.SimTick", "Wsts.SimSamdRtc"}
+#: Surrogates that are the simulation's tick source
+TICK_SURROGATES = ("Wsts.SimTick", "Wsts.SimSamdRtc")
 
 
 def resolve_instance(spec: str, names: List[str]) -> Optional[str]:
@@ -1821,6 +1809,20 @@ DUPLICATE_CHECK = """
     endif()
     set_property(GLOBAL APPEND PROPERTY WSTS_ADDED_DIRECTORIES "${WSTS_REQUESTED}")"""
 
+OUTSIDE_SUBDIRECTORY = """
+# A library adds a directory of its own with add_subdirectory(). CMake wants to be told where to build one that
+# is outside this project, as a library is here
+macro(add_subdirectory WSTS_ADDED)
+    string(FIND "${WSTS_ADDED}/" "${CMAKE_CURRENT_SOURCE_DIR}/" WSTS_ADDED_AT)
+    if (${ARGC} EQUAL 1 AND IS_ABSOLUTE "${WSTS_ADDED}" AND NOT WSTS_ADDED_AT EQUAL 0)
+        string(MD5 WSTS_ADDED_NAME "${WSTS_ADDED}")
+        _add_subdirectory("${WSTS_ADDED}" "${CMAKE_BINARY_DIR}/wsts-outside/${WSTS_ADDED_NAME}")
+    else()
+        _add_subdirectory(${ARGV})
+    endif()
+endmacro()
+"""
+
 REDIRECT_TEMPLATE = """
 # Modules whose FPP is patched: the copy in this project is built in place of the original.
 # The framework and the libraries add their own modules, so the redirection has to be in
@@ -1993,7 +1995,7 @@ STANDIN_DIR = "wsts-include"
 SHIM_INCLUDE = {name: TOOLKIT_ROOT / directory / "include" for name, directory in SHIMS.items()}
 #: What each API is called in the generated files (and its module: Wsts_<name>), and some of its headers
 SHIM_NAMES = {name: directory.rsplit("/", 1)[-1] for name, directory in SHIMS.items()}
-SHIM_EXAMPLES = {"vxworks": "vxWorks.h, taskLib.h", "zephyr": "zephyr/kernel.h, zephyr/device.h"}
+SHIM_EXAMPLES = {"cortex-m": "wfi, cpsid, dsb", "vxworks": "vxWorks.h, taskLib.h", "zephyr": "zephyr/kernel.h, zephyr/device.h"}
 #: Defined for a flight driver's own module where that module is still part of the build
 FLIGHT_DRIVER_MACRO = "WSTS_FLIGHT_DRIVER_BUILD"
 
@@ -2548,7 +2550,7 @@ def build_report(plan: Plan, model: fpp.Model, manifest: Manifest, libraries: Di
                  **({"highest_priority": "low"} if lowest_priority_first(plan, manifest) else {}),
                  **({"hung_task": manifest.hung_task} if manifest.hung_task else {}),
                  "tick_source": next(
-            (s.instance.name for s in plan.substitutions if s.surrogate.name == "Wsts.SimTick"), "internal ticker"),
+            (s.instance.name for s in plan.substitutions if s.surrogate.name in TICK_SURROGATES), "internal ticker"),
                  **({"time_source": time_source} if time_source else {})},
         # Only what the manifest gives, so that reports of other deployments are unchanged
         **({"reboot": manifest.reboot} if manifest.reboot else {}),
@@ -3075,12 +3077,26 @@ def render_report(report: dict) -> str:
         lines += ["", "## Compiler flags of the simulation", "", "From `cmake.cxx_flags` in the manifest, for C++ sources.", ""]
         for where, flags in report["cxx_flags"].items():
             lines.append(f"- {where if where == 'all modules' else '`' + where + '`'}: " + ", ".join(f"`{f}`" for f in flags))
+    if report.get("platform_config"):
+        config = report["platform_config"]
+        lines += ["", "## Handle sizes", "",
+                  f"`{config['file']}` makes the storage of the framework's Os objects as small as the target's need. The "
+                  f"host's do not fit, so the simulated build uses a copy with these raised (`{PLATFORM_CONFIG_DIR}/`): "
+                  + ", ".join(f"`{name}` {was} to {now}" for name, (was, now) in config["raised"].items()) + "."]
+    if report.get("heap_operators"):
+        lines += ["", "## Heap operators", ""]
+        lines += [f"- `{file}` defines {', '.join(f'`{d}`' for d in found)}: the definitions hold for that file only"
+                  for file, found in report["heap_operators"].items()]
     if report.get("shims"):
         lines += ["", "## Operating system shims", "",
                   "From `shims` in the manifest. Project code includes the API's headers and calls it unchanged; "
                   "the toolkit implements it on the host, in simulated time "
                   f"({', '.join(f'`{SHIM_DOCS[shim]}`' for shim in report['shims'])} of fprime-wsts).", ""]
         for shim in report["shims"]:
+            if shim == CORTEX_M:
+                lines.append("- `cortex-m`: no operating system, but instructions of the processor in inline assembly "
+                             f"(`{SHIMS[shim]}/include`): `wfi` waits for the next tick of the simulation")
+                continue
             lines.append(f"- `{shim}`: headers from `{SHIMS[shim]}/include`, after every module's own; "
                          f"`Wsts_{SHIMS[shim].rsplit('/', 1)[-1]}` linked whole into the deployment")
     if report.get("host_requirements"):
@@ -3180,9 +3196,98 @@ def symlink_notice(given: Path, output: Path) -> str:
     )
 
 
+#: Where the overlay keeps the flight project's PlatformCfg.fpp with handles large enough for the host
+PLATFORM_CONFIG_DIR = "wsts-config"
+PLATFORM_CONFIG_CMAKE = """# Generated by fprime-wsts. Do not edit: regenerate with `fprime-wsts generate`.
+register_fprime_config(
+        wsts-config
+    CONFIGURATION_OVERRIDES
+        "${CMAKE_CURRENT_LIST_DIR}/PlatformCfg.fpp"
+    INTERFACE
+)
+"""
+
+
+@dataclass
+class PlatformConfig:
+    file: Path  # the flight project's, or a library's
+    text: str
+    raised: Dict[str, Tuple[int, int]]  # constant -> (flight's value, the host's)
+
+
+def host_platform_config(roots: List[Path], framework: Path, skip: Optional[fpp.Skip]) -> Optional[PlatformConfig]:
+    """A project for a microcontroller makes the storage of the framework's Os objects as small as
+    its own Os layer allows (FW_*_HANDLE_MAX_SIZE in PlatformCfg.fpp). The host's do not fit: the same file
+    with every size at least the framework's default. None where flight's are large enough.
+
+    `roots` in the order F Prime registers their configuration. The file is found by its name beside a
+    register_fprime_config(): projects list it through a variable, to leave it out of unit tests."""
+    default = framework / "default" / "config" / "PlatformCfg.fpp"
+    if not default.is_file():
+        return None
+    size = re.compile(r"^(\s*(?:dictionary\s+)?constant\s+(FW_\w+_HANDLE_MAX_SIZE)\s*=\s*)(\d+)", re.M)
+    needed = {m[2]: int(m[3]) for m in size.finditer(default.read_text(errors="replace"))}
+    found: Optional[Path] = None
+    for root in roots:
+        inner = [r for r in roots if r != root and root in r.parents]
+        for directory in sorted({f.parent for f in fpp.find_fpp_files([root], [], skip) if f.name == default.name}):
+            if directory == default.parent or any(r == directory or r in directory.parents for r in inner):
+                continue  # the framework's own, or a library's inside the project: that root's turn
+            cmake = directory / "CMakeLists.txt"
+            if cmake.is_file() and "register_fprime_config" in cmake.read_text(errors="replace"):
+                found = directory / default.name
+    if found is None:
+        return None
+    raised: Dict[str, Tuple[int, int]] = {}
+
+    def larger(match: "re.Match[str]") -> str:
+        name, value = match[2], int(match[3])
+        if value >= needed.get(name, 0):
+            return match[0]
+        raised[name] = (value, needed[name])
+        return f"{match[1]}{needed[name]}"
+
+    text = size.sub(larger, found.read_text(errors="replace"))
+    return PlatformConfig(found, text, raised) if raised else None
+
+
+HEAP_HEADER = """// Generated by fprime-wsts. Do not edit: regenerate with `fprime-wsts generate`.
+//
+// {file} replaces the heap's global operators, as a target without a heap does. The process of a simulated
+// deployment has one, which the simulation and the C++ library use: the definitions there get names of
+// their own, and hold for that file.
+#include <cstddef>
+#include <new>
+
+{declarations}
+"""
+
+
+#: A definition of a global operator new or delete, up to its body
+_OPERATOR = re.compile(
+    r"^[ \t]*((?:void\s*\*|void)\s*operator\s+(?:new|delete)\s*(?:\[\s*\])?\s*\([^)]*\)\s*(?:noexcept)?)\s*(?=\{)", re.M)
+_PLAIN_PARAMETER = re.compile(
+    r"\s*(?:void\s*\*|(?:std\s*::\s*)?size_t|unsigned(?:\s+(?:int|long))?|const\s+std\s*::\s*nothrow_t\s*&)\s*\w*\s*")
+
+
+def heap_operators(source: Path) -> List[str]:
+    """Declarations of the global `operator new` and `operator delete` a source defines. On a target
+    without a heap they trap. In a process of the host they would be everybody's"""
+    if not source.is_file():
+        return []
+    text = re.sub(r"//[^\n]*|/\*.*?\*/", " ", source.read_text(errors="replace"), flags=re.S)
+    found = []
+    for match in _OPERATOR.finditer(text):
+        declaration = " ".join(match[1].split())
+        parameters = declaration[declaration.index("(") + 1:declaration.rindex(")")]
+        if all(_PLAIN_PARAMETER.fullmatch(p) for p in parameters.split(",")):
+            found.append(declaration)
+    return found
+
+
 #: Names at the top of a generated directory that a regeneration writes, or that a run clears
 #: (`wsts-logs`): a sandbox of the files of flight software must not be under one of them
-_OWNED_TOP_NAMES = {"CMakeLists.txt", "settings.ini", "wsts-report.json", "wsts-report.md", "wsts-include",
+_OWNED_TOP_NAMES = {"CMakeLists.txt", "settings.ini", "wsts-report.json", "wsts-report.md", "wsts-include", PLATFORM_CONFIG_DIR,
                     "WstsAdapted", "wsts-logs", fpp.GENERATED_MARKER}
 
 
@@ -3349,6 +3454,8 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
         # Other deployments in the project may define the same names; only this one is read
         candidates = [c for c in candidates if c not in set(top_fpp)]
         located = fpp.locate_defs(work, candidates)
+        # Surrogates for the drivers of a library, whose types their own FPP uses: only where it is there
+        catalog = [s for s in catalog if all(("component", name) in located for name in s.needs)]
         # Entries that depend on flight names this topology lacks are dropped (--strict: an error).
         # A dropped simulator's FPP is read no more, so the analysis is done again without it.
         drops: Optional[List[dict]] = None if strict else []
@@ -3961,6 +4068,10 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
         standin_modules.append(module_name(component_dir, [settings.framework_path, *settings.library_locations, project_root]))
         driver_headers.append({"component": sub.original.name, "surrogate": sub.surrogate.name,
                                "headers": [f"{include_dir}/{name}" for name in names] + [autocoded]})
+    on_samd21 = any((library / samd.HEADER).is_file() for library in kept_libraries)
+    if on_samd21:
+        standin_files.update(samd.headers(samd.scan(
+            [top_dir, deployment_dir, *module_dirs, *(f.parent for f in top_fpp)], [*topology_sources])))
     for relative, text in standin_files.items():
         target = output / STANDIN_DIR / relative
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -4070,6 +4181,17 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
     if framework_settings:
         at = next(i for i, line in enumerate(deployment_cmake) if line.startswith("register_fprime_deployment("))
         deployment_cmake[at:at] = ["# Set for the framework in the flight deployment's CMakeLists.txt", *framework_settings, ""]
+    heap_overrides = {file: found for file in main_sources for found in [heap_operators(file)] if found}
+    heap_cmake: List[str] = []
+    for number, (file, found) in enumerate(heap_overrides.items(), 1):
+        header = f"WstsHeap{number if number > 1 else ''}.hpp"
+        (out_deployment / header).write_text(HEAP_HEADER.format(
+            file=file.name, declarations="\n".join(
+                f'{declaration} __asm__("wstsFlightHeap{number}_{at}");' for at, declaration in enumerate(found, 1))))
+        heap_cmake += [
+            f"# {file.name} defines the global operators of the heap for a target without one: its own only, here",
+            f'set_source_files_properties({cmake_path(file)} TARGET_DIRECTORY ${{FPRIME_CURRENT_MODULE}} PROPERTIES',
+            f'    COMPILE_OPTIONS "-include;${{CMAKE_CURRENT_LIST_DIR}}/{header}")']
     # After v4.4 the framework's Os implementations are selected when it compiles, for the whole build:
     # a configuration module chooses them (Wsts/Os/Selection), and a deployment may not
     os_for_build = not (settings.framework_path / "Os" / "Delegate.hpp").is_file()
@@ -4089,13 +4211,22 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
         *(["# Flight topology code is compiled against the surrogates through this header",
            'target_compile_options(${FPRIME_CURRENT_MODULE} PRIVATE -include "${CMAKE_CURRENT_LIST_DIR}/WstsCompat.hpp")']
           if topology_in_deployment else []),
+        *(["# Autocoders of a library write code into the topology that the library calls back: linked whole, as in flight",
+           "set_property(TARGET ${FPRIME_CURRENT_MODULE}",
+           f'    PROPERTY "LINK_LIBRARY_OVERRIDE_${{FPRIME_CURRENT_MODULE}}{top_module}" WHOLE_ARCHIVE)']
+          if flight_root.autocoders and not topology_in_deployment else []),
+        *heap_cmake,
         "# Flight software's wall clock, never the host's: what clock_settime() and its kin set moves",
         "# the simulation's clock instead (Wsts/Os/HostClock.cpp, whose link options wrap them)",
         "if (TARGET Wsts_Os_HostClock)",
         '    target_link_libraries(${FPRIME_CURRENT_MODULE} PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,Wsts_Os_HostClock>")',
         "endif()",
+        *(["# The processor's reset, by the hardware layer of fprime-samd: the simulated computer's (Wsts/Samd21/Reset)",
+           "if (TARGET Wsts_Samd21_Reset)",
+           "    target_link_libraries(${FPRIME_CURRENT_MODULE} PRIVATE Wsts_Samd21_Reset)",
+           "endif()"] if on_samd21 else []),
         *[line for shim in manifest.shims for line in (
-            f"# The {SHIM_NAMES[shim]} API shim (`shims` in the manifest), whole: any module may call it, whatever the",
+            f"# The {SHIM_NAMES[shim]} {'' if shim == CORTEX_M else 'API '}shim (`shims` in the manifest), whole: any module may call it, whatever the",
             "# order in which the static libraries are linked",
             f'target_link_libraries(${{FPRIME_CURRENT_MODULE}} PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,Wsts_{SHIM_NAMES[shim]}>")')],
         "",
@@ -4122,6 +4253,9 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
     if includes["early"]:
         redirect += ["", "# From `cmake.include_early` in the manifest: before any framework or library module exists",
                      *[f"include({cmake_file(file)})" for file in includes["early"]]]
+    if flight_root.autocoders:
+        redirect += ["", "# Carried over from the flight project's CMakeLists.txt: autocoders of its libraries",
+                     *flight_root.autocoders]
     if hosted_dirs:
         redirect += HOST_MODULES.format(
             modules="\n".join(f"    {cmake_file(d)}" for d in hosted_dirs)).rstrip("\n").split("\n")
@@ -4141,7 +4275,10 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
         ).rstrip("\n").split("\n")
     elif includes["early"] or hosted_dirs:
         redirect.append("fprime_setup_included_code()")
-    own_setup = bool(replaced or deferred_modules or skipped_dirs or stub_dirs or includes["early"] or hosted_dirs)
+    elif flight_root.autocoders:
+        redirect.append("fprime_setup_included_code()")
+    own_setup = bool(replaced or deferred_modules or skipped_dirs or stub_dirs or includes["early"] or hosted_dirs
+                     or flight_root.autocoders)
     if flight_root.defines_late:
         redirect += [
             "",
@@ -4150,6 +4287,18 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
             f"add_compile_definitions({' '.join(flight_root.defines_late)})",
         ]
     after_modules: List[str] = []
+    platform_config = host_platform_config(
+        [r for r in config_roots if r in flight_roots], settings.framework_path, elsewhere)
+    if platform_config is not None:
+        directory = output / PLATFORM_CONFIG_DIR
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "PlatformCfg.fpp").write_text(platform_config.text)
+        (directory / "CMakeLists.txt").write_text(PLATFORM_CONFIG_CMAKE)
+        after_modules += [
+            "",
+            "# The flight project's handle sizes are those of its target: larger here, for the host's",
+            f'add_fprime_subdirectory("${{CMAKE_CURRENT_LIST_DIR}}/{PLATFORM_CONFIG_DIR}")',
+        ]
     if deferred_modules:
         after_modules += [
             "",
@@ -4215,7 +4364,12 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
         f"add_compile_definitions({' '.join(defines)})",
         *(["# Carried over from the flight project's CMakeLists.txt",
            f"add_compile_definitions({' '.join(flight_root.defines_early)})"] if flight_root.defines_early else []),
-        *[line for shim in manifest.shims for line in (
+        *(["# The Cortex-M shim (`shims` in the manifest): instructions of the target in inline assembly mean what they",
+           "# do for the simulation. In front of every C and C++ source, since assembly includes nothing itself",
+           'add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-include '
+           f'\\"${{CMAKE_CURRENT_LIST_DIR}}/{rel(SHIM_INCLUDE[CORTEX_M] / "wsts-cortex-m.h")}\\">")']
+          if CORTEX_M in manifest.shims else []),
+        *[line for shim in manifest.shims if shim != CORTEX_M for line in (
             f"# The {SHIM_NAMES[shim]} API shim (`shims` in the manifest): {SHIM_EXAMPLES[shim]}, ... for every module,",
             "# found after the directories of the build's own",
             f'include_directories(AFTER "${{CMAKE_CURRENT_LIST_DIR}}/{rel(SHIM_INCLUDE[shim])}")')],
@@ -4236,6 +4390,9 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
              for name, values in flight_root.cache.items()]] if flight_root.cache else []),
         *(["# The framework's and the libraries' modules are added below, once the redirection is set up",
            "set(FPRIME_INCLUDE_FRAMEWORK_CODE OFF)"] if own_setup else []),
+        *(OUTSIDE_SUBDIRECTORY.strip("\n").split("\n") if any(
+            flight_cmake.adds_outside(file) for library in library_paths if library not in (TOOLKIT_ROOT, project_root)
+            for file in (library / "library.cmake", library / f"{library.name}.cmake")) else []),
         f'find_package(FPrime REQUIRED PATHS "${{CMAKE_CURRENT_LIST_DIR}}/{rel(settings.framework_path)}/cmake")',
         *redirect,
         "",
@@ -4304,7 +4461,9 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
             if name in manifest.cmake_cache:
                 continue  # the manifest's cmake.cache sets it for the simulated build
             settings_variables.add(name)
-            if (name.startswith("FPRIME_") and name != "FPRIME_PLATFORM") or name == "CMAKE_BUILD_TYPE":
+            # A simulated build is of one deployment: modules it does not use may not compile for the host, and
+            # flight may have marked some that do not compile at all, which is not carried over
+            if (name.startswith("FPRIME_") and name not in ("FPRIME_PLATFORM", "FPRIME_EXCLUDE_LIBRARIES_FROM_ALL")) or name == "CMAKE_BUILD_TYPE":
                 kept_options.append(option)
             else:
                 dropped_options.append(option)
@@ -4437,8 +4596,8 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
     ]
     scanned: Dict[str, dict] = {"libraries": {}, "packages": {}}
     search: Dict[str, List[str]] = {"include_directories": [], "link_directories": []}
-    host_sources: List[Tuple[Path, str]] = [(s, "/".join(p for p in (deployment_path, top_name) if p)) for s in topology_sources]
-    host_sources += [(s, deployment_path) for s in main_sources]
+    host_sources: List[Tuple[Path, str, str]] = [(s, "/".join(p for p in (deployment_path, top_name) if p), "") for s in topology_sources]
+    host_sources += [(s, deployment_path, "") for s in main_sources]
     extra = flight_cmake.BuildTree()
     for file in [*includes["early"], *includes["late"]]:
         flight_cmake.read_tree(file, stub_dirs, excluded, extra, hosted=hosted_dirs)
@@ -4472,12 +4631,15 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
          **({"stub_variant": True} if directory in stub_dirs else {})}
         for tree in trees.values() for directory in tree.directories
     ]
+    assembly: List[dict] = []
     report["host_requirements"] = {
         "flight_project": rel(project_root),
         "flight_toolchain": settings.default_toolchain,
         **({"flight_compiler": compiler} if compiler else {}),
         "modules": module_list,
-        "system_headers": hostcheck.scan_headers(host_sources, index, lambda path: owner(path) in followed, defined, rel),
+        "system_headers": hostcheck.scan_headers(host_sources, index, lambda path: owner(path) in followed, defined, rel,
+                                                 assembly,
+                                                 {name for tree in trees.values() for name in hostcheck.generated_headers(tree)}),
         "libraries": scanned["libraries"],
         "packages": scanned["packages"],
         "sdk_paths": [
@@ -4501,6 +4663,21 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
             f"(first in {first['file']}:{first['line']}, module {first['module']}). The toolkit has a shim of the "
             f"{shim} API that provides {'it' if len(needed) == 1 else 'them'} on the host: add\n  shims: [{shim}]\n"
             f"to the manifest ({SHIM_DOCS[shim]}), or guard the include with #ifndef WSTS_SIM.")
+    if assembly:
+        # Only when there is any, so that other reports are unchanged
+        report["host_requirements"]["shims"] = [CORTEX_M]
+    if assembly and CORTEX_M not in manifest.shims:
+        first = assembly[0]
+        plan.warnings.append(
+            f"the instruction {first['instruction']} is written in assembly in {first['file']}:{first['line']} (module "
+            f"{first['module']}), and a host's assembler does not know it. The toolkit has a shim of what a Cortex-M's "
+            f"program without an operating system uses: add\n  shims: [{CORTEX_M}]\nto the manifest ({SHIM_DOCS[CORTEX_M]}), "
+            "or guard the statement with #ifndef WSTS_SIM.")
+    if platform_config is not None:
+        report["platform_config"] = {"file": rel(platform_config.file), "raised": {
+            name: list(values) for name, values in sorted(platform_config.raised.items())}}
+    if heap_overrides:
+        report["heap_operators"] = {rel(file): found for file, found in heap_overrides.items()}
     if manifest.shims:
         report["shims"] = manifest.shims
     if manifest.files_sandbox:

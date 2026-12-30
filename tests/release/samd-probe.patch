@@ -1,0 +1,250 @@
+diff --git a/CuriosityReference/CMakeLists.txt b/CuriosityReference/CMakeLists.txt
+index 17742ea..1aa3456 100644
+--- a/CuriosityReference/CMakeLists.txt
++++ b/CuriosityReference/CMakeLists.txt
+@@ -23,6 +23,7 @@ add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/FrameworkHealth/")
+ add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/GpioOut/")
+ add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/GpioIn/")
+ add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/I2cTester/")
++add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/Probe/")
+ 
+ # Add custom components to this specific deployment here
+ # add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/MyComponent/")
+diff --git a/CuriosityReference/Probe/CMakeLists.txt b/CuriosityReference/Probe/CMakeLists.txt
+new file mode 100644
+index 0000000..b107a37
+--- /dev/null
++++ b/CuriosityReference/Probe/CMakeLists.txt
+@@ -0,0 +1,8 @@
++register_fprime_module(
++    AUTOCODER_INPUTS
++        "${CMAKE_CURRENT_LIST_DIR}/Probe.fpp"
++    SOURCES
++        "${CMAKE_CURRENT_LIST_DIR}/Probe.cpp"
++    HEADERS
++        "${CMAKE_CURRENT_LIST_DIR}/Probe.hpp"
++)
+diff --git a/CuriosityReference/Probe/Probe.cpp b/CuriosityReference/Probe/Probe.cpp
+new file mode 100644
+index 0000000..20e45cd
+--- /dev/null
++++ b/CuriosityReference/Probe/Probe.cpp
+@@ -0,0 +1,31 @@
++#include "CuriosityReference/Probe/Probe.hpp"
++
++namespace CuriosityReference {
++
++void Probe::adcResult_handler(FwIndexType portNum, U32 value, const Samd21::AdcStatus& status) {
++    this->log_ACTIVITY_HI_AdcRead(value, status);
++}
++
++void Probe::spiComplete_handler(FwIndexType portNum,
++                                Fw::Buffer& writeBuffer,
++                                Fw::Buffer& readBuffer,
++                                const Drv::SpiStatus& status) {
++    this->log_ACTIVITY_HI_SpiRead(static_cast<U16>((m_in[0] << 8) | m_in[1]), status);
++}
++
++void Probe::ADC_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
++    const Samd21::AdcStatus status = this->readAdc_out(0);
++    this->cmdResponse_out(opCode, cmdSeq,
++                          (status == Samd21::AdcStatus::ADC_OK) ? Fw::CmdResponse::OK : Fw::CmdResponse::EXECUTION_ERROR);
++}
++
++void Probe::SPI_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, U16 data) {
++    m_out[0] = static_cast<U8>(data >> 8);
++    m_out[1] = static_cast<U8>(data & 0xFF);
++    Fw::Buffer write(m_out, sizeof(m_out));
++    Fw::Buffer read(m_in, sizeof(m_in));
++    this->spiWriteRead_out(0, write, read);
++    this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::OK);
++}
++
++}  // namespace CuriosityReference
+diff --git a/CuriosityReference/Probe/Probe.fpp b/CuriosityReference/Probe/Probe.fpp
+new file mode 100644
+index 0000000..2210def
+--- /dev/null
++++ b/CuriosityReference/Probe/Probe.fpp
+@@ -0,0 +1,31 @@
++module CuriosityReference {
++    @ Added by the tests of fprime-wsts (tests/release/samd-probe.patch): uses the drivers of
++    @ fprime-samd that the reference deployment has no use for
++    passive component Probe {
++
++        output port readAdc: Samd21.AdcRead
++
++        sync input port adcResult: Samd21.AdcResult
++
++        output port spiWriteRead: Drv.SpiWriteReadRequest
++
++        sync input port spiComplete: Drv.SpiWriteReadCallback
++
++        @ Read the analog input
++        sync command ADC opcode 0
++
++        @ Send two bytes over SPI, and take two
++        sync command SPI(data: U16) opcode 1
++
++        event AdcRead(value: U32, status: Samd21.AdcStatus) severity activity high id 0 format "ADC {} {}"
++
++        event SpiRead(value: U16, status: Drv.SpiStatus) severity activity high id 1 format "SPI {} {}"
++
++        time get port timeCaller
++
++        import Fw.Command
++
++        import Fw.Event
++
++    }
++}
+diff --git a/CuriosityReference/Probe/Probe.hpp b/CuriosityReference/Probe/Probe.hpp
+new file mode 100644
+index 0000000..33dc2bc
+--- /dev/null
++++ b/CuriosityReference/Probe/Probe.hpp
+@@ -0,0 +1,28 @@
++#ifndef CuriosityReference_Probe_HPP
++#define CuriosityReference_Probe_HPP
++
++#include "CuriosityReference/Probe/ProbeComponentAc.hpp"
++
++namespace CuriosityReference {
++
++class Probe final : public ProbeComponentBase {
++  public:
++    explicit Probe(const char* compName) : ProbeComponentBase(compName) {}
++    ~Probe() = default;
++
++  private:
++    void adcResult_handler(FwIndexType portNum, U32 value, const Samd21::AdcStatus& status) override;
++    void spiComplete_handler(FwIndexType portNum,
++                             Fw::Buffer& writeBuffer,
++                             Fw::Buffer& readBuffer,
++                             const Drv::SpiStatus& status) override;
++    void ADC_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) override;
++    void SPI_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, U16 data) override;
++
++    U8 m_out[2];
++    U8 m_in[2];
++};
++
++}  // namespace CuriosityReference
++
++#endif
+diff --git a/CuriosityReference/Top/instances.fpp b/CuriosityReference/Top/instances.fpp
+index b181558..0e686e6 100644
+--- a/CuriosityReference/Top/instances.fpp
++++ b/CuriosityReference/Top/instances.fpp
+@@ -189,4 +189,41 @@ module CuriosityReference {
+         );
+         """
+     }
++
++    instance systemInfo: Samd21.SystemInfo base id 0xDD00 {
++        phase Fpp.ToCpp.Phases.startTasks """
++        systemInfo.emit();
++        """
++    }
++
++    instance adcDriver: Samd21.AdcDriver base id FixedBaseIds.NO_DICTIONARY {
++        phase Fpp.ToCpp.Phases.configComponents """
++        adcDriver.configure(
++        Samd21::AdcDriver::VoltageReference::INTVCC1,
++        Samd21::AdcDriver::Resolution::RES_12BIT,
++        Samd21::AdcDriver::SampleCount::SAMPLES_16,
++        0,
++        Samd21::AdcDriver::Gain::GAIN_DIV2
++        );
++        adcDriver.configureChannel(0, Samd21::AdcDriver::AdcChannel::AIN3);
++        """
++    }
++
++    instance spiDriver: Samd21.SpiDriver base id FixedBaseIds.NO_DICTIONARY {
++        phase Fpp.ToCpp.Phases.configComponents """
++        spiDriver.configure(
++        Samd21::SercomKind::SERCOM_1,
++        1000,
++        Samd21::SpiDriver::DataOrder::MSB,
++        Samd21::SpiDriver::ClockPolarity::IdleLow,
++        Samd21::SpiDriver::ClockPhase::SampleOnLeadingSck,
++        Samd21::SpiDriver::DataInPinout::PAD3,
++        Samd21::SpiDriver::DataOutPinout::MOSI_0_SCK_1_CS_2,
++        Samd21::SpiDriver::RunInStandby::ENABLED,
++        Samd21::SpiDriver::HardwareChipSelect::DISABLED
++        );
++        """
++    }
++
++    instance probe: CuriosityReference.Probe base id 0xDD10
+ }
+diff --git a/CuriosityReference/Top/topology.fpp b/CuriosityReference/Top/topology.fpp
+index 9090791..83f5eed 100644
+--- a/CuriosityReference/Top/topology.fpp
++++ b/CuriosityReference/Top/topology.fpp
+@@ -24,6 +24,8 @@ module CuriosityReference {
+         USART0_UPL_DWN_RX
+         SERCOM4_I2C_WRITE
+         SERCOM4_I2C_READ
++        SERCOM1_SPI_MOSI
++        SERCOM1_SPI_MISO
+     }
+ 
+     deployment topology Top {
+@@ -64,6 +66,11 @@ module CuriosityReference {
+ 
+         instance tlm
+ 
++        instance systemInfo
++        instance adcDriver
++        instance spiDriver
++        instance probe
++
+         telemetry packets Main {
+ 
+             packet Error group 1 {
+@@ -108,6 +115,13 @@ module CuriosityReference {
+                 i2cDriver.StallRecoveryCount
+             }
+ 
++            packet System group 0 {
++                systemInfo.ResetCause
++                systemInfo.ProjectCommit
++                systemInfo.FprimeCommit
++                systemInfo.SamdCommit
++            }
++
+         } omit {
+             # Instantaneous and per-port cycle times. The high-water marks
+             # (MaxCycleTime) are downlinked in the Health packet instead: they are
+@@ -164,6 +178,8 @@ module CuriosityReference {
+             cycler.cycleOut -> comDriver.activeIn
+             cycler.cycleOut -> rateDriver.activeIn
+             cycler.cycleOut -> i2cDriver.activeIn
++            cycler.cycleOut -> adcDriver.activeIn
++            cycler.cycleOut -> spiDriver.activeIn
+         }
+ 
+         connections RateGroups {
+@@ -275,6 +291,21 @@ module CuriosityReference {
+             i2cDriver.writeComplete     -> i2cTester.writeCompleteIn
+         }
+ 
++        connections Probe {
++            probe.readAdc                 -> adcDriver.readAdc[0]
++            adcDriver.adcResult[0]        -> probe.adcResult
++            probe.spiWriteRead            -> spiDriver.SpiWriteRead[0]
++            spiDriver.SpiWriteReadComplete[0] -> probe.spiComplete
++            spiDriver.chipSelectGpioOut[0] -> outPA25.gpioWrite
++
++            spiDriver.dmaTransactionOut[Samd21.SpiDriver.DmaChannel.MOSI]      -> dmaDriver.sendTransactionIn[DmaChannel.SERCOM1_SPI_MOSI]
++            spiDriver.dmaTransactionAbortOut[Samd21.SpiDriver.DmaChannel.MOSI] -> dmaDriver.abortTransactionIn[DmaChannel.SERCOM1_SPI_MOSI]
++            dmaDriver.transactionIsrOut[DmaChannel.SERCOM1_SPI_MOSI]           -> spiDriver.dmaReplyIn[Samd21.SpiDriver.DmaChannel.MOSI]
++            spiDriver.dmaTransactionOut[Samd21.SpiDriver.DmaChannel.MISO]      -> dmaDriver.sendTransactionIn[DmaChannel.SERCOM1_SPI_MISO]
++            spiDriver.dmaTransactionAbortOut[Samd21.SpiDriver.DmaChannel.MISO] -> dmaDriver.abortTransactionIn[DmaChannel.SERCOM1_SPI_MISO]
++            dmaDriver.transactionIsrOut[DmaChannel.SERCOM1_SPI_MISO]           -> spiDriver.dmaReplyIn[Samd21.SpiDriver.DmaChannel.MISO]
++        }
++
+         connections Pins {
+             # Input. gpioInterrupt is emitted from the EIC ISR -- see
+             # CuriosityReference/GpioIn/docs/sdd.md.

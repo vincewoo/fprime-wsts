@@ -33,6 +33,7 @@ def test_tests_run_themselves():
     assert affected.affected(["tests/e2e-radio/test_radio.py"]) == ["radio", "release-radio"]
     assert affected.affected(["tests/e2e-ref/test_ref.py"]) == ["release-ref"]
     assert affected.affected(["tests/e2e-zephyr/test_zephyr.py"]) == ["release-zephyr"]
+    assert affected.affected(["tests/e2e-samd/test_samd.py"]) == ["release-samd"]
     assert affected.affected(["Wsts/Core/test/ut/BusTest.cpp"]) == ["core", "release-core"]
 
 
@@ -56,7 +57,7 @@ def test_every_check_is_a_job_of_ci():
     """A check that no job asks for would be left out of CI in silence"""
     text = (REPO / ".github" / "workflows" / "ci.yml").read_text()
     asked = set(re.findall(r"contains\(fromJSON\(needs\.changes\.outputs\.checks\), '([\w-]+)'\)", text))
-    assert asked == {"python", "core", "package", "release-core", "release-ref", "release-devel", "release-zephyr"}
+    assert asked == {"python", "core", "package", "release-core", "release-ref", "release-devel", "release-zephyr", "release-samd"}
     everything = affected.matrix(EVERYTHING), affected.matrix(EVERYTHING, "release-")
     for jobs, prefix in zip(everything, ("", "release-")):
         assert {prefix + job["system"] for job in jobs} | asked >= {c for c in EVERYTHING if c.startswith(prefix or "m")}

@@ -44,6 +44,7 @@ picks some). What it could work out is filled in, with the reason in a comment:
 | `main` | The `extern "C"` entry points, when there is no `main()`. An argument other than the host and port is given as `0` or `""`, and marked for you to check |
 | `substitute` | Register interface components, and drivers on F´'s buffer driver interface (SpaceWire) |
 | `shims: [vxworks]`, `[zephyr]` | Project code that calls the VxWorks kernel or [Zephyr](../zephyr.md) without a guard |
+| `shims: [cortex-m]` | A main loop that sleeps with the instruction `wfi` ([without an operating system](../samd.md)) |
 | `cmake.stub_variants` | Modules that need the target's SDK and have a variant without it under `if (BUILD_TESTING)` |
 | `links` and `ids` of a system | The two ends of a hub, and the opcode the command splitter is configured with |
 | `config/` and `library.cmake` | Flight's command dispatcher table is too small for the simulation's commands too: a copy of its configuration header with a larger one, for the simulated build only |

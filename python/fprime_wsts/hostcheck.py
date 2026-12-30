@@ -201,17 +201,16 @@ def _evaluate(kind: str, expression: str, defined: Set[str]) -> Optional[bool]:
     return None
 
 
-def read_includes(path: Path, defined: Set[str]) -> List[Tuple[str, bool, int, str]]:
-    """The `#include` lines of a file that a compile on the host reaches:
-    (name, written with <>, line, condition). The condition is empty when the line is
-    always compiled, and the innermost `#if` that could not be decided otherwise. Lines
-    under a condition that is known not to hold are left out, and so are lines under
-    `__has_include`, which are optional by construction."""
+def active_lines(path: Path, defined: Set[str]) -> List[Tuple[str, int, str]]:
+    """The lines of a file that a compile on the host reaches: (text, line, condition). The
+    condition is empty when the line is always compiled, and the innermost `#if` that could
+    not be decided otherwise. Lines under a condition that is known not to hold are left out,
+    and so are lines under `__has_include`, which are optional by construction."""
     try:
         lines = path.read_text(errors="replace").splitlines()
     except OSError:
         return []
-    found: List[Tuple[str, bool, int, str]] = []
+    found: List[Tuple[str, int, str]] = []
     stack: List[Tuple[Optional[bool], str, bool]] = []  # (holds, as written, some branch already held)
     guard: Optional[str] = None
     for number, line in enumerate(lines, 1):
@@ -242,29 +241,60 @@ def read_includes(path: Path, defined: Set[str]) -> List[Tuple[str, bool, int, s
             elif kind == "endif" and stack:
                 stack.pop()
             continue
-        include = INCLUDE.match(line)
-        if not include or any(state is False for state, _, _ in stack):
+        if any(state is False for state, _, _ in stack):
             continue
-        condition = next((written for state, written, _ in reversed(stack) if state is None), "")
-        found.append((include.group(2).strip(), include.group(1) == "<", number, condition))
+        found.append((line, number, next((written for state, written, _ in reversed(stack) if state is None), "")))
     return found
 
 
-def scan_headers(sources: Sequence[Tuple[Path, str]], index: HeaderIndex, follow: Callable[[Path], bool],
-                 defined: Iterable[str], shown: Callable[[Path], str]) -> Dict[str, List[dict]]:
+def read_includes(path: Path, defined: Set[str], lines: Optional[List[Tuple[str, int, str]]] = None) -> List[Tuple[str, bool, int, str]]:
+    """The `#include` lines among the `active_lines()` of a file: (name, written with <>, line, condition)"""
+    found = []
+    for line, number, condition in active_lines(path, defined) if lines is None else lines:
+        include = INCLUDE.match(line)
+        if include:
+            found.append((include.group(2).strip(), include.group(1) == "<", number, condition))
+    return found
+
+
+#: Inline assembly with an instruction of a Cortex-M that the cortex-m shim has (Wsts/CortexM)
+TARGET_ASSEMBLY = re.compile(
+    r"\b(?:asm|__asm|__asm__)\b\s*(?:volatile|__volatile__)?\s*\(\s*\"\s*(wfi|wfe|cpsid|cpsie|sev|dsb|dmb|isb|bkpt)\b", re.I)
+
+
+def target_assembly(lines: List[Tuple[str, int, str]]) -> List[Tuple[str, int]]:
+    """(instruction, line) of inline assembly that a host's assembler does not know, compiled without a condition"""
+    found = []
+    for line, number, condition in lines:
+        match = TARGET_ASSEMBLY.search(line)
+        if match and not condition and not re.match(r"\s*(//|\*|/\*)", line):
+            found.append((match.group(1).lower(), number))
+    return found
+
+
+def scan_headers(sources: Sequence[tuple], index: HeaderIndex, follow: Callable[[Path], bool],
+                 defined: Iterable[str], shown: Callable[[Path], str],
+                 assembly: Optional[List[dict]] = None, generated: Iterable[str] = ()) -> Dict[str, List[dict]]:
     """Headers that the given sources include, directly or through project headers, and
     that are in no build root: {header: [{module, file, line, condition?}]}. `sources` are
-    (file, the module it is compiled in); a header for which `follow` holds is read in turn."""
+    (file, the module it is compiled in, the condition it is compiled under); a header for which `follow` holds is read in turn.
+    `assembly` takes what `target_assembly()` finds in the same files. Headers named in
+    `generated` are written by the build."""
     defined = {*DEFINED, *defined}
     needs: Dict[str, List[dict]] = {}
+    generated = set(generated)
     seen: Dict[Path, str] = {}  # file -> the weakest condition it was reached under ("" is always)
-    queue: List[Tuple[Path, str, str]] = [(source.resolve(), module, "") for source, module in sources]
+    queue: List[Tuple[Path, str, str]] = [(source.resolve(), module, "".join(under)) for source, module, *under in sources]
     while queue:
         path, module, inherited = queue.pop(0)
         if path in seen and (seen[path] == "" or inherited != ""):
             continue
         seen[path] = inherited
-        for name, angle, line, condition in read_includes(path, defined):
+        lines = active_lines(path, defined)
+        if assembly is not None and not inherited:
+            assembly += [{"instruction": name, "module": module, "file": shown(path), "line": line}
+                         for name, line in target_assembly(lines)]
+        for name, angle, line, condition in read_includes(path, defined, lines):
             condition = inherited or condition
             if "/" not in name and name in STANDARD_HEADERS:
                 continue
@@ -273,7 +303,7 @@ def scan_headers(sources: Sequence[Tuple[Path, str]], index: HeaderIndex, follow
                 if follow(target):
                     queue.append((target, module, condition))
                 continue
-            if GENERATED_HEADER.search(name):
+            if GENERATED_HEADER.search(name) or name.rsplit("/", 1)[-1] in generated:
                 continue  # autocoded by the build
             entry = {"module": module, "file": shown(path), "line": line, **({"condition": condition} if condition else {})}
             listed = needs.setdefault(name, [])
@@ -297,10 +327,7 @@ UNIT_TEST_COMMANDS = ("register_fprime_ut", "register_fprime_ut_helper")
 
 def _where(command: flight_cmake.Command) -> str:
     """The condition a CMake command is under, other than BUILD_TESTING (which is decided)"""
-    for text, in_else in reversed(command.conditions):
-        if flight_cmake.TESTING not in text and text.split("(")[0].strip().lower() in ("if", "elseif"):
-            return ("else of " if in_else else "") + text
-    return ""
+    return flight_cmake.undecided(command)
 
 
 def scan_cmake(tree: flight_cmake.BuildTree, module_of: Callable[[Path], str], shown: Callable[[Path], str]) -> dict:
@@ -349,11 +376,20 @@ def scan_cmake(tree: flight_cmake.BuildTree, module_of: Callable[[Path], str], s
             "link_directories": link_directories}
 
 
-def module_sources(tree: flight_cmake.BuildTree, module_of: Callable[[Path], str]) -> List[Tuple[Path, str]]:
-    """The source files the CMake files of a build root compile on the host. A module
+def generated_headers(tree: flight_cmake.BuildTree) -> Set[str]:
+    """Names of the headers that the CMake files of a build root name in the build directory: they are
+    written by the build (a version stamp, say)"""
+    return {arg.rsplit("/", 1)[-1] for commands in tree.files.values() for command in commands for arg in command.args
+            if re.match(r"\$\{(?:CMAKE_CURRENT_BINARY_DIR|CMAKE_BINARY_DIR|PROJECT_BINARY_DIR)\}/", arg)
+            and arg.endswith(flight_cmake.HEADER_SUFFIXES)}
+
+
+def module_sources(tree: flight_cmake.BuildTree, module_of: Callable[[Path], str]) -> List[Tuple[Path, str, str]]:
+    """The source files the CMake files of a build root compile on the host: (file, module, the condition
+    its CMakeLists.txt is read under, which nothing here evaluates). A module
     whose sources cannot be read from its CMakeLists.txt (they are in a variable) is
     taken to compile every source file in its directory."""
-    found: List[Tuple[Path, str]] = []
+    found: List[Tuple[Path, str, str]] = []
     for cmake_file, commands in tree.files.items():
         directory = cmake_file.parent
         # Unit tests are never built: BUILD_TESTING is off for the simulated build, and a
@@ -363,7 +399,7 @@ def module_sources(tree: flight_cmake.BuildTree, module_of: Callable[[Path], str
         registers = any(c.name.startswith(("register_fprime_", "add_library", "add_executable")) for c in built)
         if not sources and registers and cmake_file.name == "CMakeLists.txt":
             sources = sorted(p for p in directory.iterdir() if p.suffix in flight_cmake.SOURCE_SUFFIXES and p.is_file())
-        found += [(source, module_of(cmake_file)) for source in sources if source.is_file()]
+        found += [(source, module_of(cmake_file), tree.conditional.get(cmake_file, "")) for source in sources if source.is_file()]
     return found
 
 

@@ -6,6 +6,7 @@
 
 #include <Os/RawTime.hpp>
 #include <Wsts/Core/Bus.hpp>
+#include <Wsts/Core/MainLoop.hpp>
 
 namespace Wsts {
 
@@ -21,7 +22,19 @@ SimGpio::~SimGpio() {
 void SimGpio::wstsBind(const char* endpoint, const char* options) {
     (void)options;
     m_endpoint = endpoint;
-    Bus::get().bindGpio(m_endpoint, [this](bool level) { this->edge(level); });
+    Bus::get().bindGpio(m_endpoint, [this](bool level) {
+        // Flight software without an operating system takes it in its main loop
+        if (!MainLoop::get().post([this, level]() { this->edge(level); })) {
+            this->edge(level);
+        }
+    });
+}
+
+void SimGpio::configureOutput(Group group, Pin pin, Fw::Logic initial_state) {
+    (void)group;
+    (void)pin;
+    m_configuration = GPIO_OUTPUT;
+    (void)Bus::get().gpioWrite(m_endpoint, initial_state == Fw::Logic::HIGH);
 }
 
 Drv::GpioStatus SimGpio::toStatus(int status) {

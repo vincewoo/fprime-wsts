@@ -151,6 +151,7 @@ nav:
       - Converting Other Targets: vxworks-conversion.md
       - VxWorks API Shim: vxworks-shim.md
       - Zephyr Deployments: zephyr.md
+      - SAMD21 Deployments: samd.md
 
 validation:
   omitted_files: warn

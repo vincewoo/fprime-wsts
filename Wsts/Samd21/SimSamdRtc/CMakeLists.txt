@@ -1,0 +1,11 @@
+register_fprime_library(
+    AUTOCODER_INPUTS
+        "${CMAKE_CURRENT_LIST_DIR}/SimSamdRtc.fpp"
+    SOURCES
+        "${CMAKE_CURRENT_LIST_DIR}/SimSamdRtc.cpp"
+    HEADERS
+        "${CMAKE_CURRENT_LIST_DIR}/SimSamdRtc.hpp"
+    DEPENDS
+        fprime-samd_Svc_Types
+        Wsts_Core
+)

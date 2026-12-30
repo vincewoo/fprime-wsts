@@ -1,0 +1,10 @@
+register_fprime_library(
+    AUTOCODER_INPUTS
+        "${CMAKE_CURRENT_LIST_DIR}/SimSamdProcTime.fpp"
+    SOURCES
+        "${CMAKE_CURRENT_LIST_DIR}/SimSamdProcTime.cpp"
+    HEADERS
+        "${CMAKE_CURRENT_LIST_DIR}/SimSamdProcTime.hpp"
+    DEPENDS
+        Wsts_Core
+)
