@@ -107,6 +107,9 @@ else
     if [ "$release" != devel ]; then
         before PosixUartDriver LinuxUartDriver
         before 'prmDb\.configureSandbox' prmDb.configureLoadSandbox
+        # Configuration that came with v4.4
+        sed -i '/# Aggregator configuration/d; /module Aggregator {/,/^    }/d' \
+            "$copy/examples/mission/config/project/ComCcsdsConfig.fpp"
     fi
 
     # What is generated from it is generated again, by the release's tools

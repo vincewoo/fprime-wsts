@@ -171,6 +171,9 @@ earlier supplies.
 
 ## Notes
 
+- **Parameters.** A simulator with parameters needs a parameter database, its own `Svc.PrmDb` where flight has none.
+  Have the database read its file in `configComponents`, after it is configured. The phase `readParameters` runs only if
+  the flight topology calls `readParameters()`, and one without a database often does not.
 - **Threading.** What flight sends is delivered from inside the flight driver's `send`, on
   the sender's thread. Prefer an `async` receive port on the simulator, so delivery only
   queues. The simulator's sends reach flight on the simulator's thread, through the fault

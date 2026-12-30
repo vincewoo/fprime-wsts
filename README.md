@@ -166,7 +166,7 @@ tools come with the `pip install` below). On Ubuntu or Debian:
 In a virtual environment:
 
 ```bash
-pip install "fprime-wsts[fprime] @ https://github.com/vincewoo/fprime-wsts/archive/refs/tags/v0.2.0.tar.gz#subdirectory=python"
+pip install "fprime-wsts[fprime] @ https://github.com/vincewoo/fprime-wsts/archive/refs/tags/v0.3.0.tar.gz#subdirectory=python"
 ```
 
 Leave `[fprime]` out in an environment that has your project's F´ tools already.

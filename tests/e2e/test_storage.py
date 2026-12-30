@@ -54,6 +54,16 @@ def test_a_file_that_cannot_be_opened_by_command(gds, cdh, database):
     gds.send_and_assert_command(f"{PRM_DB}.PRM_SAVE_FILE", [], timeout=T)
 
 
+def test_saved_parameters_are_there_after_a_reboot(gds, wsts_system, database):
+    boot = wsts_system["cdh"].status()["boot"]
+    wsts_system.reboot("cdh")
+    gds.assert_event(f"{PRM_DB}.PrmFileLoadComplete", timeout=T)
+    assert wsts_system["cdh"].status()["boot"] == boot + 1
+    # The simulated sensor reports the saved 30 degrees, not its default of 21.5
+    gds.clear_histories()
+    gds.assert_telemetry("SensorLink.sensor.Temperature", value=30.0, timeout=T)
+
+
 def test_a_save_that_a_reset_cuts_off_costs_the_parameters(gds, wsts_system, database):
     """The database writes over the file in place, its CRC last: what was good is gone"""
     cdh = wsts_system["cdh"]

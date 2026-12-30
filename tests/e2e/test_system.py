@@ -180,6 +180,21 @@ def test_a_burst_of_commands_does_not_stop_a_computer(gds, wsts_system, command)
     gds.assert_event(command.replace("CMD_NO_OP", "NoOpReceived"), timeout=T)
 
 
+def test_the_events_of_a_burst_do_not_stop_a_computer(gds, wsts_system):
+    """Svc.ComQueue asserts when the status of a send finds its task's queue full: with the framework's 50 places,
+    the events of a burst stopped Cdh whenever its tasks for the downlink ran late"""
+    cdh = wsts_system["cdh"]
+    cdh.fault_set("task:ComCcsds.comQueue", "slow", arg=2000)
+    cdh.fault_set("task:ComCcsds.aggregator", "slow", arg=3000)
+    for _ in range(100):
+        gds.send_command("CdhCore.cmdDisp.CMD_NO_OP")
+    time.sleep(QUIET)
+    cdh.fault_clear("*")
+    time.sleep(1.0)
+    gds.clear_histories()
+    gds.send_and_assert_command("CdhCore.cmdDisp.CMD_NO_OP", timeout=T)
+
+
 def test_commands_without_responses_are_refused_and_then_given_up(gds, wsts_system):
     """Cdh lets 20 commands wait for Payload's responses. It refuses the next ones, until none has been
     answered for 10 seconds"""

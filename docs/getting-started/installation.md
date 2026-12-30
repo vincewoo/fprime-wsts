@@ -27,14 +27,14 @@ python3 -m venv venv && . venv/bin/activate
 ```
 
 ```bash
-pip install "fprime-wsts[fprime] @ https://github.com/vincewoo/fprime-wsts/archive/refs/tags/v0.2.0.tar.gz#subdirectory=python"
+pip install "fprime-wsts[fprime] @ https://github.com/vincewoo/fprime-wsts/archive/refs/tags/v0.3.0.tar.gz#subdirectory=python"
 ```
 
 If you have an environment that you build your flight software in, activate that one and leave
 `[fprime]` out. It has the F´ tools already, at the versions your F´ release needs:
 
 ```bash
-pip install "fprime-wsts @ https://github.com/vincewoo/fprime-wsts/archive/refs/tags/v0.2.0.tar.gz#subdirectory=python"
+pip install "fprime-wsts @ https://github.com/vincewoo/fprime-wsts/archive/refs/tags/v0.3.0.tar.gz#subdirectory=python"
 ```
 
 Check that it worked:
@@ -47,7 +47,7 @@ You can go straight to [your own flight project](../user-guide/simulation-projec
 everything a simulation is built from. `fprime-wsts init` adds the toolkit to your simulation project as
 a git submodule, at the commit the package was built from.
 
-The command installs release v0.2.0. To update, run it with the tag of a newer
+The command installs release v0.3.0. To update, run it with the tag of a newer
 [release](https://github.com/vincewoo/fprime-wsts/releases). That changes the command on your path. Each simulation project stays on
 [the toolkit it pins](../user-guide/simulation-project.md#the-toolkit-submodule) until you move that.
 
@@ -161,7 +161,7 @@ python3 -m venv venv-flight && . venv-flight/bin/activate
 ```
 
 ```bash
-pip install -r my-mission/lib/fprime/requirements.txt "fprime-wsts @ https://github.com/vincewoo/fprime-wsts/archive/refs/tags/v0.2.0.tar.gz#subdirectory=python"
+pip install -r my-mission/lib/fprime/requirements.txt "fprime-wsts @ https://github.com/vincewoo/fprime-wsts/archive/refs/tags/v0.3.0.tar.gz#subdirectory=python"
 ```
 
 The path is that of the F´ checkout of your flight project. `fprime-wsts generate` also needs a Java

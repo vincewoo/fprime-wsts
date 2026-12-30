@@ -362,6 +362,7 @@ What `../../../../mission/CMakeLists.txt` does besides including F´, and what t
 FPP configuration replaced through `CONFIGURATION_OVERRIDES`, as the build does.
 
 - `CdhCoreConfig.fpp`: `../../../../mission/config/project/CdhCoreConfig.fpp` replaces `../../../../../lib/fprime/Svc/Subtopologies/CdhCore/CdhCoreConfig/CdhCoreConfig.fpp`
+- `ComCcsdsConfig.fpp`: `../../../../mission/config/project/ComCcsdsConfig.fpp` replaces `../../../../../lib/fprime/Svc/Subtopologies/ComCcsds/ComCcsdsConfig/ComCcsdsConfig.fpp`
 - `SensorLinkConfig.fpp`: `../../../../mission/config/project/SensorLinkConfig.fpp` replaces `../../../../mission/lib/sensor-lib/SensorLib/SensorLink/SensorLinkConfig/SensorLinkConfig.fpp`
 
 ## Configuration overrides of the simulation
