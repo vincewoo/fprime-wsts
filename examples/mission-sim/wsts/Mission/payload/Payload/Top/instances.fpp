@@ -5,9 +5,9 @@ module Payload {
     constant STACK_SIZE = 64 * 1024
   }
 
-  @ Messages waiting for hubQueue's task. hubGuard lets 170 messages wait, so with room for
+  @ Messages waiting for hubQueue's task. hubGuard lets 240 messages wait, so with room for
   @ all of them and the link's status this queue cannot fill up.
-  constant HUB_QUEUE_SIZE = 180
+  constant HUB_QUEUE_SIZE = 250
 
   # Every ID on this computer is at or above 0x20000000: the Cdh computer's command
   # splitter sends opcodes in that range through the hub.
