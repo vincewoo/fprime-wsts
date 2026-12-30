@@ -352,6 +352,8 @@
         "Host.wstsControl.FaultTriggered",
         "Host.wstsControl.FaultsCleared",
         "Host.wstsControl.Injected",
+        "Host.wstsControl.MemoryLow",
+        "Host.wstsControl.MemoryOverflow",
         "Host.wstsControl.RecordStarted",
         "Host.wstsControl.RecordStopped",
         "Host.wstsControl.ScenarioCompleted",

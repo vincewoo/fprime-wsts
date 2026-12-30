@@ -290,6 +290,10 @@ def diff_reports(old: dict, new: dict) -> List[dict]:
     for key in sorted(set(before) | set(after)):
         if before.get(key) != after.get(key):
             changes.append(_change("reboot", "changed", key, f"{before.get(key)} -> {after.get(key)}"))
+    before, after = old.get("memory", {}), new.get("memory", {})
+    for key in sorted((set(before) | set(after)) - {"driver_calls"}):  # follow from the substitutions and the topology
+        if before.get(key) != after.get(key):
+            changes.append(_change("memory", "changed", key, f"{before.get(key)} -> {after.get(key)}"))
     changes += _compare("power", _keyed(old.get("power"), "name", _SUPPLY), _keyed(new.get("power"), "name", _SUPPLY),
                         _describe_supply,
                         decide_added=lambda k, v: "a pin of flight software switches these devices: tests may do so too")
@@ -322,7 +326,7 @@ def diff_reports(old: dict, new: dict) -> List[dict]:
                         lambda v: "", decide_added=lambda k, v: "run check-host before building")
     covered = {"topology", "flight_toolchain", "bridge", "substitutions", "kept_hardware_instances", "models",
                "links", "skipped", "register_blocks", "simulators", "project_modules", "libraries", "stub_variants",
-               "testing_variants", "dictionary", "time", "reboot", "power", "capacity",
+               "testing_variants", "dictionary", "time", "reboot", "power", "memory", "capacity",
                "warnings", "fidelity_notes",
                "host_requirements", "_dir"}
     for key in sorted((set(old) | set(new)) - covered):

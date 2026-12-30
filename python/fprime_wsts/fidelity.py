@@ -33,6 +33,7 @@ from typing import Any, Dict, List, Optional
 
 from . import boots
 from .fpp import WstsError
+from .manifest import CORTEX_M
 
 #: The stock models of `Wsts/Core/Models.hpp`, and what each gives flight software
 STOCK_MODELS = {
@@ -262,6 +263,8 @@ def element_inventory(name: str, report: dict, traffic: Optional[Dict[str, dict]
         "reboot": boots.settings(report),
         # What is switched during a run (docs/user-guide/power.md)
         "power": report.get("power", []),
+        # The chip's memory, counted in a run (docs/user-guide/memory.md)
+        "memory": {k: v for k, v in report.get("memory", {}).items() if k != "driver_calls"},
         "waits_on_host": time.get("waits_on_host", []),
         "sets_clock": time.get("sets_clock", []),
         "capacity": report.get("capacity", {}),
@@ -348,6 +351,11 @@ def _gaps(name: str, inv: dict, report: dict) -> List[dict]:
         if size and used / size >= 0.8:
             gaps.append(_gap(name, "medium", "capacity", table, f"{used} of {size} used",
                              f"raise it in the simulation's configuration ({use.get('source') or use.get('constant')})"))
+    if CORTEX_M in report.get("shims", []) and not inv["memory"]:
+        gaps.append(_gap(name, "medium", "memory", "RAM and stack",
+                         "flight software has the workstation's memory: a run does not show that it needs more than the "
+                         "chip has", "name the program built for the chip in the manifest, `memory: {elf: ...}` "
+                         "(docs/user-guide/memory.md)"))
     for drop in report.get("skipped", []):
         if drop.get("because"):
             continue  # with what it depends on, which has a gap of its own

@@ -30,6 +30,15 @@ void SimSamdSpi::configure(Samd21::SercomKind,
                            HardwareChipSelect hardware_chipselect) {
     m_hardwareChipSelect = (hardware_chipselect == HardwareChipSelect::ENABLED);
     m_configured = true;
+    if (!m_hardwareChipSelect) {
+        // The driver deselects every device, and asserts that it can: their pins are configured before it
+        for (FwIndexType slot = 0; slot < this->getNum_chipSelectGpioOut_OutputPorts(); slot++) {
+            if (this->isConnected_chipSelectGpioOut_OutputPort(slot)) {
+                const Drv::GpioStatus status = this->chipSelectGpioOut_out(slot, Fw::Logic::HIGH);
+                FW_ASSERT(status == Drv::GpioStatus::OP_OK, static_cast<FwAssertArgType>(status.e), slot);
+            }
+        }
+    }
 }
 
 Drv::SpiStatus SimSamdSpi::setBaudRate(U32) {

@@ -400,6 +400,8 @@ def render_traffic(traffic: dict) -> List[str]:
 
 def cmd_status(args: argparse.Namespace) -> int:
     """Where a running simulation is: tick, run state, faults, bus counters"""
+    from .runner import describe_memory
+
     found = _bridges(Path(args.directory), args.element)
     down = _down(Path(args.directory), found)
     answers = _send(found, "status", {}, args.timeout, down)
@@ -440,6 +442,8 @@ def cmd_status(args: argparse.Namespace) -> int:
               + f"; recording: {'yes' if status.get('recording') else 'no'}")
         if status.get("power"):
             print("  power: " + ", ".join(f"{supply} {state}" for supply, state in status["power"].items()))
+        for line in describe_memory(status):
+            print(f"  {line}")
         for link, line in status.get("link_traffic", {}).items():
             if "busy_us" in line:
                 print(f"  link {link}: {line['sent']} sent, on the line for {line['busy_us'] / 1e6:g} s; "
@@ -449,6 +453,12 @@ def cmd_status(args: argparse.Namespace) -> int:
         if "bus_traffic" in status:
             print("\n".join(render_traffic(status["bus_traffic"])))
     return 0
+
+
+def cmd_memory(args: argparse.Namespace) -> int:
+    from .memory import memory_cli
+
+    return memory_cli(args)
 
 
 def cmd_mcp(args: argparse.Namespace) -> int:
@@ -472,7 +482,8 @@ def cmd_scaffold(args: argparse.Namespace) -> int:
 #: The argument that names what a command works on, for those that work on a simulation project
 TARGETS = {"generate": "manifest", "check-host": "target", "build": "target", "report": "directory",
            "run": "directory", "status": "directory", "ctl": "directory", "scaffold": "output",
-           "new-model": "project", "bench": "directory", "snapshot": "directory", "flight": "directory", "add-element": "directory"}
+           "new-model": "project", "bench": "directory", "snapshot": "directory", "flight": "directory", "add-element": "directory",
+           "memory": "target"}
 
 
 def _target_of(args: argparse.Namespace):
@@ -690,6 +701,16 @@ def main(argv=None) -> int:
     listing.add_argument("directory", nargs="?", default=".", help="a directory of snapshots, or one snapshot")
     listing.add_argument("--json", action="store_true")
     listing.set_defaults(handler=cmd_snapshots)
+
+    chip = commands.add_parser(
+        "memory", help="show what a program built for a microcontroller takes of its RAM, and what is left for the stack: "
+                       "read from its .elf, without a run (docs/user-guide/memory.md)")
+    chip.add_argument("target", help="the chip's program (.elf), or a manifest or generated deployment with a `memory` section")
+    chip.add_argument("--ram", type=int, metavar="BYTES", help="count with this much RAM instead: would a smaller chip do?")
+    chip.add_argument("--interrupt-levels", type=int, metavar="N",
+                      help="keep room for this many interrupt handlers at once (default: the manifest's, or 1)")
+    chip.add_argument("--json", action="store_true", help="print the numbers as JSON")
+    chip.set_defaults(handler=cmd_memory)
 
     status = commands.add_parser("status", help="show the state of a running simulation: tick, run state, faults, bus counters")
     status.add_argument("directory", nargs="?", default=".", help="generated simulation deployment or system directory")

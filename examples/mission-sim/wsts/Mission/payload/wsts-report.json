@@ -743,6 +743,8 @@
         "Payload.wstsControl.FaultTriggered",
         "Payload.wstsControl.FaultsCleared",
         "Payload.wstsControl.Injected",
+        "Payload.wstsControl.MemoryLow",
+        "Payload.wstsControl.MemoryOverflow",
         "Payload.wstsControl.RecordStarted",
         "Payload.wstsControl.RecordStopped",
         "Payload.wstsControl.ScenarioCompleted",

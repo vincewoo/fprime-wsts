@@ -291,6 +291,17 @@ module Wsts {
       severity activity high id 0x21 \
       format "Power {}: {} ({})"
 
+    @ Little is left of the memory of the chip that the deployment is built for (`memory` in the manifest):
+    @ told once, with the functions that ran. Bytes of stack, and of heap, on that chip
+    event MemoryLow($left: U32, $total: U32, calls: string size 160) \
+      severity warning high id 0x22 \
+      format "{} of {} bytes left for the stack in: {}"
+
+    @ The chip does not have the memory this took: there, something else would have been overwritten
+    event MemoryOverflow(missing: U32, $total: U32, calls: string size 160) \
+      severity warning high id 0x23 \
+      format "Out of memory: {} bytes more than the {} there are, in: {}"
+
     event ScenarioLoaded(path: string size 120, steps: U32) \
       severity activity high id 0x30 \
       format "Scenario {} loaded with {} steps"

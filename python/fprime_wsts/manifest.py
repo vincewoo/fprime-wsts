@@ -492,6 +492,8 @@ class Manifest:
     # registers (models), each bus endpoint's traffic (bus), the run's timing (timing), each
     # system link (links). All on unless the manifest turns one off.
     telemetry: Dict[str, bool] = field(default_factory=lambda: {key: True for key in TELEMETRY_KEYS})
+    # The memory of the chip (`memory`, docs/user-guide/memory.md): the program built for it, and what to do as it runs out
+    memory: dict = field(default_factory=dict)
     # Flight names that must exist (`requires`): a miss is an error, where other missing flight
     # names only drop what depends on them
     requires: List[Requirement] = field(default_factory=list)
@@ -526,7 +528,7 @@ KNOWN_KEYS = {
     "project", "deployment", "topology", "topology_dir", "output", "substitute", "keep", "models", "control", "bridge", "tick_hz",
     "catalogs", "sources", "main", "cmake", "libraries", "fpp_exclude", "defines", "simulators", "devices",
     "clocks", "run", "host", "setup", "time", "shims", "files", "ids", "gpio_endpoints", "telemetry", "dynamics",
-    "ground_relay", "requires", "reboot", "power",
+    "ground_relay", "requires", "reboot", "power", "memory",
 }
 #: Operating system APIs the toolkit implements for project code that calls them (`shims`)
 SHIMS = {"cortex-m": "Wsts/CortexM", "vxworks": "Wsts/VxWorks", "zephyr": "Wsts/Zephyr"}
@@ -542,6 +544,10 @@ REBOOT_KEYS = {"on_exit", "boot_ms", "clock", "max_boots"}
 REBOOT_ON_EXIT = ("stop", "reboot")
 REBOOT_CLOCKS = ("keeps", "epoch")
 MAX_BOOT_MS = 24 * 3600 * 1000
+#: Keys of `memory` (docs/user-guide/memory.md), and what an overflow does, the default first
+MEMORY_KEYS = {"elf", "ram", "warn_below", "on_overflow", "interrupt_levels"}
+MEMORY_ON_OVERFLOW = ("stop", "report", "reset")
+DEFAULT_WARN_BELOW = 1024
 #: Keys of an entry of `power` (docs/user-guide/power.md)
 POWER_KEYS = {"name", "switch", "on_when", "settle_ms", "devices", "unpowered"}
 POWER_LEVELS = ("high", "low")
@@ -551,7 +557,7 @@ GROUND_RELAY_KEYS = {"endpoint", "backlog", "model", "uplink_bps", "downlink_bps
 #: Keys of `ground_relay.passes` given as a mapping: a periodic schedule, in seconds of simulated time
 GROUND_PASS_KEYS = {"period", "duration", "offset"}
 #: Groups of telemetry the generator writes for a deployment (model_tlm.py, sim_tlm.py)
-TELEMETRY_KEYS = {"models", "bus", "timing", "links"}
+TELEMETRY_KEYS = {"models", "bus", "timing", "links", "memory"}
 #: How a manifest may write the two ways simulated time advances, and how the report does
 TIME_MODES = {"realtime": "real-time", "real-time": "real-time", "stepped": "stepped"}
 SETUP_KEYS = {"code", "headers"}
@@ -659,6 +665,33 @@ def power_level(value, where: str) -> str:
     if level not in POWER_LEVELS:
         raise WstsError(f"{where}: on_when must be 'high' or 'low' (the level of the pin that gives power), not '{value}'")
     return level
+
+
+def _memory(data: dict, where: str) -> dict:
+    """The `memory` section, checked, with the defaults written out. The path of the program file is as written"""
+    section = data.get("memory")
+    if section is None:
+        return {}
+    unknown = set(section) - MEMORY_KEYS if isinstance(section, dict) else {"(not a mapping)"}
+    if unknown:
+        raise WstsError(f"{where}: memory: unknown key(s): {unknown_keys(unknown, MEMORY_KEYS)}")
+    elf = section.get("elf")
+    if not isinstance(elf, str) or not elf.strip():
+        raise WstsError(f"{where}: memory.elf must name the program built for the chip, as the linker writes it (.elf), "
+                        "relative to the manifest")
+    result = {"elf": elf}
+    for key, least in (("ram", 256), ("warn_below", 0), ("interrupt_levels", 1)):
+        if section.get(key) is not None:
+            result[key] = _int(section[key], f"{where}: memory.{key}")
+            if result[key] < least:
+                raise WstsError(f"{where}: memory.{key} must be at least {least}, not {result[key]}")
+    result.setdefault("warn_below", DEFAULT_WARN_BELOW)
+    # YAML reads neither of these words as anything but text
+    result["on_overflow"] = str(section.get("on_overflow", MEMORY_ON_OVERFLOW[0])).lower()
+    if result["on_overflow"] not in MEMORY_ON_OVERFLOW:
+        raise WstsError(f"{where}: memory.on_overflow must be 'stop' (the run ends and says where), 'report' or 'reset' "
+                        f"(the simulated computer), not '{section['on_overflow']}'")
+    return result
 
 
 def _power(data: dict, where: str) -> List[SupplySpec]:
@@ -965,6 +998,7 @@ def parse_manifest(data: dict, path: Optional[Path] = None) -> Manifest:
         raise WstsError(f"{where}: time.journal needs time.mode: stepped: a journal replays only in stepped time")
     manifest.reboot = _reboot(data, where)
     manifest.power = _power(data, where)
+    manifest.memory = _memory(data, where)
     manifest.tick_hz = _int(data.get("tick_hz", 10), f"{where}: tick_hz")
     manifest.catalogs = [str(c) for c in data.get("catalogs", [])]
     manifest.fpp_exclude = [str(g) for g in data.get("fpp_exclude", [])]

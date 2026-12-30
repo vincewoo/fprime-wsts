@@ -4,6 +4,8 @@ operating system, and a headless GDS (docs/samd.md).
 With the project that `tests/release/samd.sh ../samd-reference` fetched, and its tools:
 
     fprime-wsts init ../samd-reference --deployment CuriosityReference --output ../samd-sim --no-submodule
+    xz -dc tests/chip/CuriosityReference.elf.xz > ../samd-sim/CuriosityReference.elf
+    printf '\\nmemory:\\n  elf: CuriosityReference.elf\\n' >> ../samd-sim/wsts.yaml
     fprime-wsts build ../samd-sim/wsts.yaml
     D=../samd-sim/wsts/CuriosityReference
     pytest tests/e2e-samd -p fprime_wsts.pytest_plugin --wsts-deployment "$D" --wsts-gds \

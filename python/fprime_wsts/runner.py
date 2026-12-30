@@ -537,6 +537,7 @@ class Simulation:
         self._env: Dict[str, str] = {}
         self._arguments: List[str] = []
         self._models: List[str] = []
+        self.memory: dict = {}  # of the program file: `error`, or what does not match (memory.prepare)
         self._model_process: Optional[subprocess.Popen] = None
 
     def _write_run_file(self) -> None:
@@ -604,6 +605,12 @@ class Simulation:
             return False
         if not self.lockstep and (self._watcher is None or not self._watcher.is_alive()):
             return False
+        from .memory import EXIT_CODE as OVERFLOWED
+
+        if self.sim.poll() == OVERFLOWED and self.report.get("memory"):
+            return False  # memory.on_overflow: stop
+        if self._out_of_memory():
+            return self.crashes < self.reboot_settings["max_boots"]
         return self.sim.poll() == boots.EXIT_CODE or self._was_cut() or (
             self.reboot_settings["on_exit"] == "reboot" and self.crashes < self.reboot_settings["max_boots"])
 
@@ -637,11 +644,33 @@ class Simulation:
             return True
         return not self.down and self.sim.poll() is not None and not self.restarts()
 
+    def _out_of_memory(self) -> bool:
+        """It has ended by an overflow that the manifest answers with a reset (memory.on_overflow): it is started again
+        as often as after a crash, no more"""
+        from .memory import OVERFLOW_CAUSE
+
+        return self.sim.poll() == boots.EXIT_CODE and \
+            boots.read_state(self.log_dir / boots.STATE_FILE)["cause"] == OVERFLOW_CAUSE
+
+    def memory_overflow(self) -> Optional[dict]:
+        """How the run ran out of the chip's memory last, if it did, in any of its boots"""
+        from .memory import overflow_in
+
+        for boot in range(self.boot, 0, -1) if self.report.get("memory") else ():
+            try:
+                found = overflow_in(boots.numbered(self.log_dir / "sim.log", boot).read_text(errors="replace"))
+            except OSError:
+                continue
+            if found:
+                return {**found, "boot": boot} if self.boot > 1 else found
+        return None
+
     @property
     def boot_loop(self) -> Optional[str]:
         """What to say of a deployment that kept crashing after each of its reboots"""
         limit = self.reboot_settings["max_boots"]
-        if self.reboot_settings["on_exit"] == "reboot" and self.crashes >= limit and self.gone():
+        if self.crashes >= limit and self.gone() and (self.reboot_settings["on_exit"] == "reboot"
+                                                       or self._out_of_memory()):
             return (f"boot loop: it ended by itself again after {self.crashes} reboots, as many as its manifest "
                     f"allows (reboot.max_boots: {limit})")
         return None
@@ -678,7 +707,7 @@ class Simulation:
         if self._was_cut():
             self.lose_power(cause)
         else:
-            if not asked and self.sim.returncode != boots.EXIT_CODE:
+            if not asked and (self.sim.returncode != boots.EXIT_CODE or self._out_of_memory()):
                 self.crashes += 1
             self.boot_kind = boots.kind_of_end(self.log_dir / boots.STATE_FILE, self.sim.returncode)
         if self._model_process is not None and self.boot_kind == "power cycle":
@@ -873,6 +902,18 @@ class Simulation:
         for path in (self.log_dir / "sim.log", *([Path(self.record).resolve()] if self.record else [])):
             boots.forget(path)
         env["WSTS_BOOT_FILE"] = str(state)
+        if self.report.get("memory"):
+            from . import memory
+
+            table = self.log_dir / "memory.table"
+            self.memory = memory.prepare(self.report, self.directory, self.binary, table)
+            if "error" in self.memory:
+                print(f"fprime-wsts: memory: {self.memory['error']}. The run goes on, and says nothing of the chip's memory",
+                      file=sys.stderr)
+            else:
+                env["WSTS_MEMORY"] = str(table)
+            for warning in self.memory.get("warnings", []):
+                print(f"fprime-wsts: memory: {warning}", file=sys.stderr)
         self._env, self._models = env, models
         self.started = time.monotonic()
         self._launch(env)
@@ -1919,6 +1960,7 @@ def _run_system_cli(args) -> int:
         interrupted = True
     crashed = system.exited()
     asserts = {name: system.elements[name].assertion() for name in crashed}
+    overflows = {name: simulation.memory_overflow() for name, simulation in system.elements.items()}
     rebooted = {name: simulation.boot_summary() for name, simulation in system.elements.items()}
     for name, simulation in system.elements.items():
         if name in crashed or simulation.down or simulation.bridge == "none":
@@ -1962,6 +2004,7 @@ def _run_system_cli(args) -> int:
                 "logs": str(simulation.log_dir),
                 "final_status": statuses.get(name, {}),
                 **({"assert": _assert_summary(asserts[name])} if asserts.get(name) else {}),
+                **memory_summary(simulation, statuses.get(name, {}), overflows.get(name)),
                 **rebooted[name],
             }
             for name, simulation in system.elements.items()
@@ -1984,6 +2027,10 @@ def _run_system_cli(args) -> int:
             line = describe_turn_passed_on(statuses.get(name, {}))
             if line:
                 print(f"{name}: {line}")
+            for line in describe_memory(status):
+                print(f"{name}: {line}")
+            if overflows.get(name) and name not in crashed:
+                print(f"{name}: out of the chip's memory, and reset: {overflows[name]['message']}")
         if system.record_merged and system.merged_lines is not None:
             print(f"merged recording: {system.merged_lines} lines of {len(system.records)} element(s) in "
                   f"{system.record_merged}")
@@ -2003,7 +2050,8 @@ def _run_system_cli(args) -> int:
     if crashed:
         for name in crashed:
             print(f"element '{name}' exited on its own"
-                  + (f": {asserts[name]['message']}" if asserts.get(name) else "") + _boot_note(rebooted[name])
+                  + (f": {asserts[name]['message']}" if asserts.get(name) else "") + _overflow_note(overflows.get(name))
+                  + _boot_note(rebooted[name])
                   + f"; see {system.elements[name].sim_log}", file=sys.stderr)
         return 1
     for name, tasks in hung.items():
@@ -2019,6 +2067,23 @@ def _print_hung(tasks: str, log: Path, where: str = "") -> None:
 def _boot_note(summary: dict) -> str:
     said = summary.get("boot_loop") or summary.get("boot_error")
     return f"; {said}" if said else ""
+
+
+def _overflow_note(overflow: Optional[dict]) -> str:
+    return f": out of the chip's memory, {overflow['message']}" if overflow else ""
+
+
+def describe_memory(status: dict) -> List[str]:
+    from .memory import describe_status
+
+    return describe_status(status.get("memory", {}))
+
+
+def memory_summary(simulation: "Simulation", status: dict, overflow: Optional[dict]) -> dict:
+    """What the JSON summary of a run says of the chip's memory, for a manifest with `memory`"""
+    if not simulation.memory:
+        return {}
+    return {"memory": {**simulation.memory, **status.get("memory", {}), **({"overflow": overflow} if overflow else {})}}
 
 
 def _assert_summary(assertion: dict) -> dict:
@@ -2230,6 +2295,7 @@ def _run_cli(args) -> int:
     rebooted = simulation.boot_summary()
     code = simulation.stop()
     assertion = simulation.assertion() if crashed else None
+    overflow = simulation.memory_overflow()
     wall = round(time.monotonic() - simulation.started, 2)
     timing = {}
     if is_stepped:
@@ -2256,6 +2322,7 @@ def _run_cli(args) -> int:
         **({"journal": str(simulation.log_dir / "journal.json")} if simulation.journal else {}),
         **timing,
         **({"assert": _assert_summary(assertion)} if assertion else {}),
+        **memory_summary(simulation, status, overflow),
         **rebooted,
     }
     if args.json:
@@ -2269,6 +2336,10 @@ def _run_cli(args) -> int:
         line = describe_turn_passed_on(status)
         if line:
             print(line)
+        for line in describe_memory(status):
+            print(line)
+        if overflow and not crashed:
+            print(f"out of the chip's memory, and reset: {overflow['message']}")
     if stuck:
         print(f"stepped time: a tick did not finish, and the simulation paused. Work outstanding: {stuck}. A handler "
               "that waits for something no thread of this tick brings (a device of the host, a later tick) cannot be "
@@ -2280,7 +2351,7 @@ def _run_cli(args) -> int:
         return 1
     if crashed:
         print("the simulation exited on its own" + (f": {assertion['message']}" if assertion else "")
-              + _boot_note(rebooted) + f"; see {simulation.sim_log}", file=sys.stderr)
+              + _overflow_note(overflow) + _boot_note(rebooted) + f"; see {simulation.sim_log}", file=sys.stderr)
         return 1
     if timing.get("hung"):
         _print_hung(timing["hung"], simulation.sim_log)
