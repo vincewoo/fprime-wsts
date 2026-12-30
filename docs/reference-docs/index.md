@@ -91,7 +91,7 @@ option.
 | `fprime-wsts ctl <dir> <op> [field=value]...` | Send one action to a run |
 | `fprime-wsts snapshot <dir> <path>` | Snapshot a run that keeps a journal |
 | `fprime-wsts report [dir]` | Print a generated deployment's fidelity report |
-| `fprime-wsts scaffold <Component> --output DIR --name NAME` | Start a mirror surrogate for a flight component |
+| `fprime-wsts scaffold <Component>` | Write a surrogate with the ports of a driver, in the simulation project it is run in |
 | `fprime-wsts new-model <Name> --kind KIND` | Start a device model |
 | `fprime-wsts mcp` | Serve the simulation to an agent as MCP tools |
 

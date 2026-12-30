@@ -93,11 +93,12 @@ shims: [cortex-m]
 | `bkpt` | A trap, which ends the process |
 
 Another instruction does not assemble, and the compiler names its line: guard it with
-`#ifndef WSTS_SIM`. CMSIS functions (`__WFI()`, `__disable_irq()`) come from a header of the device: give the
-simulated build one of your own that defines those you use, `__WFI()` as `asm("wfi")`.
+`#ifndef WSTS_SIM`. CMSIS functions (`__WFI()`, `__disable_irq()`, `NVIC_EnableIRQ()`) come from a header of the
+device, and the stand-in for that header has them, `__WFI()` as `wfi`.
 
 - **What arrives from outside** (received bytes, edges of a pin) is handed to flight software by the
-  main loop at the next tick, never on another thread.
+  main loop at the next tick, never on another thread. The simulation's own events and telemetry come while the
+  loop sleeps.
 - **One tick is one pass.** Interrupts of peripherals do not wake the loop between two ticks, so what
   takes several passes (a transfer that starts another) takes as many ticks.
 - **A loop that never sleeps** waits for the next tick once `Samd21.RtcDriver` has been asked for work
@@ -129,32 +130,69 @@ run:
 
 ## A project with its own drivers
 
-`init` works on such a project as well. The main loop, the handle sizes and the heap operators are dealt with
-as above, and `survey` lists each driver that will not run on a workstation as "decide". For each of
-those there are three ways:
+`init` works on such a project as well. It deals with the main loop, the handle sizes and the heap operators as
+above, finds the drivers that cannot run on a workstation, and writes into the manifest what to do about each.
 
-1. **It has the ports of an F´ interface** (`Drv.ByteStreamDriver`, `Drv.I2c`, `Drv.Spi`, `Drv.Gpio`). Name the
-   stock surrogate in the manifest. Nothing is written.
-2. **Its ports are its own.** Write a [surrogate](surrogate-guide.md#surrogates) with those ports that talks to
-   the simulated bus. For a driver that finishes a transfer in an interrupt and reports it from the
-   main loop, take `Wsts/Samd21/SimSamdI2c` or `SimSamdSpi` as the pattern.
-3. **It accesses the chip through a small layer of its own**, a component or a class: replace that layer, and
-   keep the driver.
+1. **Survey the project and start the simulation.**
 
-The timer that wakes the main loop is the one that has to be right. With the port of `Drv.Tick`
-(`CycleOut`), it is a line in the manifest:
+    ```bash
+    fprime-wsts init ./my-flight-project --deployment MyDeployment --output my-sim
+    ```
 
-```yaml title="wsts.yaml"
-shims: [cortex-m]
-substitute:
-  - {instance: timer, with: Wsts.SimTick, options: "mode=interrupt"}
-  - {instance: comUart, with: Wsts.SimByteStream}
-  - {instance: sensorBus, with: Wsts.SimI2c}
-```
+2. **Write a surrogate for each driver.** `my-sim/wsts.yaml` lists the commands. Run them in `my-sim`:
 
-With `mode=interrupt`, `startTimer()` or `start()` returns at once, and each `wfi` of the main loop takes one
-tick. A timer with ports of its own needs a surrogate: see
-[Without an operating system](surrogate-guide.md#without-an-operating-system).
+    ```bash
+    fprime-wsts scaffold Board.Uart
+    ```
+
+    ```bash
+    fprime-wsts scaffold Board.SensorBus
+    ```
+
+    Each one builds as it is written, and the manifest names it from then on.
+    [Drivers with ports of their own](user-guide/surrogates.md#drivers-with-ports-of-their-own) says what it does
+    and what to check. A driver with the ports of an F´ interface (`Drv.ByteStreamDriver`, `Drv.I2c`, `Drv.Spi`,
+    `Drv.Gpio`, `Drv.Tick`) can take a stock surrogate instead:
+
+    ```yaml title="wsts.yaml"
+    substitute:
+      - {instance: timer, with: Wsts.SimTick, options: "mode=interrupt"}
+      - {instance: comUart, with: Wsts.SimByteStream}
+      - {instance: sensorBus, with: Wsts.SimI2c}
+    ```
+
+3. **Check the timer and the ground link.** The timer is the one that has to be right, since its rate is that of
+    the whole simulation. `scaffold` prints a `TODO` when it could not find the rate in the arguments of the method
+    that starts the timer. `init` puts the ground relay on the UART behind the ground link, also when a component of
+    yours is between the two: check that `ground_relay` in the manifest names that UART.
+
+4. **Build and run it.**
+
+    ```bash
+    fprime-wsts build wsts.yaml
+    ```
+
+    ```bash
+    fprime-wsts run wsts/MyDeployment --gds-gui
+    ```
+
+    `status` should show ticks going up, and the GDS events of flight software. Then add
+    [a model](user-guide/device-models.md) for each device that a test needs an answer from.
+
+If the drivers reach the chip through one small layer of your own, a component, replace that and keep the
+drivers.
+
+Two things of such a project need nothing from you:
+
+- **The chip's header.** Topology code that says `uart.configure(SERCOM5, PIN_PA18)` includes `sam.h` or the like.
+  The simulated build gets a stand-in with the names that the deployment's sources use. It has no registers:
+  code that reads or writes one is in a driver, which is replaced.
+- **Ports and types in a driver's module.** Other components use them, so the module is still built, without the
+  driver's own sources, also when it stands below `restrict_platforms()`. The report lists these modules.
+
+The toolkit's tests do these steps on a copy of the reference project with an I2C, an SPI and a UART driver
+and a timer whose ports are their own (`tests/release/samd-own-drivers.sh`), and send commands through
+what comes out (`tests/e2e-samd-own`).
 
 ## What is not covered
 

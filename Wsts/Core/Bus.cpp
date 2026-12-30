@@ -1096,6 +1096,18 @@ int Bus::i2cTransact(const std::string& endpoint, std::uint32_t addr, const Byte
     return record.status;
 }
 
+int Bus::spiTransfer(const std::string& endpoint, std::uint32_t chip, const Bytes& write, Bytes& read) {
+    const std::string own = endpoint + "_" + std::to_string(chip);
+    bool there = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const auto it = m_endpoints.find(own);
+        // A replay has no devices, but responses where one was
+        there = it != m_endpoints.end() && (it->second.spi != nullptr || it->second.replayResponses.count(0) != 0);
+    }
+    return this->spiTransfer(there ? own : endpoint, write, read);
+}
+
 int Bus::spiTransfer(const std::string& endpoint, const Bytes& write, Bytes& read) {
     const Effects toDevice = this->applyFaults(endpoint, FaultDir::TO_DEVICE);
     delay(toDevice.delayMs);

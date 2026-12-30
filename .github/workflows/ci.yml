@@ -337,6 +337,7 @@ jobs:
     env:
       FLIGHT: ${{ github.workspace }}/../samd-reference
       SIM: ${{ github.workspace }}/../samd-sim
+      OWN: ${{ github.workspace }}/../samd-own-sim
     steps:
       # Without the submodules: the simulation is built with the reference's own F Prime
       - uses: actions/checkout@v4
@@ -371,9 +372,17 @@ jobs:
           pytest tests/e2e-samd -p fprime_wsts.pytest_plugin --wsts-deployment "$D" --wsts-auto-ports --wsts-gds \
             --dictionary "$(ls "$D"/build-artifacts/Linux/*/dict/TopTopologyDictionary.json)"
 
+      # The same project with drivers whose ports are its own: `scaffold` writes the surrogates, and nobody edits them
+      - name: Simulate drivers with ports of their own
+        run: |
+          tests/release/samd-own-drivers.sh "$FLIGHT" "$OWN"
+          D="$OWN/wsts/CuriosityReference"
+          pytest tests/e2e-samd-own -p fprime_wsts.pytest_plugin --wsts-deployment "$D" --wsts-auto-ports --wsts-gds \
+            --dictionary "$(ls "$D"/build-artifacts/Linux/*/dict/TopTopologyDictionary.json)"
+
       - name: Show the simulation logs when something fails
         if: failure()
-        run: tail -n 100 "$SIM"/wsts/CuriosityReference/wsts-logs/*.log || true
+        run: tail -n 100 "$SIM"/wsts/CuriosityReference/wsts-logs/*.log "$OWN"/wsts/CuriosityReference/wsts-logs/*.log || true
 
   # F Prime's development branch, at the commit tests/release/prepare.sh names: what the next release
   # changes (its FPP tools, how it selects Os implementations) is supported before it is out

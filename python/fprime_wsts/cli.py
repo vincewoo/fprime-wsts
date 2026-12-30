@@ -477,6 +477,8 @@ TARGETS = {"generate": "manifest", "check-host": "target", "build": "target", "r
 
 def _target_of(args: argparse.Namespace):
     name = TARGETS.get(args.command)
+    if args.command == "scaffold" and not args.output:
+        name = "project"
     return Path(getattr(args, name)) if name and getattr(args, name, None) else None
 
 
@@ -717,9 +719,15 @@ def main(argv=None) -> int:
 
     scaffold = commands.add_parser("scaffold", help="create a surrogate component that mirrors a flight component")
     scaffold.add_argument("component", help="FPP name of the component to mirror, e.g. Drv.LinuxSpiDriver")
-    scaffold.add_argument("--project", default=".", help="F Prime project root")
+    scaffold.add_argument("--project", default=".", help="the simulation project, whose build and manifest then take the "
+                                                         "surrogate, or an F Prime project root (default: the current directory)")
     scaffold.add_argument("--name", help="FPP name of the new surrogate (default: <Module>.Sim<Component>)")
-    scaffold.add_argument("--output", required=True, help="directory to create the surrogate in")
+    scaffold.add_argument("--output", help="directory to create the surrogate in (default in a simulation project: "
+                                           "Surrogates/Sim<Component>)")
+    scaffold.add_argument("--manifest", help="the deployment manifest that takes the surrogate, in a simulation project "
+                                             "that has several")
+    scaffold.add_argument("--kind", choices=["auto", "i2c", "spi", "bytestream", "gpio", "timer", "other"], default="auto",
+                          help="what the driver drives (default: from its name and its ports)")
     scaffold.set_defaults(handler=cmd_scaffold)
 
     new_model = commands.add_parser(

@@ -79,6 +79,7 @@ HARDWARE_MARKERS = [
     (re.compile(r"#\s*include\s*[<\"]zephyr/(?:drivers|fs|storage|net|usb|bluetooth)/[\w/]+\.h[>\"]"), "Zephyr driver header"),
     (re.compile(r"\bintConnect\s*\(|\bsysClkConnect\s*\("), "connects an interrupt"),
     (re.compile(r"\bvolatile\s+(U32|U16|U8|uint32_t|uint16_t|uint8_t)\s*\*"), "volatile register pointer"),
+    *hostcheck.MICROCONTROLLER,
 ]
 
 
@@ -218,7 +219,14 @@ def restriction(component: fpp.Component, stop_at: List[Path]) -> Optional[str]:
 def hardware_markers(component: fpp.Component) -> List[str]:
     directory = component.file.parent
     hits: List[str] = []
+    cmake = directory / "CMakeLists.txt"
+    commands = flight_cmake.read_commands(cmake.read_text(errors="replace")) if cmake.is_file() else []
+    named = [(flight_cmake.off_host(c), f) for c in commands for f in flight_cmake.named_sources(c, directory)]
+    # Sources that the module compiles for its target alone
+    elsewhere = {f for off, f in named if off} - {f for off, f in named if not off}
     for source in sorted(list(directory.glob("*.cpp")) + list(directory.glob("*.hpp")) + list(directory.glob("*.c"))):
+        if source.resolve() in elsewhere:
+            continue
         try:
             text = source.read_text(errors="replace")
         except OSError:
@@ -270,6 +278,23 @@ def bytestream_role(model: fpp.Model, topology: fpp.Topology, name: str) -> str:
     if components & GROUND_NEIGHBOURS or any(p.split(".")[0].startswith("Com") for p in peers):
         return "ground"
     return "device"
+
+
+def ground_driver_behind(model: fpp.Model, topology: fpp.Topology, name: str, replaces: Dict[str, str],
+                         stops: List[Path]) -> Optional[str]:
+    """The driver that a component between it and the ground link hands its bytes to: the one instance on ports of it
+    that carry buffers, other than those of the ground link, that a workstation cannot run"""
+    def carries_buffers(port: str) -> bool:
+        definition = model.port_defs.get(_port_type(model, name, port) or "")
+        return definition is not None and any(type_ == "Fw.Buffer" for _, type_, _ in definition.params)
+
+    component = model.components[model.instances[name].component]
+    found = set()
+    for peer in data_peers(topology, name, {p for p in component.ports if p not in DATA_PORTS and carries_buffers(p)}):
+        other = model.components.get(model.instances[peer].component) if peer in model.instances else None
+        if other is not None and (other.name in replaces or restriction(other, stops) or hardware_markers(other)):
+            found.add(peer)
+    return found.pop() if len(found) == 1 else None
 
 
 def is_bytestream(component: fpp.Component) -> bool:
@@ -390,7 +415,14 @@ def analyse(project: Path, settings: fpp.ProjectSettings, deployment: Path, cata
             entry["model_kind"] = SURROGATE_KIND.get(surrogate)
         if is_bytestream(component):
             entry["bytestream_role"] = bytestream_role(model, topology, name)
-            if entry["bytestream_role"] == "ground" and component.name not in SOCKET_DRIVERS:
+            # A component of the project that reaches no hardware stands between the ground link and its driver
+            portable = not surrogate and not in_framework and not restricted and not hardware_markers(component)
+            behind = ground_driver_behind(model, topology, name, catalog_replaces, stops) \
+                if entry["bytestream_role"] == "ground" and portable else None
+            if behind is not None:
+                entry["ground_driver"] = behind
+                entry["action"] = f"keep (between the ground link and its driver, {behind})"
+            elif entry["bytestream_role"] == "ground" and component.name not in SOCKET_DRIVERS:
                 # A ground link that is not a socket (a radio behind a UART): the driver is replaced, and a
                 # ground relay carries its endpoint to the GDS
                 entry["ground_relay"] = instance.base_name
@@ -432,6 +464,20 @@ def analyse(project: Path, settings: fpp.ProjectSettings, deployment: Path, cata
             instances.append(entry)
         if surrogate or entry.get("bytestream_role") in ("hub",):
             endpoints.setdefault(instance.base_name, []).append(name)
+
+    # The driver behind an adapter is the end of the ground link: its endpoint goes to the GDS
+    for entry in [e for e in instances if "ground_driver" in e]:
+        driver = next((e for e in instances if e["instance"] == entry["ground_driver"]), None)
+        if driver is not None:
+            driver["bytestream_role"] = "ground"
+            driver["ground_relay"] = model.instances[driver["instance"]].base_name
+            driver["action"] += "; ground link carried to the GDS by ground_relay"
+        del entry["bytestream_role"]
+    for entry in instances:
+        # Nothing of the toolkit has its ports: `scaffold` starts a surrogate that has
+        if entry["action"].startswith("decide") and "stand_in" not in entry and (
+                "needs a surrogate" in entry["action"] or any("microcontroller" in n for n in entry.get("notes", []))):
+            entry["scaffold"] = f"fprime-wsts scaffold {entry['component']}"
 
     # Tick and time sources that a workstation will not drive
     cycle_targets = {c.to_instance for c in topology.connections
@@ -502,7 +548,9 @@ def minimal_manifest(project: Path, deployment_rel: str, analysis: dict, base: P
         data["keep"] = keep
     if relay is not None and not keep:
         data["ground_relay"] = {"endpoint": relay["ground_relay"]}
-        if "surrogate" not in relay:
+        if "scaffold" in relay:
+            del data["ground_relay"]  # its surrogate is not written yet
+        elif "surrogate" not in relay:
             data["substitute"] = [{"instance": relay["instance"], "with": "Wsts.SimByteStream"}]
     if len(analysis.get("topologies", [])) > 1:
         data["topology"] = analysis["topologies"][0]
@@ -532,6 +580,10 @@ def trial_generate(project: Path, deployment: Path, analysis: dict) -> dict:
     with tempfile.TemporaryDirectory(prefix="wsts-trial-") as scratch:
         base = Path(scratch)
         data = minimal_manifest(project, deployment.relative_to(project).as_posix(), analysis, base)
+        # Drivers whose surrogates are still to be written: kept for the trial, which then sees the rest
+        unwritten = [h for h in analysis.get("hardware", []) if "scaffold" in h]
+        if unwritten:
+            data["keep"] = [*data.get("keep", []), *(h["instance"] for h in unwritten)]
         trial = _attempt(project, data, base)
         requirements = trial.pop("host_requirements", None)
         if requirements is None:
@@ -766,8 +818,19 @@ def starter_manifest(project_root: Path, d: dict, sim_dir: Path, system: bool,
     settled = [h for h in stand_ins(d) if "filled_in" not in trial or h["instance"] in filled.get("substitute", [])]
     decide = [h for h in d.get("hardware", []) if h.get("action", "").startswith("decide") and h not in settled]
     if decide:
-        lines += ["", "# TODO: instances that need a decision (substitute, keep, or a project surrogate):"]
-        for h in decide:
+        written = [h for h in decide if "scaffold" in h]
+        rest = [h for h in decide if h not in written]
+        if written:
+            lines += ["", "# TODO: drivers that need a surrogate of this project. Each command writes one that builds, with the",
+                      "# ports and the public methods of the driver, and names it in this manifest. Run them in this",
+                      "# directory, then check what they wrote (docs/user-guide/surrogates.md, \"Drivers with ports of their own\"):"]
+            for component in dict.fromkeys(h["component"] for h in written):
+                names = ", ".join(h["instance"] for h in written if h["component"] == component)
+                command = f"fprime-wsts scaffold {component}"
+                lines.append(f"#   {command}{'' if not system else ' --manifest <this file>'}   # {names}")
+        if rest:
+            lines += ["", "# TODO: instances that need a decision (substitute, keep, or a project surrogate):"]
+        for h in rest:
             lines.append(f"#   {h['instance']} ({h['component']}): {h['action'].split(': ', 1)[-1]}")
     why = {"Wsts.SimRegister": ["# A register interface component: the generator writes Wsts.SimRegister",
                                 "# again with its port types; the flight drivers run unchanged"],
@@ -777,7 +840,7 @@ def starter_manifest(project_root: Path, d: dict, sim_dir: Path, system: bool,
                             "# that switches the power of devices, or of another computer, can do so in the simulation too:",
                             "# docs/user-guide/power.md"]}
     substitutes = [(h, h["stand_in"], why[h["stand_in"]]) for h in settled]
-    if relay is not None and not keep and "surrogate" not in relay:
+    if relay is not None and not keep and "surrogate" not in relay and "scaffold" not in relay:
         substitutes.append((relay, "Wsts.SimByteStream", [
             "# The ground link's driver, which the catalog does not know: the ground relay is the device on",
             "# the endpoint of this surrogate"]))
@@ -834,7 +897,7 @@ def starter_manifest(project_root: Path, d: dict, sim_dir: Path, system: bool,
                   "# file host.cmake here, include_directories(\"${CMAKE_CURRENT_LIST_DIR}/host/include\"), named in",
                   "# this manifest under cmake: {include_early: [host.cmake]}."]
     for t in d.get("timing", []):
-        if not t["handled"]:
+        if not t["handled"] and not any("scaffold" in h and h["instance"] == t["instance"] for h in decide):
             lines += ["", f"# TODO: {t['role']} {t['instance']} ({t['component']}) is a project component that will "
                       "probably not run on a workstation: it needs a project surrogate (docs/surrogate-guide.md)."]
     if ground and d.get("gds_framing"):
@@ -931,6 +994,8 @@ def render(report: dict) -> str:
                         what += f" (byte stream: {h['bytestream_role']})"
                     if h.get("notes"):
                         what += "; " + "; ".join(h["notes"][:3])
+                    if h.get("scaffold"):
+                        what += f"; `{h['scaffold']}` writes one"
                     out.append(f"| `{h['instance']}` | `{h['component']}` | {what} |")
                 for h in d["hardware"]:
                     for line in h.get("setup_code", [])[:3]:

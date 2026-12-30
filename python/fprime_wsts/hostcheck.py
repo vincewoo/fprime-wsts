@@ -259,7 +259,25 @@ def read_includes(path: Path, defined: Set[str], lines: Optional[List[Tuple[str,
 
 #: Inline assembly with an instruction of a Cortex-M that the cortex-m shim has (Wsts/CortexM)
 TARGET_ASSEMBLY = re.compile(
-    r"\b(?:asm|__asm|__asm__)\b\s*(?:volatile|__volatile__)?\s*\(\s*\"\s*(wfi|wfe|cpsid|cpsie|sev|dsb|dmb|isb|bkpt)\b", re.I)
+    r"\b(?:asm|__asm|__asm__)\b\s*(?:volatile|__volatile__)?\s*\(\s*\"\s*(wfi|wfe|cpsid|cpsie|sev|dsb|dmb|isb|bkpt)\b"
+    r"|\b__(WFI|WFE)\s*\(", re.I)
+
+
+#: Code for a microcontroller: the device's header, or its registers without it
+MICROCONTROLLER = [
+    (re.compile(r"#\s*include\s*[<\"](?:sam|sam[cdehlrsv]\d\w*|stm32\w+|nrfx?\w*|va\d+xx\w*|msp430\w*|avr/io|Arduino|Wire|SPI|"
+                r"hardware/\w+|driver/\w+|esp_\w+|core_cm\w+|hal/\w+)\.h[>\"]"), "microcontroller header"),
+    (re.compile(r"\bNVIC_\w+\s*\(|\bHAL_(?:UART|I2C|SPI|GPIO|TIM|ADC)_\w+\s*\(|->(?:\w+(?:\[\w+\])?\.)+(?:reg|bit)\b"),
+     "microcontroller registers"),
+]
+
+
+def for_microcontroller(source: Path) -> bool:
+    """Whether a source file uses a microcontroller's header or registers, itself or in the header of its own name"""
+    for file in (source, source.with_suffix(".hpp"), source.with_suffix(".h")):
+        if file.is_file() and any(pattern.search(file.read_text(errors="replace")) for pattern, _ in MICROCONTROLLER):
+            return True
+    return False
 
 
 def target_assembly(lines: List[Tuple[str, int, str]]) -> List[Tuple[str, int]]:
@@ -268,7 +286,7 @@ def target_assembly(lines: List[Tuple[str, int, str]]) -> List[Tuple[str, int]]:
     for line, number, condition in lines:
         match = TARGET_ASSEMBLY.search(line)
         if match and not condition and not re.match(r"\s*(//|\*|/\*)", line):
-            found.append((match.group(1).lower(), number))
+            found.append(((match.group(1) or match.group(2)).lower(), number))
     return found
 
 

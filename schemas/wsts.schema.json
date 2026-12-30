@@ -154,6 +154,14 @@
             "type": "boolean",
             "description": "The surrogate serves a GPIO pin through ports of its own shape (a pulse-capture driver with no gpioWrite and gpioRead): a gpio link of a system may end at it"
           },
+          "i2c_endpoint": {
+            "type": "boolean",
+            "description": "The surrogate serves an I2C bus through ports of its own shape: the endpoint takes devices of that kind"
+          },
+          "spi_endpoint": {
+            "type": "boolean",
+            "description": "The surrogate serves an SPI bus through ports of its own shape: the endpoint takes devices of that kind"
+          },
           "ports": {
             "type": "object",
             "additionalProperties": {

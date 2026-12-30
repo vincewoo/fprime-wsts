@@ -2,7 +2,8 @@
 
 The stock surrogates cover the standard F´ driver interfaces. Write your own when:
 
-- a **project driver** reaches hardware through ports of its own;
+- a **project driver** reaches hardware through ports of its own:
+  [`scaffold` writes most of it](#drivers-with-ports-of-their-own);
 - you want to replace a **whole device manager**, because its protocol is not what you are
   testing;
 - you need a **flight-identical dictionary** for a replaced driver (a *mirror*);
@@ -37,6 +38,44 @@ template <typename... Args> bool open(Args&&...) { return true; }
 A stand-in may only be empty when the real method has nothing to do in simulation: if
 flight teardown calls `camera.stopCapture()` to end a thread, and your replacement runs
 one, its `stopCapture()` must stop it.
+
+## Drivers with ports of their own
+
+A driver whose ports are not those of an F´ interface needs a surrogate with the same ports. `scaffold`
+writes one, C++ included. Run it in the simulation project:
+
+```bash
+fprime-wsts scaffold Proj.SensorBus
+```
+
+It reads the driver's model for what each port does, and the driver's class for the public methods that
+topology code may call. It writes `Surrogates/SimSensorBus`, and adds it to `library.cmake`, to a catalog
+and to the manifest, so the next `fprime-wsts build` uses it. `init` lists the command for each driver that
+needs one in the manifest it writes.
+
+| The driver | What the surrogate does |
+|---|---|
+| **I2C** (`--kind i2c`) | Each transfer on the simulated bus. No answer, or a fault, becomes the matching value of the driver's own status type |
+| **SPI** (`--kind spi`) | The same. Where a port selects one of several chips, chip *n* is the device at `<endpoint>_<n>`, or the endpoint's when there is none |
+| **UART** (`--kind bytestream`) | What flight software sends goes on the bus. What arrives goes out on the receive port, in a buffer that is lent until it comes back |
+| **Pin** (`--kind gpio`) | Reads, writes and edges |
+| **Timer** (`--kind timer`) | The tick source: it reads the rate from an argument such as `hz` of the method that starts it |
+| Something else (`--kind other`) | Ports that answer success and do nothing |
+
+The outcome of a transfer comes when the driver would give it: within the call, when the main loop next
+polls the driver, or from its interrupt handler. Methods accept their arguments and do nothing with them. A
+type from the chip's or a vendor's header, such as `Sercom*`, is not needed.
+
+Then check what no model says. `scaffold` prints a `TODO` for each thing it could not tell, and the same lines
+are in the surrogate's `README.md`. Compare these with the flight driver:
+
+1. **The kind.** `scaffold` says which one it took. If it is wrong, delete the directory and pass `--kind`.
+2. **The outcome:** which status, on which port, and when.
+3. **Order of bytes.** A register number wider than a byte is sent with its high byte first.
+4. **Events and telemetry.** They are in the dictionary, and nothing emits them yet.
+
+A driver that covers several buses, or a register interface, needs more by hand: see
+[A register block](../surrogate-guide.md#a-register-block) for the second.
 
 ## Forward to the bus
 
@@ -80,15 +119,14 @@ driver's entries from the dictionary. Ground procedures that use them need a **m
 a surrogate with the flight component's exact model.
 
 ```bash
-fprime-wsts scaffold Drv.LinuxGpioDriver --project ../my-mission --output Surrogates/SimLinuxGpio --name Sim.SimLinuxGpio
+fprime-wsts scaffold Drv.LinuxGpioDriver --name Sim.SimLinuxGpio
 ```
 
-`scaffold` copies the component's model, with its event and telemetry definitions, under
-the new name, and writes the build file, a catalog entry and a README with the remaining
-steps: `fprime-util impl` for the implementation templates, then the binding hook and
-the bus calls. Names relative to the old module must be qualified in the copy
-(`import Gpio` becomes `import Drv.Gpio`); `fpp-check` reports them.
-`examples/mission-sim/Surrogates/SimLinuxGpio` is the finished result.
+`scaffold` copies the component's model, with its event and telemetry definitions, under the new name, and
+writes the implementation as [above](#drivers-with-ports-of-their-own). What is left is to emit the events and
+telemetry that the procedures look at. With `--name` in another module, names relative to the old one must
+be qualified in the copy (`import Gpio` becomes `import Drv.Gpio`); `fpp-check` reports them.
+`examples/mission-sim/Surrogates/SimLinuxGpio` is a finished one.
 
 ## A surrogate without a bus endpoint
 
