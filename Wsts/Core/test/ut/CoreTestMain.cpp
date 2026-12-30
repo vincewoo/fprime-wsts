@@ -3240,7 +3240,8 @@ TEST_F(CoreTest, InLockstepADatagramSentBeforeThePeerExistsIsHeldThenDelivered) 
     ASSERT_TRUE(eventually([&]() { return pair.a.received() == 2; }));
     EXPECT_EQ(pair.sizeAtA(), 1u);
     control.setLockstep(false);
-    EXPECT_EQ(pair.sizeAtA(), 2u);
+    // By this thread or the link's own, whichever takes it first
+    EXPECT_TRUE(eventually([&]() { return pair.sizeAtA() == 2; }));
     control.setStepped(false);
 }
 
@@ -3616,7 +3617,8 @@ TEST_F(CoreTest, TheEndOfLockstepDeliversWhatALinkHolds) {
     ASSERT_TRUE(eventually([&]() { return pair.b.received() == 1; }));
     EXPECT_EQ(pair.sizeAtB(), 0u);
     control.setLockstep(false);
-    EXPECT_EQ(pair.sizeAtB(), 1u);
+    // By this thread or the link's own, whichever takes it first
+    EXPECT_TRUE(eventually([&]() { return pair.sizeAtB() == 1; }));
     EXPECT_TRUE(control.stepped()) << "still stepped: only lockstep ended";
     // Outside lockstep a link delivers at once, as before
     EXPECT_EQ(Bus::get().byteStreamSend("linkA", text("at once")), 0);
