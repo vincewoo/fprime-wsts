@@ -127,7 +127,7 @@ Supplies that are switched during a run. A device without power does not answer,
 - `Payload.sensorUart.BytesSent`
 - `Payload.spiBus.SPI_Bytes`
 
-**Added (WSTS):** 167
+**Added (WSTS):** 168
 - `Payload.wstsControl.FAULT_CLEAR`
 - `Payload.wstsControl.FAULT_SET`
 - `Payload.wstsControl.FILE_CORRUPT`
@@ -170,6 +170,7 @@ Supplies that are switched during a run. A device without power does not answer,
 - `Payload.wstsControl.FaultTriggered`
 - `Payload.wstsControl.FaultsCleared`
 - `Payload.wstsControl.Injected`
+- `Payload.wstsControl.MainLoopLate`
 - `Payload.wstsControl.MemoryLow`
 - `Payload.wstsControl.MemoryOverflow`
 - `Payload.wstsControl.RecordStarted`

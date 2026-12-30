@@ -119,6 +119,15 @@ def power_status(response: dict) -> dict:
     return response
 
 
+def cpu_status(response: dict) -> dict:
+    """Gather the flat `cpu.<key>` of a status, there when the main loop takes time (docs/user-guide/processor.md), into
+    response["cpu"] = {"load", "longest_us", "longest_tick", "longest", "late_passes", "ticks_lost", ...}"""
+    keys = [key for key in response if key.startswith("cpu.")]
+    if keys:
+        response["cpu"] = {key[len("cpu."):]: response.pop(key) for key in keys}
+    return response
+
+
 def memory_status(response: dict) -> dict:
     """Gather the flat `memory.<key>` of a status, there when the memory of the chip is counted (docs/user-guide/memory.md),
     into response["memory"] = {"left", "least_free", "stack", ..., "queues": [{"name", "depth", "most"}]}. The
@@ -538,10 +547,11 @@ class WstsBridge:
         deployment with a ground relay has "ground": {"up", "endpoint", "connections",
         "uplink_bytes", "downlink_bytes", "dropped_bytes"}. A deployment with switched power
         (docs/user-guide/power.md) has "power": {supply: "on", "off" or "settling"}. One whose manifest has `memory`
-        (docs/user-guide/memory.md) has "memory": {"left", "least_free", "stack", ...}."""
+        (docs/user-guide/memory.md) has "memory": {"left", "least_free", "stack", ...}; with `cpu`
+        (docs/user-guide/processor.md), "cpu": {"load", "longest_us", "ticks_lost", ...}."""
         response = self.request("status")
         response["endpoints"] = [e for e in response.get("endpoints", "").split(",") if e]
-        return memory_status(power_status(ground_relay_status(link_traffic(response))))
+        return cpu_status(memory_status(power_status(ground_relay_status(link_traffic(response)))))
 
     def bus_stats(self) -> Dict[str, dict]:
         """The traffic of every bus endpoint since start-up: {endpoint: {"transactions",

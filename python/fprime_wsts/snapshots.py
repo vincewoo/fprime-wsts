@@ -186,6 +186,8 @@ def write_journal_meta(simulation, start_paused: bool, env: Dict[str, str]) -> N
         "start_paused": start_paused,
         "env": env,
         "reboot": simulation.reboot_settings,
+        # What a step of flight code takes on the chip (processor.py): a restore goes on with it
+        **({"cpu_step_ps": simulation.cpu["step_ps"]} if simulation.cpu.get("step_ps") else {}),
         # Started with a GDS, or as if with one (restored without one)
         "gds": bool(simulation.gds or (simulation.restore is not None and simulation.restore.meta.get("gds"))),
         "restored_from": str(simulation.restore.path) if simulation.restore is not None else None,
@@ -346,6 +348,7 @@ def _copy_element(log_dir: Path, target: Path, tick: int, status: dict, kind: st
         "start_paused": meta["start_paused"],
         "env": meta.get("env", {}),
         "reboot": meta.get("reboot", {}),
+        **({"cpu_step_ps": meta["cpu_step_ps"]} if "cpu_step_ps" in meta else {}),
         "gds": meta.get("gds", False),
         **({"boots": booted} if booted > 1 else {}),
         **({"down": True} if status.get("down") else {}),

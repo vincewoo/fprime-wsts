@@ -121,7 +121,7 @@ The 18th, an I2C write, comes out 320 bytes higher.
   where objects hold pointers, plus what an allocator adds. Fragmentation is not modelled.
 - **Only the main loop is counted**, for deployments without an operating system. With active components
   `generate` warns: the stacks of tasks are not looked at.
-- **Flash and processor time** are not looked at.
+- **Flash** is not looked at. Processor time is a [section of its own](processor.md).
 - On a chip whose configuration makes log strings short, the event cuts the calls. `status` has all of them.
 
 A [snapshot](snapshots.md) restored after the chip's program was built again may count differently from the run

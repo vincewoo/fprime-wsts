@@ -265,6 +265,8 @@ def element_inventory(name: str, report: dict, traffic: Optional[Dict[str, dict]
         "power": report.get("power", []),
         # The chip's memory, counted in a run (docs/user-guide/memory.md)
         "memory": {k: v for k, v in report.get("memory", {}).items() if k != "driver_calls"},
+        # The speed of the chip, by which the main loop takes time (docs/user-guide/processor.md)
+        "cpu": report.get("cpu", {}),
         "waits_on_host": time.get("waits_on_host", []),
         "sets_clock": time.get("sets_clock", []),
         "capacity": report.get("capacity", {}),
@@ -356,6 +358,12 @@ def _gaps(name: str, inv: dict, report: dict) -> List[dict]:
                          "flight software has the workstation's memory: a run does not show that it needs more than the "
                          "chip has", "name the program built for the chip in the manifest, `memory: {elf: ...}` "
                          "(docs/user-guide/memory.md)"))
+    if CORTEX_M in report.get("shims", []) and "tick_us" not in inv["cpu"]:
+        gaps.append(_gap(name, "low" if inv["cpu"] else "medium", "processor", "speed of the main loop",
+                         "what a pass of the main loop takes is guessed from the chip's clock" if inv["cpu"] else
+                         "a pass of the main loop takes no time: a run does not show one that is too slow for its ticks",
+                         "measure an ordinary tick on the chip and give it in the manifest, `cpu: {tick_us: ...}` "
+                         "(docs/user-guide/processor.md)"))
     for drop in report.get("skipped", []):
         if drop.get("because"):
             continue  # with what it depends on, which has a gap of its own

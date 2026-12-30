@@ -194,6 +194,11 @@ memory:                          # counts what flight software takes of a microc
   on_overflow: stop              # the run ends and says where (default); report: an event only; reset: the computer is reset
   interrupt_levels: 1            # interrupts that can be in progress at once (default)
 
+cpu:                             # the main loop takes time, as on a microcontroller (docs/user-guide/processor.md)
+  tick_us: 496                   # what it takes in an ordinary tick on the chip, measured; or, for a guess:
+  # mhz: 48                      # the chip's clock
+  # scale: 1                     # with mhz: how many times longer than the guess (default 1)
+
 catalogs: [wsts-catalog.yaml]    # project surrogate catalogs, searched before the built-in one
 sources:
   fpp: [...]                     # topology model files (default: the AUTOCODER_INPUTS of the topology directory's
@@ -1002,7 +1007,8 @@ to the log directory, or `--files-dir`).
 `slow` is a fault of a task and has no endpoint: the target is `task:<name>`, or `task:*` for every
 task of flight software. Each message the task takes costs `arg` microseconds of processor time (at
 least 1) before it is handled; `count` counts messages, and `dir` means nothing
-([Slow tasks](user-guide/control.md#slow-tasks)).
+([Slow tasks](user-guide/control.md#slow-tasks)). `task:main_loop` is the main loop of a deployment without an
+operating system, whose passes count as messages ([Processor speed](user-guide/processor.md)).
 
 Files of flight software are the targets `file:<path>` (`*` in it stands for any characters) and, for opening them,
 `file:<path>:open`, which takes `error` and `delay`. On `file:<path>`, `to_device` is writing and `to_flight` reading:
@@ -1095,7 +1101,7 @@ Newline-delimited JSON. A client sends `{"id": n, "op": …}` and receives
 
 | `op` | Purpose |
 |---|---|
-| `status` | Tick, run state, fault and scenario state, bus counters, endpoint names, and `links` / `links_up` (link ends of a system element, and how many have a connected peer: a datagram link counts in `links` and never in `links_up`). Also what flight software has been given and not finished: `counting` (the deployment's queue counts it), `activity` (messages waiting for a task or being handled, and work of the simulation's own threads, now), `work` (the total since start-up) and `busy_ticks` (ticks taken while work of an earlier one was outstanding). With [`memory`](user-guide/memory.md) in the manifest, `memory.<value>` (Python's `status()` gives them as `memory`): `ram`, `static`, `left` (for the stack), `least_free`, `stack`, `heap`, `interrupts`, `tick`, `calls` and `path` of the deepest point, and `queue.<name>.depth` and `.most`. `power.<supply>`: `off`, `settling` or `on` (`WstsBridge.status()` gathers them into `power`); for one that powers another computer also `power_cuts.<supply>`, how often it went off since this computer booted, and `power_down.<supply>`, whether it is on while this computer is down. `exchange_in_grant`: `advance` takes a plant's actions and queries (an element built by an older toolkit lacks it, and the conductor asks it separately). For stepped time: `lockstep`, `settled` (start-up has settled), `turn_passed_on` (the threads that blocked in the host in the middle of the run and were passed over, `<task> (<times>), …`; absent when there were none), `stuck` (where the work of a tick that did not finish is), `hung` (the tasks that simulated time goes on without, `<task> since tick <n>, …`), `scenario_due` (the scenario has steps to apply before the next tick, or an action is being applied), and for each link `link.<name>.sent` and `link.<name>.received`, the messages its end sent (or holds for a peer not yet connected, in lockstep) and received (`WstsBridge.status()` gathers them into `link_traffic`). A link with timing adds, in microseconds of simulated time, `.busy_us` (the line has carried what this end sent for), `.queue_us` (until all it has sent is on its way) and `.longest_wait_us`, and the messages `.lost` (no room in the transmit buffer) and received garbled by `.collisions` |
+| `status` | Tick, run state, fault and scenario state, bus counters, endpoint names, and `links` / `links_up` (link ends of a system element, and how many have a connected peer: a datagram link counts in `links` and never in `links_up`). Also what flight software has been given and not finished: `counting` (the deployment's queue counts it), `activity` (messages waiting for a task or being handled, and work of the simulation's own threads, now), `work` (the total since start-up) and `busy_ticks` (ticks taken while work of an earlier one was outstanding). With [`memory`](user-guide/memory.md) in the manifest, `memory.<value>` (Python's `status()` gives them as `memory`): `ram`, `static`, `left` (for the stack), `least_free`, `stack`, `heap`, `interrupts`, `tick`, `calls` and `path` of the deepest point, and `queue.<name>.depth` and `.most`. With [`cpu`](user-guide/processor.md), `cpu.<value>` (gathered as `cpu`): `load` (percent, since the boot), `last_us` and `longest_us` (passes of the main loop), `longest_tick`, `longest` (what ran in it), `late_passes`, `ticks_lost`, and `step_ps` and `ordinary_steps`, from which the times come. `power.<supply>`: `off`, `settling` or `on` (`WstsBridge.status()` gathers them into `power`); for one that powers another computer also `power_cuts.<supply>`, how often it went off since this computer booted, and `power_down.<supply>`, whether it is on while this computer is down. `exchange_in_grant`: `advance` takes a plant's actions and queries (an element built by an older toolkit lacks it, and the conductor asks it separately). For stepped time: `lockstep`, `settled` (start-up has settled), `turn_passed_on` (the threads that blocked in the host in the middle of the run and were passed over, `<task> (<times>), …`; absent when there were none), `stuck` (where the work of a tick that did not finish is), `hung` (the tasks that simulated time goes on without, `<task> since tick <n>, …`), `scenario_due` (the scenario has steps to apply before the next tick, or an action is being applied), and for each link `link.<name>.sent` and `link.<name>.received`, the messages its end sent (or holds for a peer not yet connected, in lockstep) and received (`WstsBridge.status()` gathers them into `link_traffic`). A link with timing adds, in microseconds of simulated time, `.busy_us` (the line has carried what this end sent for), `.queue_us` (until all it has sent is on its way) and `.longest_wait_us`, and the messages `.lost` (no room in the transmit buffer) and received garbled by `.collisions` |
 | `advance` (`ticks`=1, `expect.<link>`, `timeout_ms`=30000, `actions`, `queries`) | Lockstep only: the conductor of a system grants ticks and waits until they are taken and finished. `expect.<link>`: the messages that link will have received before the tick (what the other end had sent); the tick waits for them, and if they do not come within `WSTS_STEP_LIMIT_MS` it does not finish (`stuck` names the link). Answers the status, with `done` and `applied`. It carries the exchange of the [plants](#dynamics) with the element: `actions`, applied before the grant as a `batch` is (if one fails, nothing is granted and `applied` says how many were), and `queries`, one per line (`gpio_get`, `model_get`, `reg_get` with their fields), answered after the ticks as `query.<i>`, from 0, as the query itself would answer (`level` or `value`). Both are checked before anything is applied or granted; a query that fails after the ticks fails the request, with the ticks taken |
 | `model_get` (`model`, `key`) | A model's value as text, `value` (`Model::get`: `text`, `hex`, `period` of `Wsts::ScriptedByteStream`; a register of `Wsts::RegisterMapI2c`, by number; `reg.<offset>` of `Wsts::RegisterFile`; `mem.<address>` of `Wsts::RmapTarget`, a byte). Reading changes nothing and is not recorded |
 | `reg_get` (`endpoint`, `offset`) | A register of the block on a register endpoint, as `"0x…"`, without a flight read: no read hook, a read-clears register not cleared, nothing on the bus. Fails at an offset the block has not defined |
@@ -1174,6 +1180,7 @@ lines starting with `#` are skipped.
 | `WSTS_BOOT_CLOCK` | `epoch`: flight software's clock starts again with this boot (`reboot.clock`) |
 | `WSTS_START_PAUSED` | `1`: start paused. `fprime-wsts run` sets it for a deployment with `run.models`, and resumes once they are attached |
 | `WSTS_MEMORY` | The file with what each function takes of the chip's stack (`memory`), which `fprime-wsts run` writes from the chip's program at every start |
+| `WSTS_CPU` | The file with what a step of flight code takes on the chip (`cpu`), and what each function belongs to, which `fprime-wsts run` writes at every start |
 | any in `run.env` or `--env` | Set by `fprime-wsts run` and the pytest plugin for the simulator components' phase code |
 | `WSTS_LINK_DIR` | Directory of the link sockets of a system. A stream link is `<link>.sock`; a datagram link binds `<link>.a.sock` at its `a` end and `<link>.b.sock` at its `b` end. Set by `fprime-wsts run`; without it links stay down |
 
@@ -1314,6 +1321,7 @@ has no room, they are left out with a warning. See [Systems](systems.md#commandi
 | | `<link>_Load`, `_Queue` (F32), `_Lost` (U64) | A link with timing: percent of the time since the last publication the line carried what this element sent; milliseconds until all it has sent is on its way; messages its transmit buffer had no room for |
 | | `<link>_Collisions` (U64) | A bus with collisions: messages received that another end garbled |
 | `memory` | `MemoryFree`, `MemoryLeastFree` (I32), `StackDeepest`, `HeapEstimate` | With [`memory`](user-guide/memory.md) in the manifest: bytes of the chip's memory left at the deepest point since the last publication, and of this boot (below zero: too many); the stack at its deepest; what is held of the heap |
+| `cpu` | `CpuLoad` (F32, percent), `CpuLongestPass` (U64, microseconds), `CpuTicksLost` (U64) | With [`cpu`](user-guide/processor.md) in the manifest: how much of the time since the last publication the main loop was at work, on the chip; its longest pass of this boot; the ticks it did not get to |
 
 The endpoints are those of the bound surrogates (not `Wsts.SimTick`'s) and the GPIO ends of
 links; the links are the system's. Every group is on; the manifest turns them off:
@@ -1325,6 +1333,7 @@ telemetry:              # or `telemetry: false` for every group
   timing: true
   links: true
   memory: true          # with a `memory` section
+  cpu: true             # with a `cpu` section
 ```
 
 Without `wstsControl` (`control: false`) there is no `wstsTlm`. The report's
@@ -1338,7 +1347,7 @@ both 64 bits) and `IRQ_RAISE` (`endpoint`, `number`) are those of the register k
 `SimRateSet`, `FaultArmed`, `FaultTriggered` (first application of a fault only),
 `FaultExpired`, `FaultsCleared`, `Injected`, `ScenarioLoaded`, `ScenarioStarted`,
 `ScenarioCompleted`, `ScenarioStopped`, `ScenarioError`, `RecordStarted`,
-`RecordStopped`, `ActionFailed`, `SimLog`, `SimBooted` (`boot`, `cause`: at the start of every boot but the first), `SupplySwitched` (`supply`, `state`, `cause`), `MemoryLow` (`left`, `total`, `calls`) and `MemoryOverflow` (`missing`, `total`, `calls`) with [`memory`](user-guide/memory.md) in the manifest, `UnansweredTraffic` (`endpoint`, `kind`: `i2c`, `spi` or
+`RecordStopped`, `ActionFailed`, `SimLog`, `SimBooted` (`boot`, `cause`: at the start of every boot but the first), `SupplySwitched` (`supply`, `state`, `cause`), `MemoryLow` (`left`, `total`, `calls`) and `MemoryOverflow` (`missing`, `total`, `calls`) with [`memory`](user-guide/memory.md) in the manifest, `MainLoopLate` (`took`, `period`, `what`) at the first pass of a [main loop](user-guide/processor.md) that is longer than a tick, `UnansweredTraffic` (`endpoint`, `kind`: `i2c`, `spi` or
 `register`, `address`: the first access of flight software that nothing answered at that endpoint and
 address, once each; `unanswered` on the bridge's event stream, with the address in `a` and its high
 32 bits in `b`). Telemetry, once a second: `SimTicks`,

@@ -15,7 +15,7 @@ def test_the_telemetry_groups_of_a_manifest():
     assert parse_manifest({"deployment": "D"}).telemetry == {key: True for key in TELEMETRY_KEYS}
     assert parse_manifest({"deployment": "D", "telemetry": False}).telemetry == {key: False for key in TELEMETRY_KEYS}
     off = parse_manifest({"deployment": "D", "telemetry": {"bus": False}}).telemetry
-    assert off == {"models": True, "bus": False, "timing": True, "links": True, "memory": True}
+    assert off == {"models": True, "bus": False, "timing": True, "links": True, "memory": True, "cpu": True}
     with pytest.raises(WstsError, match="telemetry: unknown key"):
         parse_manifest({"deployment": "D", "telemetry": {"buses": False}})
     with pytest.raises(WstsError, match="telemetry.links must be true or false"):

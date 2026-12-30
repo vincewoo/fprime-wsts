@@ -5,6 +5,7 @@
 #include <Wsts/Os/SimRawTime.hpp>
 
 #include <Wsts/Core/Control.hpp>
+#include <Wsts/Core/Processor.hpp>
 
 namespace Wsts {
 
@@ -30,9 +31,15 @@ Os::RawTimeInterface::Status SimRawTime::now() {
         // Flight software's wall clock: the host's, or simulated time, as it has set it
         nanoseconds = control.flightTimeNs();
     } else if (control.stepped()) {
-        nanoseconds = control.simTimeNs();
+        nanoseconds = control.simTimeNs() + static_cast<std::uint64_t>(Processor::get().aheadNs());
     } else {
-        return Os::Posix::RawTime::PosixRawTime::now();
+        const Status status = Os::Posix::RawTime::PosixRawTime::now();
+        const std::int64_t ahead = Processor::get().aheadNs();
+        if (status != Status::OP_OK || ahead == 0) {
+            return status;
+        }
+        nanoseconds = static_cast<std::uint64_t>(handle->m_timespec.tv_sec) * 1000000000ull +
+                      static_cast<std::uint64_t>(handle->m_timespec.tv_nsec) + static_cast<std::uint64_t>(ahead);
     }
     handle->m_timespec.tv_sec = static_cast<time_t>(nanoseconds / 1000000000ull);
     handle->m_timespec.tv_nsec = static_cast<long>(nanoseconds % 1000000000ull);

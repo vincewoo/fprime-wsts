@@ -785,6 +785,28 @@
         }
       }
     },
+    "cpu": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The speed of the chip the deployment is built for, a Cortex-M without an operating system: each pass of the main loop takes simulated time (docs/user-guide/processor.md). Give tick_us or mhz",
+      "properties": {
+        "tick_us": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Microseconds the main loop is at work in an ordinary tick on the chip, measured there"
+        },
+        "mhz": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "The chip's clock, for a guess when nothing has been measured"
+        },
+        "scale": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "With mhz: how many times longer than the guess (default 1). A time read on the chip divided by the same one in the simulation"
+        }
+      }
+    },
     "memory": {
       "type": "object",
       "additionalProperties": false,
@@ -936,6 +958,10 @@
             "memory": {
               "type": "boolean",
               "description": "With a `memory` section, MemoryFree, MemoryLeastFree, StackDeepest, HeapEstimate (wstsTlm); default true"
+            },
+            "cpu": {
+              "type": "boolean",
+              "description": "With a `cpu` section, CpuLoad, CpuLongestPass, CpuTicksLost (wstsTlm); default true"
             },
             "links": {
               "type": "boolean",

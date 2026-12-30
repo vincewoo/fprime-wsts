@@ -6,9 +6,10 @@ The tests of `memory` in a manifest read it (`docs/user-guide/memory.md`): `pyth
 `tests/e2e-samd/test_memory.py` with a simulation of the same sources.
 
 `depths.json` says how deep its stack gets, in bytes: at start-up, in its ticks, and with each command. `emulate.py`
-measured that by running the program in an emulator of the processor.
+measured that by running the program in an emulator of the processor. `cycles.json` says how many cycles of the processor
+the main loop takes in each tick, idle and after each command (`cycles.py`), for `tests/e2e-samd/test_processor.py`.
 
-Both belong to the commits that `tests/release/samd.sh` names. When those move on, make them again:
+All of it belongs to the commits that `tests/release/samd.sh` names. When those move on, make them again:
 
 1. Fetch the project, and build it as its README says, with GCC for ARM and Microchip's headers, for size:
 
@@ -23,12 +24,18 @@ Both belong to the commits that `tests/release/samd.sh` names. When those move o
 2. Run it in the emulator:
 
     ```bash
-    pip install unicorn
+    pip install unicorn capstone
     ```
 
     ```bash
     python tests/chip/emulate.py CuriosityReference.elf TopTopologyDictionary.json > tests/chip/depths.json
     ```
+
+    ```bash
+    python tests/chip/cycles.py CuriosityReference.elf TopTopologyDictionary.json > tests/chip/cycles.json
+    ```
+
+    The median of `idle`, divided by 48, is the `cpu.tick_us` that CI and `tests/e2e-samd/conftest.py` give.
 
 3. Keep the program without its debug information:
 

@@ -29,6 +29,7 @@ from . import endpoint_cmd, model_cmd
 from . import model_tlm
 from . import power
 from . import memory
+from . import processor
 from . import sim_tlm
 from . import registers
 from . import samd
@@ -1153,6 +1154,11 @@ def make_plan(model: fpp.Model, manifest: Manifest, catalog: List[Surrogate], to
                 f"{'has a task of its' if len(tasks) == 1 else 'have tasks of their'} own. Only the stack of the main "
                 "loop is counted, and nothing of those of tasks (docs/user-guide/memory.md)")
 
+    if manifest.cpu and CORTEX_M not in manifest.shims:
+        plan.warnings.append(
+            "cpu: only the main loop of a deployment without an operating system takes time, one that sleeps with `wfi` "
+            "(shims: [cortex-m]) or whose timer is polled. The fault `slow` slows a task (docs/user-guide/control.md)")
+
     # ---- Simulator components and bus devices ----
     wsts_ids = [(prefix_of(topology) + SETUP_INSTANCE, plan.setup_base_id, plan.setup_base_id + ID_BLOCK - 1)]
     if manifest.control_enabled:
@@ -1210,7 +1216,8 @@ def make_plan(model: fpp.Model, manifest: Manifest, catalog: List[Surrogate], to
             sorted({name for link in plan.links for name in link.registered}) if manifest.telemetry["links"] else [],
             manifest.telemetry["timing"],
             supplies=[supply.name for supply in plan.supplies] if manifest.telemetry["bus"] else [],
-            memory=bool(manifest.memory) and manifest.telemetry["memory"])
+            memory=bool(manifest.memory) and manifest.telemetry["memory"],
+            cpu=bool(manifest.cpu) and manifest.telemetry["cpu"])
         if manifest.telemetry["links"]:
             # A wire (gpio) has a latency, and no line to load
             timed = [link for link in plan.links if link.end.timing and link.kind != "gpio"]
@@ -2592,6 +2599,7 @@ def build_report(plan: Plan, model: fpp.Model, manifest: Manifest, libraries: Di
         **({"memory": {**manifest.memory, "driver_calls": memory.driver_calls(
             [(sub.instance.name, sub.original.name) for sub in plan.substitutions], plan.topology.connections,
             lambda name: model.instances[name].component if name in model.instances else None)}} if manifest.memory else {}),
+        **({"cpu": manifest.cpu} if manifest.cpu else {}),
         "substitutions": substitutions,
         "kept_hardware_instances": plan.kept_hardware,
         # Only when there is one, so that reports of other deployments are unchanged: the flight
@@ -2631,6 +2639,7 @@ def build_report(plan: Plan, model: fpp.Model, manifest: Manifest, libraries: Di
                            "endpoints": plan.sim_channels.endpoints, "links": plan.sim_channels.links,
                            **({"supplies": plan.sim_channels.supplies} if plan.sim_channels.supplies else {}),
                            **({"memory": True} if plan.sim_channels.memory else {}),
+                           **({"cpu": True} if plan.sim_channels.cpu else {}),
                            "timing": plan.sim_channels.timing, "channels": len(plan.sim_channels.channel_names())}
                           if plan.sim_channels else None),
         "bridge": manifest.bridge,
@@ -2959,12 +2968,15 @@ def render_report(report: dict) -> str:
         groups += ([f"supplies {', '.join(f'`{s}`' for s in telemetry['supplies'])}"] if telemetry.get("supplies") else [])
         groups += ["timing"] if telemetry["timing"] else []
         groups += ["the chip's memory"] if telemetry.get("memory") else []
+        groups += ["the chip's processor"] if telemetry.get("cpu") else []
         groups += ([f"links {', '.join(f'`{l}`' for l in telemetry['links'])}"] if telemetry["links"] else [])
         lines += ["", "## Simulation telemetry", "",
                   f"`{telemetry['instance']}` ({telemetry['channels']} channels, published with `wstsControl`'s): "
                   + "; ".join(groups) + "."]
     if report.get("memory"):
         lines += ["", "## Memory of the chip", "", *memory.report_lines(report["memory"])]
+    if report.get("cpu"):
+        lines += ["", "## Processor of the chip", "", *processor.report_lines(report["cpu"])]
     lines += ["", "## Device models", ""]
     for model in report["models"]:
         address = ((" any address" if model["address"] == "any" else f" address {model['address']:#x}")
@@ -4470,6 +4482,12 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
            "simulation's own functions out (-finstrument-functions-exclude-file-list)\")",
            "endif()",
            f'add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:{memory.COMPILE_OPTIONS}>")'] if manifest.memory else []),
+        *(["# `cpu` in the manifest: every basic block of flight software tells that it is run, and Wsts/Core/Processor.hpp",
+           "# makes simulated time of it",
+           "if(NOT CMAKE_CXX_COMPILER_ID STREQUAL \"GNU\")",
+           "    message(FATAL_ERROR \"`cpu` in the WSTS manifest needs GCC (-fsanitize-coverage=trace-pc)\")",
+           "endif()",
+           f'add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:{processor.COMPILE_OPTIONS}>")'] if manifest.cpu else []),
         *[line for shim in manifest.shims if shim != CORTEX_M for line in (
             f"# The {SHIM_NAMES[shim]} API shim (`shims` in the manifest): {SHIM_EXAMPLES[shim]}, ... for every module,",
             "# found after the directories of the build's own",

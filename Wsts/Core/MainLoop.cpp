@@ -11,6 +11,7 @@
 
 #include <Wsts/Core/Control.hpp>
 #include <Wsts/Core/Memory.hpp>
+#include <Wsts/Core/Processor.hpp>
 
 namespace Wsts {
 
@@ -45,6 +46,8 @@ void MainLoop::endOnSignals() {
     }
 }
 
+constexpr const char* MainLoop::TASK;
+
 bool MainLoop::ended() {
     return s_ended.load();
 }
@@ -54,6 +57,7 @@ void MainLoop::start(std::uint64_t periodNs, Work interrupt) {
     m_interrupt = std::move(interrupt);
     m_next = std::chrono::steady_clock::now();
     Control::get().setTickPeriod(periodNs);
+    Control::get().addTask(TASK);
     endOnSignals();
     {
         // Topology code goes on after this, up to the loop's first wait
@@ -61,6 +65,7 @@ void MainLoop::start(std::uint64_t periodNs, Work interrupt) {
         m_inFlight = true;
     }
     m_active.store(true);
+    Processor::get().begin(0);
 }
 
 bool MainLoop::post(Work work) {
@@ -97,24 +102,45 @@ MainLoop::Aside::~Aside() {
 
 void MainLoop::wait() {
     m_slept = true;
-    this->take();
+    this->take(false);
 }
 
 void MainLoop::polled(unsigned limit) {
-    if (!m_slept && ++m_idle >= limit) {
+    if (m_slept) {
+        return;
+    }
+    Processor::get().idle();
+    if (++m_idle >= limit) {
         m_idle = 0;
-        this->take();
+        this->take(true);
     }
 }
 
-void MainLoop::take() {
+void MainLoop::take(bool polled) {
     if (!m_active.load()) {
         // No timer runs: on the target too nothing would wake the loop up
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
         return;
     }
     std::vector<Work> posted;
-    this->sleep(posted);
+    Processor& processor = Processor::get();
+    const std::uint64_t slowedNs = Bus::get().tasksSlowed() ? Bus::get().slowTask(TASK) * 1000ull : 0;
+    std::uint64_t atNs = processor.endPass(slowedNs, polled);
+    for (;;) {
+        // The pass ended `atNs` after its tick. When the next tick came before, it did not have to wait for one
+        this->sleep(posted);
+        atNs = (atNs > m_periodNs) ? atNs - m_periodNs : 0;
+        processor.begin(atNs);
+        if (atNs < m_periodNs) {
+            break;
+        }
+        // Nor for this one, which found the loop at work and another tick waiting: only the interrupt handler sees it
+        processor.lostTick();
+        if (m_interrupt) {
+            m_interrupt();
+        }
+        atNs = processor.endPass(0, false);
+    }
     for (const Work& work : posted) {
         work();
     }
@@ -153,7 +179,11 @@ void MainLoop::sleep(std::vector<Work>& posted) {
     m_tick.reset(new Activity::Scope());
     control.onTick();
     std::lock_guard<std::mutex> lock(m_mutex);
-    posted.swap(m_posted);
+    // After what earlier ticks have brought, when the loop did not get to it
+    for (Work& work : m_posted) {
+        posted.push_back(std::move(work));
+    }
+    m_posted.clear();
 }
 
 }  // namespace Wsts

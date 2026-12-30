@@ -5,7 +5,7 @@ With the project that `tests/release/samd.sh ../samd-reference` fetched, and its
 
     fprime-wsts init ../samd-reference --deployment CuriosityReference --output ../samd-sim --no-submodule
     xz -dc tests/chip/CuriosityReference.elf.xz > ../samd-sim/CuriosityReference.elf
-    printf '\\nmemory:\\n  elf: CuriosityReference.elf\\n' >> ../samd-sim/wsts.yaml
+    printf '\\nmemory:\\n  elf: CuriosityReference.elf\\ncpu:\\n  tick_us: 496\\n' >> ../samd-sim/wsts.yaml
     fprime-wsts build ../samd-sim/wsts.yaml
     D=../samd-sim/wsts/CuriosityReference
     pytest tests/e2e-samd -p fprime_wsts.pytest_plugin --wsts-deployment "$D" --wsts-gds \

@@ -383,15 +383,15 @@ project's own is needed for that: `ComQueue` and `PassThroughRouter` also turn t
 of the framing components. What to get right:
 
 - **`ComQueue`'s depth holds the largest burst.** It sends one message at a time and drops what does not
-  fit, with a `QueueOverflow` event. Payload reports about a hundred messages in its 1 Hz tick, the
-  simulation's own telemetry included, so its queue is 150 deep.
+  fit, with a `QueueOverflow` event. Payload has about 150 channels, the simulation's
+  own included, and most are sent in one burst each second, with the events of that moment. So its queue is 220 deep.
 - **The messages that wait have a limit.** A waiting message holds a buffer, and `GenericHub` asserts when it
   gets none. When the peer goes away, or hangs with its connection open, a send blocks for a second at a time and
   messages pile up in front of `ComQueue`'s task, where its depth does not count. No number of buffers is enough
   for a peer that hangs: with 500 Payload stopped seconds after the socket was full. The example's
-  `Components.HubGuard`, between the hub and `ComQueue`, lets 170 messages wait on Payload and drops the rest.
-- **There are more buffers than the limit**, for the framing and for the other users of the pool (200 on Payload),
-  and the queue of `ComQueue`'s task has room for more messages than the limit (180). The status of
+  `Components.HubGuard`, between the hub and `ComQueue`, lets 240 messages wait on Payload and drops the rest.
+- **There are more buffers than the limit**, for the framing and for the other users of the pool (270 on Payload),
+  and the queue of `ComQueue`'s task has room for more messages than the limit (250). The status of
   each send comes back through that queue, and `ComQueue` asserts when it is full.
 - **A send that times out loses a message, not the link.** After ten time-outs `ComStub` waits for the driver's
   `ready`, which comes with a new connection only. When a peer that hung goes on, the old connection is still open, and

@@ -316,6 +316,7 @@ with `mkdocs.yml`); the reference documents below are published there too.
 | [docs/zephyr.md](docs/zephyr.md) | Deployments on a microcontroller with Zephyr: what replaces its drivers, and flight code that calls Zephyr |
 | [docs/samd.md](docs/samd.md) | Deployments on a SAMD21, or another microcontroller without an operating system: the main loop, `fprime-samd`'s drivers, and a project's own |
 | [docs/user-guide/memory.md](docs/user-guide/memory.md) | How much of a microcontroller's memory a run needs: stack, interrupts, overflow |
+| [docs/user-guide/processor.md](docs/user-guide/processor.md) | A main loop that is too slow for its ticks on a microcontroller: late passes, lost ticks |
 | [docs/stepped-time.md](docs/stepped-time.md), [docs/snapshots.md](docs/snapshots.md), [docs/dynamics.md](docs/dynamics.md) | Designs of stepped time, snapshots and dynamics simulators, and what is built of each |
 | [AGENTS.md](AGENTS.md) | Working in this repository, and using the toolkit from an agent |
 

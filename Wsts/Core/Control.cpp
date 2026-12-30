@@ -9,6 +9,7 @@
 #include <Wsts/Core/Clock.hpp>
 #include <Wsts/Core/LastCall.hpp>
 #include <Wsts/Core/Memory.hpp>
+#include <Wsts/Core/Processor.hpp>
 #include <Wsts/Core/Power.hpp>
 #include <Wsts/Core/Storage.hpp>
 
@@ -33,7 +34,7 @@ const char* const EVENT_NAMES[] = {
     "fault_expired",    "faults_cleared",    "scenario_loaded",  "scenario_started", "scenario_completed",
     "scenario_stopped", "scenario_error",    "record_started",   "record_stopped",   "injected",
     "action_failed",    "log",               "booted",           "unanswered",       "power",
-    "memory_low",       "memory_overflow",
+    "memory_low",       "memory_overflow",  "late_pass",
 };
 
 const char* const SCENARIO_STATE_NAMES[] = {"idle", "loaded", "running", "completed", "failed"};
@@ -286,6 +287,7 @@ void Control::onTick() {
         m_tickStarted = Clock::now();
     }
     Memory::get().tell();
+    Processor::get().tell();
     // Whatever the last tick caused should be finished by now. In real time nothing waits
     // for that: counted here, it says how far a deployment is from being steppable.
     if (Activity::get().pendingElsewhere() > 0) {
@@ -1168,7 +1170,7 @@ std::uint64_t Control::hostRealtimeNs() {
 
 std::uint64_t Control::flightTimeNs() const {
     const std::uint64_t base = m_stepped.load() ? this->simTimeNs() : hostRealtimeNs();
-    return addSigned(base, m_clockOffsetNs.load());
+    return addSigned(addSigned(base, m_clockOffsetNs.load()), Processor::get().aheadNs());
 }
 
 void Control::setFlightTimeNs(std::uint64_t nanoseconds) {
@@ -1882,6 +1884,10 @@ SimStatus Control::status() {
 
 void Control::onMemory(bool overflow, const std::string& calls, std::uint32_t bytes, std::uint32_t total) {
     this->post(overflow ? SimEvent::MEMORY_OVERFLOW : SimEvent::MEMORY_LOW, "", calls, bytes, total);
+}
+
+void Control::onLatePass(const std::string& what, std::uint32_t us, std::uint32_t periodUs) {
+    this->post(SimEvent::LATE_PASS, "", what, us, periodUs);
 }
 
 void Control::onRecord(const Record& record) {

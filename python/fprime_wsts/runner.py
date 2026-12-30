@@ -538,6 +538,8 @@ class Simulation:
         self._arguments: List[str] = []
         self._models: List[str] = []
         self.memory: dict = {}  # of the program file: `error`, or what does not match (memory.prepare)
+        self.cpu: dict = {}  # `error`, or what a step of flight code takes on the chip (processor.prepare)
+        self.cpu_table: Optional[Path] = None  # given: the run counts by this file (processor.ordinary_steps)
         self._model_process: Optional[subprocess.Popen] = None
 
     def _write_run_file(self) -> None:
@@ -893,6 +895,18 @@ class Simulation:
             env["WSTS_SCENARIO_MODE"] = self.scenario_mode
         if self.record:
             env["WSTS_RECORD"] = str(Path(self.record).resolve())
+        if self.cpu_table is not None:
+            env["WSTS_CPU"] = str(self.cpu_table)
+        elif self.report.get("cpu"):
+            from . import processor
+
+            table = self.log_dir / "cpu.table"
+            self.cpu = processor.prepare(self, table)
+            if "error" in self.cpu:
+                print(f"fprime-wsts: cpu: {self.cpu['error']}. The run goes on, and its main loop takes no time",
+                      file=sys.stderr)
+            else:
+                env["WSTS_CPU"] = str(table)
         if self.journal:
             snapshots.write_journal_meta(self, env.get("WSTS_START_PAUSED") == "1", self.extra_env)
         # What the next boot takes over from this one is kept outside the process (boots.py)
@@ -2005,6 +2019,7 @@ def _run_system_cli(args) -> int:
                 "final_status": statuses.get(name, {}),
                 **({"assert": _assert_summary(asserts[name])} if asserts.get(name) else {}),
                 **memory_summary(simulation, statuses.get(name, {}), overflows.get(name)),
+                **cpu_summary(simulation, statuses.get(name, {})),
                 **rebooted[name],
             }
             for name, simulation in system.elements.items()
@@ -2027,7 +2042,7 @@ def _run_system_cli(args) -> int:
             line = describe_turn_passed_on(statuses.get(name, {}))
             if line:
                 print(f"{name}: {line}")
-            for line in describe_memory(status):
+            for line in describe_chip(status):
                 print(f"{name}: {line}")
             if overflows.get(name) and name not in crashed:
                 print(f"{name}: out of the chip's memory, and reset: {overflows[name]['message']}")
@@ -2073,10 +2088,11 @@ def _overflow_note(overflow: Optional[dict]) -> str:
     return f": out of the chip's memory, {overflow['message']}" if overflow else ""
 
 
-def describe_memory(status: dict) -> List[str]:
-    from .memory import describe_status
+def describe_chip(status: dict) -> List[str]:
+    """What a run says of the memory and the processor of its chip, as lines"""
+    from . import memory, processor
 
-    return describe_status(status.get("memory", {}))
+    return memory.describe_status(status.get("memory", {})) + processor.describe_status(status.get("cpu"))
 
 
 def memory_summary(simulation: "Simulation", status: dict, overflow: Optional[dict]) -> dict:
@@ -2084,6 +2100,11 @@ def memory_summary(simulation: "Simulation", status: dict, overflow: Optional[di
     if not simulation.memory:
         return {}
     return {"memory": {**simulation.memory, **status.get("memory", {}), **({"overflow": overflow} if overflow else {})}}
+
+
+def cpu_summary(simulation: "Simulation", status: dict) -> dict:
+    """What the JSON summary of a run says of the chip's processor, for a manifest with `cpu`"""
+    return {"cpu": {**simulation.cpu, **status.get("cpu", {})}} if simulation.cpu else {}
 
 
 def _assert_summary(assertion: dict) -> dict:
@@ -2323,6 +2344,7 @@ def _run_cli(args) -> int:
         **timing,
         **({"assert": _assert_summary(assertion)} if assertion else {}),
         **memory_summary(simulation, status, overflow),
+        **cpu_summary(simulation, status),
         **rebooted,
     }
     if args.json:
@@ -2336,7 +2358,7 @@ def _run_cli(args) -> int:
         line = describe_turn_passed_on(status)
         if line:
             print(line)
-        for line in describe_memory(status):
+        for line in describe_chip(status):
             print(line)
         if overflow and not crashed:
             print(f"out of the chip's memory, and reset: {overflow['message']}")

@@ -302,6 +302,12 @@ module Wsts {
       severity warning high id 0x23 \
       format "Out of memory: {} bytes more than the {} there are, in: {}"
 
+    @ A pass of the main loop took longer than a tick, on the chip that `cpu` in the manifest tells the speed of: told
+    @ once, with what ran in it. The loop comes late to the next tick, or not at all to some
+    event MainLoopLate(took: U32, period: U32, what: string size 160) \
+      severity warning high id 0x24 \
+      format "A pass of the main loop took {} us, and a tick is {} us: {}"
+
     event ScenarioLoaded(path: string size 120, steps: U32) \
       severity activity high id 0x30 \
       format "Scenario {} loaded with {} steps"

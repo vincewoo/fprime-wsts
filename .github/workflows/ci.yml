@@ -363,12 +363,13 @@ jobs:
           name: release-samd
 
       # Nothing is filled in by hand: what `init` writes is what is built. Plus the chip's program, for its
-      # memory (docs/user-guide/memory.md), which is built from the same sources: tests/chip/README.md
+      # memory (docs/user-guide/memory.md), which is built from the same sources, and how long its ticks take
+      # (docs/user-guide/processor.md): tests/chip/README.md
       - name: Survey, generate and build
         run: |
           fprime-wsts init "$FLIGHT" --deployment CuriosityReference --output "$SIM" --no-submodule
           xz -dc tests/chip/CuriosityReference.elf.xz > "$SIM/CuriosityReference.elf"
-          printf '\nmemory:\n  elf: CuriosityReference.elf\n' >> "$SIM/wsts.yaml"
+          printf '\nmemory:\n  elf: CuriosityReference.elf\ncpu:\n  tick_us: 496\n' >> "$SIM/wsts.yaml"
           fprime-wsts build "$SIM/wsts.yaml"
 
       - name: End-to-end tests

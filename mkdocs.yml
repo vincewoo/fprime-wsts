@@ -131,6 +131,7 @@ nav:
           - Switched power: user-guide/power.md
           - Storage faults: user-guide/storage.md
           - Memory of a microcontroller: user-guide/memory.md
+          - Processor speed of a microcontroller: user-guide/processor.md
           - Snapshots: user-guide/snapshots.md
           - Testing with pytest: user-guide/testing.md
       - Larger Projects:
