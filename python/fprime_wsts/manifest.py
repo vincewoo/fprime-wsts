@@ -96,6 +96,9 @@ class Surrogate:
     # True for a surrogate that serves a GPIO endpoint through ports of its own shape (a pulse-capture driver
     # with no gpioWrite and gpioRead): a gpio link of a system may end at it all the same
     gpio_endpoint: bool = False
+    # True for a surrogate that serves an I2C or SPI bus through ports of its own shape
+    i2c_endpoint: bool = False
+    spi_endpoint: bool = False
     # Components whose definitions the surrogate's own FPP needs (port types and enumerations of a library):
     # it is offered, and read, only where they are all there
     needs: List[str] = field(default_factory=list)
@@ -203,6 +206,8 @@ def load_catalog(path: Path) -> List[Surrogate]:
                 bytestream_endpoint=_flag(entry.get("bytestream_endpoint"),
                                           f"{path}: {entry['surrogate']}: bytestream_endpoint"),
                 gpio_endpoint=_flag(entry.get("gpio_endpoint"), f"{path}: {entry['surrogate']}: gpio_endpoint"),
+                i2c_endpoint=_flag(entry.get("i2c_endpoint"), f"{path}: {entry['surrogate']}: i2c_endpoint"),
+                spi_endpoint=_flag(entry.get("spi_endpoint"), f"{path}: {entry['surrogate']}: spi_endpoint"),
                 needs=[str(name) for name in entry.get("needs") or []],
             )
         )
@@ -227,6 +232,8 @@ class Substitution:
     register_endpoint: bool = False  # the endpoint takes a register block although the ports are not register-shaped
     bytestream_endpoint: bool = False  # the endpoint is a byte stream although the ports are not send and recv
     gpio_endpoint: bool = False  # the endpoint is a GPIO pin although the ports are not gpioWrite and gpioRead
+    i2c_endpoint: bool = False  # the endpoint is an I2C bus although the ports are not those of Drv.I2c
+    spi_endpoint: bool = False  # the endpoint is an SPI bus although the ports are not those of Drv.Spi
 
 
 @dataclass
@@ -561,7 +568,7 @@ FILES_KEYS = {"sandbox"}
 MAX_CLOCK_HZ = 100000.0  # Wsts::CycleClock::MAX_HZ
 ENV_NAME = r"[A-Za-z_][A-Za-z0-9_]*"
 SUBSTITUTE_KEYS = {"instance", "component", "with", "endpoint", "options", "ports", "register_endpoint", "bytestream_endpoint",
-                   "gpio_endpoint", *ATTRIBUTE_KEYS}
+                   "gpio_endpoint", "i2c_endpoint", "spi_endpoint", *ATTRIBUTE_KEYS}
 SIMULATOR_KEYS = {"instances", "topologies", "connections", "headers"}
 DEVICE_KEYS = {"instance", "endpoint", "options"}
 MODEL_KEYS = {"name", "class", "header", "endpoint", "kind", "address", "params", "telemetry"}
@@ -990,6 +997,8 @@ def parse_manifest(data: dict, path: Optional[Path] = None) -> Manifest:
                 register_endpoint=_flag(entry.get("register_endpoint"), f"{where}: substitute: register_endpoint"),
                 bytestream_endpoint=_flag(entry.get("bytestream_endpoint"), f"{where}: substitute: bytestream_endpoint"),
                 gpio_endpoint=_flag(entry.get("gpio_endpoint"), f"{where}: substitute: gpio_endpoint"),
+                i2c_endpoint=_flag(entry.get("i2c_endpoint"), f"{where}: substitute: i2c_endpoint"),
+                spi_endpoint=_flag(entry.get("spi_endpoint"), f"{where}: substitute: spi_endpoint"),
             )
         )
 

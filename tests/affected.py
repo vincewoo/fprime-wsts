@@ -89,6 +89,9 @@ RULES = [
     ("tests/e2e-ref/*", {"release-ref"}),
     ("tests/e2e-zephyr/*", {"release-zephyr"}),
     ("tests/e2e-samd/*", {"release-samd"}),
+    ("tests/e2e-samd-own/*", {"release-samd"}),
+    ("tests/release/samd*", {"release-samd"}),
+    ("tests/release/own-shapes/*", {"python", "release-samd"}),
     ("Wsts/Samd21/*", {"python", "release-samd"}),  # built only where fprime-samd is a library
     ("tests/release/*", RELEASE),
     ("tests/affected.py", {"python"}),

@@ -39,7 +39,7 @@ Each fix belongs in one of three places:
 | `bus 'l' has two ends in element 'e'` | The master and a board, or two boards, in one element | The master and each board are elements of their own (several boards from one deployment are several elements) |
 | `link 'l': 'b' is one end, …; a list of ends is for a link of kind bus` / `'wait' is for a link of kind bus` | A list of ends, or `wait`, on a point-to-point link | Add `kind: bus`, or give one end |
 | `instance name 'x' is ambiguous` | Two subtopologies have one | Use the qualified name |
-| `instance X (C) cannot build on Linux […] and no surrogate is mapped` | A platform-restricted component outside the catalog | `substitute` with one of the surrogates the message lists, or a project surrogate; or, for flight logic that only a test harness kept off the host, `cmake.build_on_host: [<module dir>]` |
+| `instance X (C) cannot build on Linux […] and no surrogate is mapped` | A platform-restricted component outside the catalog | `fprime-wsts scaffold <Component>` in the simulation project [writes a surrogate](surrogates.md#drivers-with-ports-of-their-own), or `substitute` with one the message lists; or, for flight logic that only a test harness kept off the host, `cmake.build_on_host: [<module dir>]` |
 | `S cannot replace X (C): connected ports it does not serve` | The surrogate's ports differ | `ports: {flightName: surrogateName}`, an empty value to drop a connection, or a mirror surrogate |
 | `Wsts.SimRegister cannot stand in for X: …` | A command or other port on the register interface | `ports: {<port>: }` to drop it, or a mirror surrogate |
 | `surrogate component … was not found` | A project surrogate the analysis cannot see | Is it in the simulation project, named in `catalogs:` or `substitute`, and added by `library.cmake`? FPP names are `Module.Component` |
@@ -57,7 +57,7 @@ Each fix belongs in one of three places:
 | Missing | Fix |
 |---|---|
 | A header of a common package (`libusb-1.0`, `gpiod`, `openssl`) | Install the development package the check hints at |
-| A board or SDK header | A stand-in under `host/include/`, added by `cmake.include_early: [host.cmake]` |
+| A board or SDK header (`sam.h` and its like are [provided](../samd.md#a-project-with-its-own-drivers)) | A stand-in under `host/include/`, added by `cmake.include_early: [host.cmake]` |
 | A library (`-lfoo`) | Install it, add a host build under `host/lib` (`link_directories` in `host.cmake`), or stand in for the module |
 | A `REQUIRED` package | Install it, or `cmake.cache: {<Pkg>_DIR: …}` |
 | `32-bit build` (`-m32`), with `cmake.bits: 32` | Install the compiler's 32-bit runtime (`gcc-multilib`, `g++-multilib` on Debian/Ubuntu), or drop `cmake.bits` |

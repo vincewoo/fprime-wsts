@@ -32,6 +32,7 @@
 #include <Wsts/Core/Bridge.hpp>
 #include <Wsts/Core/Bus.hpp>
 #include <Wsts/Core/Clock.hpp>
+#include <Wsts/Core/Completions.hpp>
 #include <Wsts/Core/Activity.hpp>
 #include <Wsts/Core/Control.hpp>
 #include <Wsts/Core/Dma.hpp>
@@ -298,6 +299,59 @@ TEST_F(CoreTest, SpiDeviceAnswersAndDetachesItself) {
     read.assign(2, 0);
     EXPECT_EQ(Bus::get().spiTransfer("cs", write, read), 0);
     EXPECT_EQ(read, (Bytes{0, 0}));
+}
+
+TEST_F(CoreTest, EachChipOfASpiBusMayHaveADevice) {
+    TestSpiDevice shared;
+    TestSpiDevice second;
+    Bus::get().attachSpi("bus", &shared);
+    Bus::get().attachSpi("bus_2", &second);
+    Bytes read(1, 0);
+    EXPECT_EQ(Bus::get().spiTransfer("bus", 2u, text("a"), read), 0);
+    EXPECT_EQ(second.lastWrite, text("a"));
+    EXPECT_EQ(shared.calls, 0);
+    // A chip without a device of its own: the one of the bus
+    EXPECT_EQ(Bus::get().spiTransfer("bus", 1u, text("b"), read), 0);
+    EXPECT_EQ(shared.lastWrite, text("b"));
+    // A fault of the chip's endpoint is that chip's alone
+    ASSERT_TRUE(run(R"({"op":"fault_set","endpoint":"bus_2","kind":"error","arg":7})"));
+    EXPECT_EQ(Bus::get().spiTransfer("bus", 2u, text("a"), read), 7);
+    EXPECT_EQ(Bus::get().spiTransfer("bus", 1u, text("b"), read), 0);
+    Bus::get().detachSpi("bus", &shared);
+    Bus::get().detachSpi("bus_2", &second);
+}
+
+TEST(Completions, WhatIsStartedWhileDeliveringWaitsForTheNextCall) {
+    Wsts::Completions completions;
+    std::vector<int> done;
+    EXPECT_FALSE(completions.deliver());
+    completions.later([&]() {
+        done.push_back(1);
+        completions.later([&]() { done.push_back(3); });
+    });
+    completions.later([&]() { done.push_back(2); });
+    EXPECT_TRUE(completions.deliver());
+    EXPECT_EQ(done, (std::vector<int>{1, 2}));
+    EXPECT_TRUE(completions.deliver());
+    EXPECT_EQ(done, (std::vector<int>{1, 2, 3}));
+    EXPECT_FALSE(completions.deliver());
+    // No main loop runs here: an interrupt handler's work is done at once
+    Wsts::Completions::interrupt([&]() { done.push_back(4); });
+    EXPECT_EQ(done.back(), 4);
+}
+
+TEST(Completions, ReceivedBytesAreTakenInOrder) {
+    Wsts::ReceivedBytes received;
+    EXPECT_TRUE(received.empty());
+    received.push(text("abc"));
+    received.push(text("de"));
+    std::uint8_t to[4] = {};
+    EXPECT_EQ(received.take(to, sizeof(to)), 4u);
+    EXPECT_EQ(Bytes(to, to + 4), text("abcd"));
+    EXPECT_EQ(received.take(to, sizeof(to)), 1u);
+    EXPECT_EQ(to[0], 'e');
+    EXPECT_TRUE(received.empty());
+    EXPECT_EQ(received.take(to, sizeof(to)), 0u);
 }
 
 TEST_F(CoreTest, GpioDeviceSeesFlightWritesAndDetachesItself) {

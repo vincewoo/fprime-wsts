@@ -1,0 +1,803 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 831388b..53e2303 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -73,6 +73,9 @@ endforeach()
+ 
+ add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/config-samd-reference")
+ 
++# === Drivers of the project === #
++add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/Drivers/")
++
+ # === Deployments === #
+ add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/CuriosityReference/")
+ add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/CmdTlmTest/")
+diff --git a/CuriosityReference/Top/TopTopology.cpp b/CuriosityReference/Top/TopTopology.cpp
+index 44d2a2c..03da14e 100644
+--- a/CuriosityReference/Top/TopTopology.cpp
++++ b/CuriosityReference/Top/TopTopology.cpp
+@@ -50,6 +50,10 @@ void configureTopology(const TopologyState& state) {
+ }
+ 
+ // Public functions for use in main program are namespaced with deployment name CuriosityReference
++extern "C" void SERCOM5_Handler() {
++    CuriosityReference::comDriver.onInterrupt();
++}
++
+ namespace CuriosityReference {
+ void setupTopology(const TopologyState& state) {
+     // Autocoded initialization. Function provided by autocoder.
+diff --git a/CuriosityReference/Top/instances.fpp b/CuriosityReference/Top/instances.fpp
+index 0e686e6..0a3ac30 100644
+--- a/CuriosityReference/Top/instances.fpp
++++ b/CuriosityReference/Top/instances.fpp
+@@ -17,33 +17,36 @@ module CuriosityReference {
+     }
+ 
+     instance dmaDriver: Samd21.DmaDriver base id 0x3000
+-    instance comDriver: Samd21.UsartDriver base id 0x3020 {
++    @ The project's own drivers, with ports of their own
++    instance comDriver: Own.OwnUart base id 0x3020 {
+         phase Fpp.ToCpp.Phases.configComponents """
+-        // Configure GPIO pins for SERCOM5 (routed to the on-board nEDBG virtual COM port)
+-        Samd21::PinMux::configure(PINMUX_PA22D_SERCOM5_PAD0);  // PA22 -> SERCOM5 PAD[0] (TX -> CDC RX)
+-        Samd21::PinMux::configure(PINMUX_PB22D_SERCOM5_PAD2);  // PB22 -> SERCOM5 PAD[2] (RX <- CDC TX)
+-
+-        comDriver.configure(
+-        Samd21::SercomKind::SERCOM_5,
+-        Samd21::UsartDriver::RxPinOut::PAD2,
+-        Samd21::UsartDriver::TxPinOut::PAD0,
+-        Samd21::UsartDriver::ClockMode::INTERNAL,
+-        Samd21::UsartDriver::CommunicationMode::ASYNC,
+-        Samd21::UsartDriver::BaudRate::BAUD_115200,
+-        Samd21::UsartDriver::DataOrder::LSB_FIRST,
+-        Samd21::UsartDriver::DataBits::BITS_8,
+-        Samd21::UsartDriver::StopBits::ONE,
+-        Samd21::UsartDriver::Parity::NONE
+-        );
++        comDriver.configure(SERCOM5, 115200, Own::OwnUart::NONE, Own::OwnUart::Pads{0, 2});
+         """
+-
+-        @ start() arms the RX DMA and emits `ready`, telling framer the driver can accept
+-        @ data. It calls output ports, so it must run after init() and connectComponents().
+         phase Fpp.ToCpp.Phases.startTasks """
+-        comDriver.start();
++        if (comDriver.start()) {
++            comAdapter.start();
++        }
++        """
++    }
++
++    instance comAdapter: Own.OwnComAdapter base id FixedBaseIds.NO_DICTIONARY
++
++    instance boardI2c: Own.OwnI2c base id FixedBaseIds.NO_DICTIONARY {
++        phase Fpp.ToCpp.Phases.configComponents """
++        boardI2c.open(SERCOM3, Own::OwnI2c::Speed::FAST);
+         """
+     }
+ 
++    instance boardSpi: Own.OwnSpi base id FixedBaseIds.NO_DICTIONARY {
++        phase Fpp.ToCpp.Phases.configComponents """
++        boardSpi.configure(SERCOM1, 1000000);
++        boardSpi.addChip(Own::ChipSelect::FLASH, PIN_PA18);
++        boardSpi.addChip(Own::ChipSelect::RADIO, PIN_PA19);
++        """
++    }
++
++    instance board: Own.OwnBoard base id 0xDE00
++
+     instance i2cDriver: Samd21.I2cDriver base id 0x3030 {
+         phase Fpp.ToCpp.Phases.configComponents """
+         // Configure GPIO pins for SERCOM4
+@@ -75,17 +78,10 @@ module CuriosityReference {
+     instance downlink: Samd21.PassiveEventManager base id FixedBaseIds.NO_DICTIONARY
+     instance cycler: Svc.PassiveCycler base id FixedBaseIds.NO_DICTIONARY
+ 
+-    @ Realtime clock driven rate driver, puts the CPU to sleep in-between cycles
+-    instance rateDriver: Samd21.RtcDriver base id 0x1000 {
+-        @ Cycle the clock @ 8Hz
++    instance rateDriver: Own.OwnTimer base id FixedBaseIds.NO_DICTIONARY {
+         phase Fpp.ToCpp.Phases.configComponents """
+-        rateDriver.configure(
+-        Samd21::RtcDriver::ClockSource::UltraLowPowerOscillator,
+-        Samd21::RtcDriver::TickRate::TICK_8_HZ
+-        );
++        rateDriver.configure(TC3, 8);
+         """
+-
+-        @ Enable the RTC peripheral and the unmask the NVIC
+         phase Fpp.ToCpp.Phases.startTasks """
+         rateDriver.enable();
+         """
+diff --git a/CuriosityReference/Top/topology.fpp b/CuriosityReference/Top/topology.fpp
+index 83f5eed..a98b0e6 100644
+--- a/CuriosityReference/Top/topology.fpp
++++ b/CuriosityReference/Top/topology.fpp
+@@ -45,6 +45,10 @@ module CuriosityReference {
+         instance fwHealth
+ 
+         instance comDriver
++        instance comAdapter
++        instance boardI2c
++        instance boardSpi
++        instance board
+         instance i2cDriver
+ 
+         instance downlink
+@@ -97,17 +101,13 @@ module CuriosityReference {
+             }
+ 
+             packet Health group 0 {
+-                rateDriver.CycleOverrun
+                 fwHealth.Counter
+                 rg8Hz.CycleCount
+                 rateGroupDriver.MaxCycleTime
+                 rg8Hz.MaxCycleTime
+                 rg1Hz.MaxCycleTime
+                 rg10s.MaxCycleTime
+-                comDriver.rxOverflows
+-                comDriver.rxOverruns
+-                comDriver.rxBytes
+-                comDriver.txBytes
++                comDriver.BytesReceived
+                 i2cDriver.BusState
+                 i2cDriver.ClockHold
+                 i2cDriver.ReceiveNotAcknowledged
+@@ -175,8 +175,10 @@ module CuriosityReference {
+         @ not fail the build -- it silently stops that driver from ever delivering a
+         @ completion.
+         connections ActiveRateGroups {
+-            cycler.cycleOut -> comDriver.activeIn
+-            cycler.cycleOut -> rateDriver.activeIn
++            cycler.cycleOut -> comAdapter.pass
++            comAdapter.poll -> rateDriver.poll
++            comAdapter.poll -> comDriver.poll
++            comAdapter.poll -> boardI2c.poll
+             cycler.cycleOut -> i2cDriver.activeIn
+             cycler.cycleOut -> adcDriver.activeIn
+             cycler.cycleOut -> spiDriver.activeIn
+@@ -184,7 +186,7 @@ module CuriosityReference {
+ 
+         connections RateGroups {
+             # Block driver
+-            rateDriver.CycleOut -> rateGroupDriver.CycleIn
++            rateDriver.tick -> rateGroupDriver.CycleIn
+ 
+             # A PassiveRateGroup calls its members in ascending port-index order,
+             # synchronously, on the rate driver's stack. The indices below are
+@@ -195,7 +197,6 @@ module CuriosityReference {
+ 
+             # Rate group 1 -- 8 Hz
+             rateGroupDriver.CycleOut[Ports_RateGroups.rateGroup1] -> rg8Hz.CycleIn
+-            rg8Hz.RateGroupMemberOut[0]                           -> comDriver.schedIn
+ 
+             # Rate group 2 -- 1 Hz
+             rateGroupDriver.CycleOut[Ports_RateGroups.rateGroup2] -> rg1Hz.CycleIn
+@@ -219,33 +220,34 @@ module CuriosityReference {
+         connections FaultProtection {
+             downlink.FatalAnnounce -> fatalHandler.FatalReceive
+             fatalHandler.fatalOut  -> fatalFramer.comPacketIn
+-            fatalFramer.drvSendOut -> comDriver.sendSync
++            fatalFramer.drvSendOut -> comAdapter.sendNow
+         }
+ 
+         connections Link {
+-            comDriver.ready -> framer.drvConnected
++            comAdapter.ready -> framer.drvConnected
+ 
+             # Telemetry downlink pipeline
+             downlink.PktSend        -> framer.comPacketQueueIn
+             tlm.pktSendOut          -> framer.comPacketQueueIn
+-            framer.drvSendOut       -> comDriver.$send
+-            comDriver.sendReturnOut -> framer.drvReturnIn
+-
+-            # TX
+-            comDriver.dmaQueueOut[Samd21.UsartDriver.DmaChannel.TX]   -> dmaDriver.sendTransactionIn[DmaChannel.USART0_UPL_DWN_TX]
+-            dmaDriver.transactionIsrOut[DmaChannel.USART0_UPL_DWN_TX] -> comDriver.dmaReplyIn[Samd21.UsartDriver.DmaChannel.TX]
+-
+-            # RX
+-            comDriver.dmaQueueOut[Samd21.UsartDriver.DmaChannel.RX]   -> dmaDriver.sendTransactionIn[DmaChannel.USART0_UPL_DWN_RX]
+-            dmaDriver.transactionIsrOut[DmaChannel.USART0_UPL_DWN_RX] -> comDriver.dmaReplyIn[Samd21.UsartDriver.DmaChannel.RX]
+-            comDriver.dmaRxCircular                                   -> dmaDriver.linkToFrontIn[DmaChannel.USART0_UPL_DWN_RX]
+-            comDriver.dmaRxRead                                       -> dmaDriver.readWritebackIn[DmaChannel.USART0_UPL_DWN_RX]
++            framer.drvSendOut       -> comAdapter.$send
++            comAdapter.sendReturn -> framer.drvReturnIn
++
++            comAdapter.uartTransmit       -> comDriver.transmit
++            comDriver.transmitted         -> comAdapter.uartTransmitted
++            comDriver.received            -> comAdapter.uartReceived
++            comAdapter.uartReceivedReturn -> comDriver.receivedReturn
++        }
++
++        connections Board {
++            board.i2cBegin        -> boardI2c.begin
++            boardI2c.finished     -> board.i2cFinished
++            board.spiExchange     -> boardSpi.exchange
+         }
+ 
+         connections Uplink {
+             # ComDriver <-> ComStub (Uplink)
+-            comDriver.$recv             -> comStub.drvReceiveIn
+-            comStub.drvReceiveReturnOut -> comDriver.recvReturnIn
++            comAdapter.$recv            -> comStub.drvReceiveIn
++            comStub.drvReceiveReturnOut -> comAdapter.recvReturn
+ 
+             # ComStub <-> FrameAccumulator (Uplink)
+             comStub.dataOut                -> frameAccumulator.dataIn
+diff --git a/Drivers/CMakeLists.txt b/Drivers/CMakeLists.txt
+new file mode 100644
+index 0000000..dfe384a
+--- /dev/null
++++ b/Drivers/CMakeLists.txt
+@@ -0,0 +1,3 @@
++foreach (OWN_MODULE IN ITEMS Types OwnTimer OwnUart OwnI2c OwnSpi OwnComAdapter OwnBoard)
++    add_fprime_subdirectory("${CMAKE_CURRENT_LIST_DIR}/${OWN_MODULE}/")
++endforeach()
+diff --git a/Drivers/OwnBoard/CMakeLists.txt b/Drivers/OwnBoard/CMakeLists.txt
+new file mode 100644
+index 0000000..69667d4
+--- /dev/null
++++ b/Drivers/OwnBoard/CMakeLists.txt
+@@ -0,0 +1,4 @@
++register_fprime_module(
++    AUTOCODER_INPUTS "${CMAKE_CURRENT_LIST_DIR}/OwnBoard.fpp"
++    SOURCES "${CMAKE_CURRENT_LIST_DIR}/OwnBoard.cpp"
++)
+diff --git a/Drivers/OwnBoard/OwnBoard.cpp b/Drivers/OwnBoard/OwnBoard.cpp
+new file mode 100644
+index 0000000..c095712
+--- /dev/null
++++ b/Drivers/OwnBoard/OwnBoard.cpp
+@@ -0,0 +1,20 @@
++#include "Drivers/OwnBoard/OwnBoard.hpp"
++namespace Own {
++void OwnBoard::i2cFinished_handler(FwIndexType, const Own::I2cResult& result, Fw::Buffer&, Fw::Buffer&) {
++    this->log_ACTIVITY_HI_I2cRead(result, static_cast<U16>((m_in[0] << 8) | m_in[1]));
++}
++void OwnBoard::I2C_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, U8 address, U8 offset) {
++    m_out[0] = offset;
++    Fw::Buffer tx(m_out, sizeof(m_out));
++    Fw::Buffer rx(m_in, sizeof(m_in));
++    this->i2cBegin_out(0, address, tx, rx);
++    this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::OK);
++}
++void OwnBoard::SPI_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, const Own::ChipSelect& chip, U16 data) {
++    U8 bytes[2] = {static_cast<U8>(data >> 8), static_cast<U8>(data & 0xFF)};
++    Fw::Buffer buffer(bytes, sizeof(bytes));
++    const Fw::Success result = this->spiExchange_out(0, chip, buffer);
++    this->log_ACTIVITY_HI_SpiRead(result, static_cast<U16>((bytes[0] << 8) | bytes[1]));
++    this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::OK);
++}
++}  // namespace Own
+diff --git a/Drivers/OwnBoard/OwnBoard.fpp b/Drivers/OwnBoard/OwnBoard.fpp
+new file mode 100644
+index 0000000..75e1560
+--- /dev/null
++++ b/Drivers/OwnBoard/OwnBoard.fpp
+@@ -0,0 +1,17 @@
++module Own {
++  @ Uses the drivers by command
++  passive component OwnBoard {
++    output port i2cBegin: Own.I2cStart
++    sync input port i2cFinished: Own.I2cFinished
++    output port spiExchange: Own.SpiExchange
++    @ Read two bytes of a device's register
++    sync command I2C($address: U8, offset: U8) opcode 0
++    @ Exchange two bytes
++    sync command SPI(chip: Own.ChipSelect, data: U16) opcode 1
++    event I2cRead(result: Own.I2cResult, value: U16) severity activity high id 0 format "I2C {} {}"
++    event SpiRead(result: Fw.Success, value: U16) severity activity high id 1 format "SPI {} {}"
++    time get port timeCaller
++    import Fw.Command
++    import Fw.Event
++  }
++}
+diff --git a/Drivers/OwnBoard/OwnBoard.hpp b/Drivers/OwnBoard/OwnBoard.hpp
+new file mode 100644
+index 0000000..8774fc3
+--- /dev/null
++++ b/Drivers/OwnBoard/OwnBoard.hpp
+@@ -0,0 +1,17 @@
++#ifndef Own_OwnBoard_HPP
++#define Own_OwnBoard_HPP
++#include "Drivers/OwnBoard/OwnBoardComponentAc.hpp"
++namespace Own {
++class OwnBoard final : public OwnBoardComponentBase {
++  public:
++    explicit OwnBoard(const char* name) : OwnBoardComponentBase(name) {}
++
++  private:
++    void i2cFinished_handler(FwIndexType, const Own::I2cResult& result, Fw::Buffer&, Fw::Buffer&) override;
++    void I2C_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, U8 address, U8 offset) override;
++    void SPI_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, const Own::ChipSelect& chip, U16 data) override;
++    U8 m_out[1] = {};
++    U8 m_in[2] = {};
++};
++}  // namespace Own
++#endif
+diff --git a/Drivers/OwnComAdapter/CMakeLists.txt b/Drivers/OwnComAdapter/CMakeLists.txt
+new file mode 100644
+index 0000000..753e30f
+--- /dev/null
++++ b/Drivers/OwnComAdapter/CMakeLists.txt
+@@ -0,0 +1,4 @@
++register_fprime_module(
++    AUTOCODER_INPUTS "${CMAKE_CURRENT_LIST_DIR}/OwnComAdapter.fpp"
++    SOURCES "${CMAKE_CURRENT_LIST_DIR}/OwnComAdapter.cpp"
++)
+diff --git a/Drivers/OwnComAdapter/OwnComAdapter.cpp b/Drivers/OwnComAdapter/OwnComAdapter.cpp
+new file mode 100644
+index 0000000..8937ae3
+--- /dev/null
++++ b/Drivers/OwnComAdapter/OwnComAdapter.cpp
+@@ -0,0 +1,11 @@
++#include "Drivers/OwnComAdapter/OwnComAdapter.hpp"
++namespace Own {
++bool OwnComAdapter::pass_handler(FwIndexType, U32) {
++    for (FwIndexType i = 0; i < NUM_POLL_OUTPUT_PORTS; i++) {
++        if (this->isConnected_poll_OutputPort(i)) {
++            this->poll_out(i);
++        }
++    }
++    return false;
++}
++}  // namespace Own
+diff --git a/Drivers/OwnComAdapter/OwnComAdapter.fpp b/Drivers/OwnComAdapter/OwnComAdapter.fpp
+new file mode 100644
+index 0000000..676392e
+--- /dev/null
++++ b/Drivers/OwnComAdapter/OwnComAdapter.fpp
+@@ -0,0 +1,18 @@
++module Own {
++  @ Between the framework's communication components and the project's UART. Runs anywhere
++  passive component OwnComAdapter {
++    sync input port $send: Fw.BufferSend
++    output port sendReturn: Drv.ByteStreamData
++    sync input port sendNow: Drv.ByteStreamSend
++    output port ready: Drv.ByteStreamReady
++    output port $recv: Drv.ByteStreamData
++    sync input port recvReturn: Fw.BufferSend
++    output port uartTransmit: Own.UartWrite
++    sync input port uartTransmitted: Own.UartData
++    sync input port uartReceived: Own.UartData
++    output port uartReceivedReturn: Own.UartData
++    sync input port pass: Svc.ActiveSched
++    @ To the drivers
++    output port poll: [4] Own.Poll
++  }
++}
+diff --git a/Drivers/OwnComAdapter/OwnComAdapter.hpp b/Drivers/OwnComAdapter/OwnComAdapter.hpp
+new file mode 100644
+index 0000000..caed2a3
+--- /dev/null
++++ b/Drivers/OwnComAdapter/OwnComAdapter.hpp
+@@ -0,0 +1,29 @@
++#ifndef Own_OwnComAdapter_HPP
++#define Own_OwnComAdapter_HPP
++#include "Drivers/OwnComAdapter/OwnComAdapterComponentAc.hpp"
++namespace Own {
++class OwnComAdapter final : public OwnComAdapterComponentBase {
++  public:
++    explicit OwnComAdapter(const char* name) : OwnComAdapterComponentBase(name) {}
++    void start() { this->ready_out(0); }
++
++  private:
++    void send_handler(FwIndexType, Fw::Buffer& data) override {
++        if (!this->uartTransmit_out(0, data)) {
++            this->sendReturn_out(0, data, Drv::ByteStreamStatus::SEND_RETRY);
++        }
++    }
++    Drv::ByteStreamStatus sendNow_handler(FwIndexType, Fw::Buffer& data) override {
++        return this->uartTransmit_out(0, data) ? Drv::ByteStreamStatus::OP_OK : Drv::ByteStreamStatus::OTHER_ERROR;
++    }
++    void uartTransmitted_handler(FwIndexType, Fw::Buffer& data) override {
++        this->sendReturn_out(0, data, Drv::ByteStreamStatus::OP_OK);
++    }
++    void uartReceived_handler(FwIndexType, Fw::Buffer& data) override {
++        this->recv_out(0, data, Drv::ByteStreamStatus::OP_OK);
++    }
++    void recvReturn_handler(FwIndexType, Fw::Buffer& data) override { this->uartReceivedReturn_out(0, data); }
++    bool pass_handler(FwIndexType, U32) override;
++};
++}  // namespace Own
++#endif
+diff --git a/Drivers/OwnI2c/CMakeLists.txt b/Drivers/OwnI2c/CMakeLists.txt
+new file mode 100644
+index 0000000..882c79a
+--- /dev/null
++++ b/Drivers/OwnI2c/CMakeLists.txt
+@@ -0,0 +1,4 @@
++register_fprime_module(
++    AUTOCODER_INPUTS "${CMAKE_CURRENT_LIST_DIR}/OwnI2c.fpp"
++    SOURCES "${CMAKE_CURRENT_LIST_DIR}/OwnI2c.cpp"
++)
+diff --git a/Drivers/OwnI2c/OwnI2c.cpp b/Drivers/OwnI2c/OwnI2c.cpp
+new file mode 100644
+index 0000000..a457b73
+--- /dev/null
++++ b/Drivers/OwnI2c/OwnI2c.cpp
+@@ -0,0 +1,22 @@
++#include "Drivers/OwnI2c/OwnI2c.hpp"
++namespace Own {
++OwnI2c::OwnI2c(const char* name) : OwnI2cComponentBase(name), m_hw(nullptr), m_errors(0), m_pending(false), m_port(0) {}
++void OwnI2c::open(Sercom* hw, Speed speed) {
++    m_hw = hw;
++    m_hw->I2CM.BAUD.reg = static_cast<U32>(24000 / static_cast<U32>(speed));
++}
++void OwnI2c::begin_handler(FwIndexType portNum, U8 address, Fw::Buffer& tx, Fw::Buffer& rx) {
++    m_hw->I2CM.ADDR.reg = static_cast<U32>(address) << 1;
++    m_port = portNum;
++    m_tx = tx;
++    m_rx = rx;
++    m_result = m_hw->I2CM.STATUS.bit.RXNACK ? I2cResult::NACK : I2cResult::SUCCESS;
++    m_pending = true;
++}
++void OwnI2c::poll_handler(FwIndexType) {
++    if (m_pending) {
++        m_pending = false;
++        this->finished_out(m_port, m_result, m_tx, m_rx);
++    }
++}
++}  // namespace Own
+diff --git a/Drivers/OwnI2c/OwnI2c.fpp b/Drivers/OwnI2c/OwnI2c.fpp
+new file mode 100644
+index 0000000..35ee18e
+--- /dev/null
++++ b/Drivers/OwnI2c/OwnI2c.fpp
+@@ -0,0 +1,9 @@
++module Own {
++  @ A SERCOM as an I2C master: one transfer at a time, finished in the interrupt handler
++  passive component OwnI2c {
++    sync input port begin: [2] Own.I2cStart
++    output port finished: [2] Own.I2cFinished
++    match finished with begin
++    sync input port poll: Own.Poll
++  }
++}
+diff --git a/Drivers/OwnI2c/OwnI2c.hpp b/Drivers/OwnI2c/OwnI2c.hpp
+new file mode 100644
+index 0000000..e9aade3
+--- /dev/null
++++ b/Drivers/OwnI2c/OwnI2c.hpp
+@@ -0,0 +1,24 @@
++#ifndef Own_OwnI2c_HPP
++#define Own_OwnI2c_HPP
++#include <sam.h>
++#include "Drivers/OwnI2c/OwnI2cComponentAc.hpp"
++namespace Own {
++class OwnI2c final : public OwnI2cComponentBase {
++  public:
++    enum class Speed { STANDARD = 100, FAST = 400 };
++    OwnI2c(const char* name);
++    void open(Sercom* hw, Speed speed = Speed::FAST);
++    U32 errors() const { return m_errors; }
++
++  private:
++    void begin_handler(FwIndexType portNum, U8 address, Fw::Buffer& tx, Fw::Buffer& rx) override;
++    void poll_handler(FwIndexType portNum) override;
++    Sercom* m_hw;
++    U32 m_errors;
++    bool m_pending;
++    FwIndexType m_port;
++    I2cResult m_result;
++    Fw::Buffer m_tx, m_rx;
++};
++}  // namespace Own
++#endif
+diff --git a/Drivers/OwnSpi/CMakeLists.txt b/Drivers/OwnSpi/CMakeLists.txt
+new file mode 100644
+index 0000000..57f2354
+--- /dev/null
++++ b/Drivers/OwnSpi/CMakeLists.txt
+@@ -0,0 +1,4 @@
++register_fprime_module(
++    AUTOCODER_INPUTS "${CMAKE_CURRENT_LIST_DIR}/OwnSpi.fpp"
++    SOURCES "${CMAKE_CURRENT_LIST_DIR}/OwnSpi.cpp"
++)
+diff --git a/Drivers/OwnSpi/OwnSpi.cpp b/Drivers/OwnSpi/OwnSpi.cpp
+new file mode 100644
+index 0000000..59a216f
+--- /dev/null
++++ b/Drivers/OwnSpi/OwnSpi.cpp
+@@ -0,0 +1,15 @@
++#include "Drivers/OwnSpi/OwnSpi.hpp"
++namespace Own {
++void OwnSpi::addChip(const ChipSelect& chip, U32 pin) { m_pins[chip.e] = pin; }
++Fw::Success OwnSpi::exchange_handler(FwIndexType, const Own::ChipSelect& chip, Fw::Buffer& data) {
++    PORT->Group[0].OUTCLR.reg = 1u << m_pins[chip.e];
++    for (FwSizeType i = 0; i < data.getSize(); i++) {
++        m_hw->SPI.DATA.reg = data.getData()[i];
++        while (!m_hw->SPI.INTFLAG.bit.RXC) {
++        }
++        data.getData()[i] = static_cast<U8>(m_hw->SPI.DATA.reg);
++    }
++    PORT->Group[0].OUTSET.reg = 1u << m_pins[chip.e];
++    return Fw::Success::SUCCESS;
++}
++}  // namespace Own
+diff --git a/Drivers/OwnSpi/OwnSpi.fpp b/Drivers/OwnSpi/OwnSpi.fpp
+new file mode 100644
+index 0000000..f7871d1
+--- /dev/null
++++ b/Drivers/OwnSpi/OwnSpi.fpp
+@@ -0,0 +1,9 @@
++module Own {
++  enum ChipSelect { FLASH, RADIO }
++  @ Full duplex: what comes in takes the place of what went out
++  port SpiExchange(chip: Own.ChipSelect, ref data: Fw.Buffer) -> Fw.Success
++  @ A SERCOM as an SPI master, waiting for each byte
++  passive component OwnSpi {
++    guarded input port exchange: Own.SpiExchange
++  }
++}
+diff --git a/Drivers/OwnSpi/OwnSpi.hpp b/Drivers/OwnSpi/OwnSpi.hpp
+new file mode 100644
+index 0000000..5106ae5
+--- /dev/null
++++ b/Drivers/OwnSpi/OwnSpi.hpp
+@@ -0,0 +1,18 @@
++#ifndef Own_OwnSpi_HPP
++#define Own_OwnSpi_HPP
++#include <sam.h>
++#include "Drivers/OwnSpi/OwnSpiComponentAc.hpp"
++namespace Own {
++class OwnSpi final : public OwnSpiComponentBase {
++  public:
++    explicit OwnSpi(const char* name) : OwnSpiComponentBase(name) {}
++    void configure(Sercom* hw, U32 hz) { m_hw = hw; (void)hz; }
++    void addChip(const ChipSelect& chip, U32 pin);
++
++  private:
++    Fw::Success exchange_handler(FwIndexType portNum, const Own::ChipSelect& chip, Fw::Buffer& data) override;
++    Sercom* m_hw = nullptr;
++    U32 m_pins[ChipSelect::NUM_CONSTANTS] = {};
++};
++}  // namespace Own
++#endif
+diff --git a/Drivers/OwnTimer/CMakeLists.txt b/Drivers/OwnTimer/CMakeLists.txt
+new file mode 100644
+index 0000000..212836d
+--- /dev/null
++++ b/Drivers/OwnTimer/CMakeLists.txt
+@@ -0,0 +1,5 @@
++restrict_platforms(Samd21)
++register_fprime_module(
++    AUTOCODER_INPUTS "${CMAKE_CURRENT_LIST_DIR}/OwnTimer.fpp"
++    SOURCES "${CMAKE_CURRENT_LIST_DIR}/OwnTimer.cpp"
++)
+diff --git a/Drivers/OwnTimer/OwnTimer.cpp b/Drivers/OwnTimer/OwnTimer.cpp
+new file mode 100644
+index 0000000..a3c0abf
+--- /dev/null
++++ b/Drivers/OwnTimer/OwnTimer.cpp
+@@ -0,0 +1,25 @@
++#include "Drivers/OwnTimer/OwnTimer.hpp"
++#include <Os/RawTime.hpp>
++extern "C" void TC3_Handler() {
++    TC3->COUNT16.INTFLAG.reg = TC_INTFLAG_MC0;
++    Own::OwnTimer::onInterrupt();
++}
++namespace Own {
++volatile bool OwnTimer::s_fired = false;
++void OwnTimer::configure(Tc* counter, U32 hz) {
++    m_counter = counter;
++    m_counter->COUNT16.CC[0].reg = static_cast<U16>(32768 / hz);
++}
++void OwnTimer::enable() {
++    m_counter->COUNT16.CTRLA.bit.ENABLE = 1;
++    NVIC_EnableIRQ(TC3_IRQn);
++}
++void OwnTimer::poll_handler(FwIndexType) {
++    if (s_fired) {
++        s_fired = false;
++        Os::RawTime now;
++        (void)now.now();
++        this->tick_out(0, now);
++    }
++}
++}  // namespace Own
+diff --git a/Drivers/OwnTimer/OwnTimer.fpp b/Drivers/OwnTimer/OwnTimer.fpp
+new file mode 100644
+index 0000000..a7ead99
+--- /dev/null
++++ b/Drivers/OwnTimer/OwnTimer.fpp
+@@ -0,0 +1,9 @@
++module Own {
++  @ TC3: wakes the main loop up
++  passive component OwnTimer {
++    @ The main loop's pass
++    sync input port poll: Own.Poll
++    @ One per period
++    output port tick: Svc.Cycle
++  }
++}
+diff --git a/Drivers/OwnTimer/OwnTimer.hpp b/Drivers/OwnTimer/OwnTimer.hpp
+new file mode 100644
+index 0000000..003204f
+--- /dev/null
++++ b/Drivers/OwnTimer/OwnTimer.hpp
+@@ -0,0 +1,19 @@
++#ifndef Own_OwnTimer_HPP
++#define Own_OwnTimer_HPP
++#include <sam.h>
++#include "Drivers/OwnTimer/OwnTimerComponentAc.hpp"
++namespace Own {
++class OwnTimer final : public OwnTimerComponentBase {
++  public:
++    explicit OwnTimer(const char* name) : OwnTimerComponentBase(name) {}
++    void configure(Tc* counter, U32 hz);
++    void enable();
++    static void onInterrupt() { s_fired = true; }
++
++  private:
++    void poll_handler(FwIndexType portNum) override;
++    Tc* m_counter = nullptr;
++    static volatile bool s_fired;
++};
++}  // namespace Own
++#endif
+diff --git a/Drivers/OwnUart/CMakeLists.txt b/Drivers/OwnUart/CMakeLists.txt
+new file mode 100644
+index 0000000..99a3d44
+--- /dev/null
++++ b/Drivers/OwnUart/CMakeLists.txt
+@@ -0,0 +1,5 @@
++restrict_platforms(Samd21)
++register_fprime_module(
++    AUTOCODER_INPUTS "${CMAKE_CURRENT_LIST_DIR}/OwnUart.fpp"
++    SOURCES "${CMAKE_CURRENT_LIST_DIR}/OwnUart.cpp"
++)
+diff --git a/Drivers/OwnUart/OwnUart.cpp b/Drivers/OwnUart/OwnUart.cpp
+new file mode 100644
+index 0000000..06d9457
+--- /dev/null
++++ b/Drivers/OwnUart/OwnUart.cpp
+@@ -0,0 +1,45 @@
++#include "Drivers/OwnUart/OwnUart.hpp"
++namespace Own {
++void OwnUart::configure(Sercom* hw, U32 baud, Parity parity, const Pads& pads) {
++    m_hw = hw;
++    m_hw->USART.BAUD.reg = static_cast<U16>(65536 - 65536 * 16 * static_cast<U64>(baud) / 48000000);
++    m_hw->USART.CTRLA.bit.RXPO = pads.rx;
++}
++bool OwnUart::start() {
++    m_hw->USART.CTRLA.bit.ENABLE = 1;
++    return true;
++}
++void OwnUart::onInterrupt() {
++    if (m_hw->USART.INTFLAG.bit.RXC) {
++        m_ring[m_in++ % RING_SIZE] = m_hw->USART.DATA.reg;
++    }
++}
++bool OwnUart::transmit_handler(FwIndexType, Fw::Buffer& data) {
++    if (m_sending.isValid()) {
++        return false;
++    }
++    m_sending = data;
++    for (FwSizeType i = 0; i < data.getSize(); i++) {
++        m_hw->USART.DATA.reg = data.getData()[i];
++    }
++    m_done = true;
++    return true;
++}
++void OwnUart::receivedReturn_handler(FwIndexType, Fw::Buffer&) {
++    m_in = 0;
++}
++void OwnUart::poll_handler(FwIndexType) {
++    if (m_done) {
++        m_done = false;
++        Fw::Buffer sent = m_sending;
++        m_sending = Fw::Buffer();
++        this->transmitted_out(0, sent);
++    }
++    if (m_in > 0) {
++        Fw::Buffer data(m_ring, m_in);
++        m_received += static_cast<U32>(m_in);
++        this->tlmWrite_BytesReceived(m_received);
++        this->received_out(0, data);
++    }
++}
++}  // namespace Own
+diff --git a/Drivers/OwnUart/OwnUart.fpp b/Drivers/OwnUart/OwnUart.fpp
+new file mode 100644
+index 0000000..2dd6bcf
+--- /dev/null
++++ b/Drivers/OwnUart/OwnUart.fpp
+@@ -0,0 +1,23 @@
++module Own {
++
++  @ False: the driver is busy with the last one, and has not taken the buffer
++  port UartWrite(ref data: Fw.Buffer) -> bool
++
++  port UartData(ref data: Fw.Buffer)
++
++  @ A SERCOM as a UART. Its interrupt handler fills a ring, and `poll` hands on what is in it
++  passive component OwnUart {
++    guarded input port transmit: Own.UartWrite
++    @ The buffer given to `transmit`, sent
++    output port transmitted: Own.UartData
++    output port received: Own.UartData
++    @ The buffer of `received` is no longer used
++    sync input port receivedReturn: Own.UartData
++    sync input port poll: Own.Poll
++    time get port timeCaller
++    event Overrun(lost: U32) severity warning high id 0 format "UART lost {} bytes" throttle 5
++    telemetry BytesReceived: U32 id 0
++    import Fw.Event
++    import Fw.Channel
++  }
++}
+diff --git a/Drivers/OwnUart/OwnUart.hpp b/Drivers/OwnUart/OwnUart.hpp
+new file mode 100644
+index 0000000..7187e06
+--- /dev/null
++++ b/Drivers/OwnUart/OwnUart.hpp
+@@ -0,0 +1,36 @@
++#ifndef Own_OwnUart_HPP
++#define Own_OwnUart_HPP
++#include <sam.h>
++#include "Drivers/OwnUart/OwnUartComponentAc.hpp"
++namespace Own {
++class OwnUart final : public OwnUartComponentBase {
++  public:
++    static constexpr FwSizeType RING_SIZE = 256;
++    enum Parity : U8 { NONE, EVEN, ODD };
++    struct Pads {
++        U8 tx;
++        U8 rx;
++    };
++
++    explicit OwnUart(const char* name) : OwnUartComponentBase(name) {}
++    ~OwnUart() = default;
++
++    //! Set up the SERCOM. Pins are the caller's business
++    void configure(Sercom* hw, U32 baud, Parity parity, const Pads& pads);
++    bool start();
++    void onInterrupt();
++
++  private:
++    bool transmit_handler(FwIndexType portNum, Fw::Buffer& data) override;
++    void receivedReturn_handler(FwIndexType portNum, Fw::Buffer& data) override;
++    void poll_handler(FwIndexType portNum) override;
++
++    Sercom* m_hw = nullptr;
++    Fw::Buffer m_sending;
++    bool m_done = false;
++    U8 m_ring[RING_SIZE];
++    volatile FwSizeType m_in = 0;
++    U32 m_received = 0;
++};
++}  // namespace Own
++#endif
+diff --git a/Drivers/Types/CMakeLists.txt b/Drivers/Types/CMakeLists.txt
+new file mode 100644
+index 0000000..431d77f
+--- /dev/null
++++ b/Drivers/Types/CMakeLists.txt
+@@ -0,0 +1 @@
++register_fprime_module(AUTOCODER_INPUTS "${CMAKE_CURRENT_LIST_DIR}/Types.fpp")
+diff --git a/Drivers/Types/Types.fpp b/Drivers/Types/Types.fpp
+new file mode 100644
+index 0000000..b93f6f2
+--- /dev/null
++++ b/Drivers/Types/Types.fpp
+@@ -0,0 +1,19 @@
++@ Drivers of a project's own, with ports of their own: nothing here is an interface of F Prime.
++@ Added by the tests of fprime-wsts (tests/release/samd-own-drivers.patch)
++module Own {
++
++  @ Call from the main loop: a driver delivers here what its interrupt handler has left
++  port Poll
++
++  enum I2cResult {
++    SUCCESS
++    NACK
++    BUS_FAULT
++  }
++
++  @ Start a transfer: `tx` is written, then `rx` is filled. Either may be empty
++  port I2cStart($address: U8, ref tx: Fw.Buffer, ref rx: Fw.Buffer)
++
++  port I2cFinished(result: I2cResult, ref tx: Fw.Buffer, ref rx: Fw.Buffer)
++
++}

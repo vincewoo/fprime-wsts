@@ -21,7 +21,7 @@
 | `fprime-wsts ctl DIR [--element NAME] OP [FIELD=VALUE]...` | Send one [action](#actions) (or a bridge query such as `gpio_get`) to a running simulation and print the answer as JSON: `fprime-wsts ctl DIR fault_set endpoint=i2cBus kind=error arg=3 count=5`. A value is a JSON value where it reads as one (`3`, `true`), else text, in which `\n`, `\t` and `\xNN` are those characters (`'text=$TEMP,48.0\n'`). In a system, `pause`, `resume`, `set_rate`, `fault_clear` and `status` go to every element unless `--element` names one; any other action needs `--element` |
 | `fprime-wsts check-host <DIR or manifest> [--project DIR] [--json]` | List what the host must provide for the simulated build (system headers, libraries, packages, SDK files, sanitizer runtime) and whether it does, with the host and flight compilers. Compiles nothing of the project. Exit status 1 when something is missing; a check that cannot be made is a warning. Given a generated directory it also writes `wsts-host.md` and `wsts-host.json` there |
 | `fprime-wsts report [DIR] [--json]` | Print a generated deployment's fidelity report, and the host check of this machine if `generate` or `check-host` left one |
-| `fprime-wsts scaffold <Component> --output DIR [--project DIR] [--name NAME]` | Start a mirror surrogate for a flight component |
+| `fprime-wsts scaffold <Component> [--project DIR] [--name NAME] [--output DIR] [--manifest FILE] [--kind KIND]` | Write a [surrogate with the driver's own ports](user-guide/surrogates.md#drivers-with-ports-of-their-own). In a simulation project it goes to `Surrogates/`, into the build and into the manifest (`--manifest` where there are several). `--kind`: `i2c`, `spi`, `bytestream`, `gpio`, `timer` or `other`, when the guess is wrong |
 | `fprime-wsts new-model <Name> --kind i2c\|spi\|bytestream\|gpio\|register\|packet [--endpoint E] [--address A\|any] [--python] [--project DIR] [--manifest FILE] [--namespace NS] [--json]` | Start a [device model](user-guide/device-models.md#start-one-with-new-model) that builds and answers from the first run, with TODOs where the device's behaviour goes. C++: `Models/<Name>.hpp` and `.cpp` in the simulation project (default: the current directory), added to `Models/CMakeLists.txt` (made, or added to when `new-model` made it), and `library.cmake` when there is none. `--python`: `pymodels/<name>.py`, which defines `serve(sim)`. The model is named in the manifest (`--manifest`, else the project's one deployment manifest) under `models` with `cmake.depends: [Models]`, or under `run.models`, edited as text so its comments stay; what cannot be placed is printed to add by hand. Its name there is the class name with a lowercase first letter. An I2C or packet model is at `address: any` unless `--address` says (for a packet model a SpaceWire logical address, 0x20 to 0xff). Never overwrites a file |
 
 Errors the user can fix are printed as `fprime-wsts: error: …` with exit code 2.
@@ -29,7 +29,7 @@ Errors the user can fix are printed as `fprime-wsts: error: …` with exit code 
 A command given a path in a simulation project that pins the toolkit (a `lib/fprime-wsts`
 in the directory of the path or one above it) is run by that toolkit when it is not the
 one running: `generate`, `check-host`, `build`, `report`, `run`, `bench`, `status`, `ctl`,
-`flight`, `scaffold` (by `--output`) and `new-model` (by `--project`). It runs in the same Python environment with the pinned
+`flight`, `scaffold` (by `--output` or `--project`) and `new-model` (by `--project`). It runs in the same Python environment with the pinned
 `python/` first on the path, and says so on stderr. A `lib/fprime-wsts` that is not checked
 out is an error ([Simulation project](user-guide/simulation-project.md#the-toolkit-submodule)).
 
@@ -822,6 +822,10 @@ A `substitute` entry, or a catalog entry, may say how a surrogate differs in sha
   when the surrogate is queued or active. A queued or active surrogate that replaces an
   instance without a queue gets `queue size 10` and a warning if none is given.
   Attributes the surrogate's kind does not take are removed.
+
+- `bytestream_endpoint`, `gpio_endpoint`, `i2c_endpoint` and `spi_endpoint` (`true`) say what the surrogate's endpoint
+  carries, when its ports have names of their own and do not tell. Models, simulators and links of that kind
+  may then use it. On an SPI endpoint, `<endpoint>_<n>` is chip *n* of a driver that selects chips itself.
 
 In a catalog, `ports` applies whatever is replaced and `ports_for: {<component>: {...}}`
 to one replaced component.

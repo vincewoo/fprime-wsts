@@ -40,7 +40,8 @@ topology `.cpp`) and its `Main.cpp`:
       Keep it real, so the GDS connects as in flight. One that is not a socket (a radio
       UART) is substituted, and a `ground_relay` carries it to the GDS.
 - [ ] **Project drivers.** Components of your project that reach hardware through ports of
-      their own. Decide per driver (see the chart below).
+      their own. `init` lists a [`scaffold` command](surrogates.md#drivers-with-ports-of-their-own) for each one it
+      finds. Decide per driver (see the chart below).
 - [ ] **Pins that switch power.** A GPIO output that turns a sensor, an instrument or another
       computer on and off can do the same in the simulation ([Switched power](power.md)).
 - [ ] **A register interface component.** A component that FPGA or SoC drivers read and
@@ -70,7 +71,7 @@ flowchart TD
   q3{"Should its commands, events,<br/>telemetry stay in the dictionary?"}
   a0["Nothing to do:<br/>replaced automatically"]:::toolkit
   a1["substitute with<br/>Wsts.SimRegister +<br/>a register model"]:::toolkit
-  a2["Project surrogate for the<br/>driver + a device model"]:::user
+  a2["Surrogate for the driver<br/>(fprime-wsts scaffold)<br/>+ a device model"]:::user
   a3["Surrogate for the whole<br/>device manager"]:::user
   a4["Mirror surrogate<br/>(fprime-wsts scaffold)"]:::user
 

@@ -60,6 +60,7 @@ register_fprime_module(
         "${CMAKE_CURRENT_LIST_DIR}/LinkTiming.hpp"
         "${CMAKE_CURRENT_LIST_DIR}/GroundRelay.hpp"
         "${CMAKE_CURRENT_LIST_DIR}/MainLoop.hpp"
+        "${CMAKE_CURRENT_LIST_DIR}/Completions.hpp"
         "${CMAKE_CURRENT_LIST_DIR}/Runtime.hpp"
     DEPENDS
         Threads::Threads

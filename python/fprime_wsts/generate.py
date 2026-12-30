@@ -88,6 +88,9 @@ class PlannedSubstitution:
     bytestream_endpoint: bool = False
     # The surrogate serves a GPIO endpoint through ports of another shape (`gpio_endpoint`)
     gpio_endpoint: bool = False
+    # The surrogate serves an I2C or SPI bus through ports of another shape (`i2c_endpoint`, `spi_endpoint`)
+    i2c_endpoint: bool = False
+    spi_endpoint: bool = False
 
     @property
     def is_register_endpoint(self) -> bool:
@@ -281,7 +284,8 @@ def _check_tick_sources(plan: Plan, model: fpp.Model, framework: Optional[Path],
             f"{source} ({component}) cycles the flight rate groups (it drives {targets}) and is kept as it is. "
             "Unless that component produces ticks on a Linux host, the rate groups will never run: nothing "
             "scheduled executes and no telemetry is downlinked. Write a project surrogate for it that cycles "
-            "from the WSTS tick (docs/surrogate-guide.md, 'A project timer'), and name it under 'substitute'."
+            "from the WSTS tick (docs/surrogate-guide.md, 'A project timer'), and name it under 'substitute'. "
+            f"Where a main loop runs without an operating system, `fprime-wsts scaffold {component}` writes it."
         )
         plan.fidelity_notes.append(
             f"The flight rate groups are cycled by {source} ({component}), which is not simulated. If it depends on "
@@ -781,6 +785,7 @@ def make_plan(model: fpp.Model, manifest: Manifest, catalog: List[Surrogate], to
         entry_register = False
         entry_bytestream = False
         entry_gpio = False
+        entry_i2c = entry_spi = False
         kept = name in keep
 
         for entry in manifest.substitutions:
@@ -797,6 +802,7 @@ def make_plan(model: fpp.Model, manifest: Manifest, catalog: List[Surrogate], to
                 entry_register = entry.register_endpoint
                 entry_bytestream = entry.bytestream_endpoint
                 entry_gpio = entry.gpio_endpoint
+                entry_i2c, entry_spi = entry.i2c_endpoint, entry.spi_endpoint
                 reason = "manifest"
                 break
         if chosen is None and not kept and original.name in replaces:
@@ -826,7 +832,9 @@ def make_plan(model: fpp.Model, manifest: Manifest, catalog: List[Surrogate], to
                 candidates = ", ".join(s.name for s in fits) or "none"
                 raise WstsError(
                     f"instance {name} ({original.name}) cannot build on Linux [{restriction}] and no surrogate "
-                    f"is mapped to it. Add a 'substitute' entry to the manifest. Surrogates whose ports fit: {candidates}."
+                    f"is mapped to it. Add a 'substitute' entry to the manifest. Surrogates whose ports fit: {candidates}. "
+                    f"`fprime-wsts scaffold {original.name}` writes one with its ports "
+                    "(docs/user-guide/surrogates.md, 'Drivers with ports of their own')."
                 )
         if chosen is None:
             if original.name in ("Drv.TcpServer", "Drv.TcpClient"):
@@ -900,7 +908,7 @@ def make_plan(model: fpp.Model, manifest: Manifest, catalog: List[Surrogate], to
         plan.substitutions.append(PlannedSubstitution(
             instance, original, surrogate, chosen, endpoint if bind else "", options, reason, port_map, attributes, bind,
             roles, register_endpoint, entry_bytestream or chosen.bytestream_endpoint,
-            entry_gpio or chosen.gpio_endpoint))
+            entry_gpio or chosen.gpio_endpoint, entry_i2c or chosen.i2c_endpoint, entry_spi or chosen.spi_endpoint))
 
     # Base IDs for the WSTS instances: above everything the flight topology uses
     highest = 0
@@ -990,6 +998,16 @@ def make_plan(model: fpp.Model, manifest: Manifest, catalog: List[Surrogate], to
                 f"      with: {sub.surrogate.name}\n      endpoint: <name>"
             )
         endpoints[sub.endpoint] = sub.instance.name
+    # A driver that selects one of several chips itself: each may have a device, at "<endpoint>_<chip>"
+    # (Bus::spiTransfer). An endpoint of its own once the manifest puts a model there
+    chips: Dict[str, str] = {}
+    for sub in plan.substitutions:
+        if sub.bind and sub.spi_endpoint:
+            for spec in manifest.models:
+                if spec.kind == "spi" and spec.endpoint not in endpoints and re.fullmatch(
+                        re.escape(sub.endpoint) + r"_\d+", spec.endpoint):
+                    chips[spec.endpoint] = sub.instance.name
+    endpoints.update(chips)
     for spec in manifest.models:
         if spec.kind != "none" and spec.endpoint not in endpoints:
             message = (f"model '{spec.name}' attaches to endpoint '{spec.endpoint}', which no surrogate is bound to."
@@ -1145,9 +1163,7 @@ def make_plan(model: fpp.Model, manifest: Manifest, catalog: List[Surrogate], to
                             f"{no_endpoint_hint(device.endpoint)}")
     sims.plan_devices(
         plan.sim, model, manifest, topology,
-        {sub.endpoint: (sub.instance.name, "bytestream" if sub.bytestream_endpoint
-                                       else "gpio" if sub.gpio_endpoint
-                                       else sims.endpoint_kind(sub.surrogate.ports))
+        {sub.endpoint: (sub.instance.name, own_endpoint_kind(sub))
          for sub in plan.substitutions if sub.bind},
         {link.endpoint: link.end.link for link in plan.links},
     )
@@ -1168,6 +1184,7 @@ def make_plan(model: fpp.Model, manifest: Manifest, catalog: List[Surrogate], to
              if sub.bind and sub.surrogate.name != "Wsts.SimTick"}
     kinds.update({link.endpoint: "gpio" for link in plan.links if link.instance is None})
     kinds.update({name: "gpio" for name in manifest.gpio_endpoints if name not in kinds})
+    kinds.update({name: "spi" for name in chips})
     if manifest.power:
         plan.supplies = power.plan_supplies(manifest, plan.sim, kinds)
         plan.fidelity_notes += power.notes(plan.supplies, [
@@ -1176,7 +1193,7 @@ def make_plan(model: fpp.Model, manifest: Manifest, catalog: List[Surrogate], to
         # Every endpoint that carries traffic: the bound surrogates' (a tick source has none) and
         # the GPIO ends of links declared without an instance
         bus = sorted({sub.endpoint for sub in plan.substitutions if sub.bind and sub.surrogate.name != "Wsts.SimTick"}
-                     | {link.endpoint for link in plan.links if link.instance is None})
+                     | {link.endpoint for link in plan.links if link.instance is None} | set(chips))
         plan.sim_channels = sim_tlm.Plan(
             bus if manifest.telemetry["bus"] else [],
             sorted({name for link in plan.links for name in link.registered}) if manifest.telemetry["links"] else [],
@@ -1221,10 +1238,15 @@ def make_plan(model: fpp.Model, manifest: Manifest, catalog: List[Surrogate], to
     return plan
 
 
+def own_endpoint_kind(sub) -> str:
+    """What the manifest or the catalog says that a surrogate with ports of its own serves, or its ports do"""
+    return ("bytestream" if sub.bytestream_endpoint else "gpio" if sub.gpio_endpoint else "i2c" if sub.i2c_endpoint
+            else "spi" if sub.spi_endpoint else sims.endpoint_kind(sub.surrogate.ports))
+
+
 def substitution_endpoint_kind(sub) -> str:
     """What a bound surrogate's endpoint carries: bytestream, packet, i2c, spi, gpio, register, other"""
-    return ("register" if sub.is_register_endpoint else "bytestream" if sub.bytestream_endpoint
-            else "gpio" if sub.gpio_endpoint else sims.endpoint_kind(sub.surrogate.ports))
+    return "register" if sub.is_register_endpoint else own_endpoint_kind(sub)
 
 
 def own_enums(plan) -> Dict[str, List[str]]:
@@ -1722,7 +1744,7 @@ EXCLUDED_CHECK = """
     endforeach()"""
 
 HOST_MODULES = """
-# From `cmake.build_on_host` in the manifest: modules that restrict_platforms() keeps off a Linux
+# {origin}: modules that restrict_platforms() keeps off a Linux
 # host, and that this build adds anyway. F Prime's macro returns from the module's CMakeLists.txt;
 # here it does so for every module but these.
 set(WSTS_HOST_MODULES
@@ -1741,7 +1763,7 @@ macro(restrict_platforms)
         endif()
     endforeach()
     if (WSTS_RESTRICTED_ALLOWED)
-        message(STATUS "[WSTS] ${{WSTS_RESTRICTED_DIR}} is built on the host (cmake.build_on_host)")
+        message(STATUS "[WSTS] ${{WSTS_RESTRICTED_DIR}} is built on the host ({why})")
     else()
         _restrict_platforms(${{ARGN}})
     endif()
@@ -3009,6 +3031,12 @@ def render_report(report: dict) -> str:
                   "`restrict_platforms()` keeps these off a Linux host in flight's build. The simulated build adds "
                   "them (`cmake.build_on_host`), so whatever they need from the target's toolchain has to exist here.", ""]
         lines += [f"- `{module}`" for module in report["built_on_host"]]
+    if report.get("driver_types"):
+        lines += ["", "## Modules built for their ports and types alone", "",
+                  "Their driver is replaced, and other components use the ports or types that its FPP defines. The driver's "
+                  "own sources need the target and are left out.", ""]
+        lines += [f"- `{entry['module']}`" + (f": without {', '.join(f'`{f}`' for f in entry['without'])}" if entry["without"] else "")
+                  for entry in report["driver_types"]]
     if report.get("flight_cmake"):
         flight = report["flight_cmake"]
         lines += ["", "## Flight root CMakeLists.txt", "",
@@ -3932,6 +3960,27 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
 
     stub_dirs: List[Path] = list(dict.fromkeys(build_module(entry, "cmake.stub_variants") for entry in manifest.stub_variants))
     hosted_dirs: List[Path] = list(dict.fromkeys(build_module(entry, "cmake.build_on_host") for entry in manifest.build_on_host))
+    # ---- Replaced drivers whose modules are still built, for the ports and types of their FPP ----
+    # The driver's own sources stay out where they need the target: module directory -> those sources
+    types_only: Dict[Path, List[Path]] = {}
+    replaced_instances = {sub.instance.name for sub in plan.substitutions}
+    as_in_flight = {model.instances[name].component for name in topology.instances if name not in replaced_instances}
+    for directory in module_dirs:
+        if directory in hosted_dirs or not any(sub.original.file.parent == directory for sub in plan.substitutions):
+            continue
+        commands = flight_cmake.read_commands((directory / "CMakeLists.txt").read_text(errors="replace"))
+        sources = list(dict.fromkeys(f for c in commands if c.name not in hostcheck.UNIT_TEST_COMMANDS and not flight_cmake.off_host(c)
+                                     for f in flight_cmake.named_sources(c, directory) if f.is_file()))
+        if any(component.file.parent == directory and name in as_in_flight for name, component in model.components.items()):
+            continue  # another component of the module runs as in flight
+        if _restricted_from_host(next(sub.original for sub in plan.substitutions if sub.original.file.parent == directory), roots):
+            types_only[directory] = sources
+        else:
+            needing = [f for f in sources if hostcheck.for_microcontroller(f)]
+            if needing:
+                types_only[directory] = needing
+    unrestricted_dirs = [d for d in types_only if _restricted_from_host(
+        next(sub.original for sub in plan.substitutions if sub.original.file.parent == d), roots)]
     name_roots = [settings.framework_path, *settings.library_locations, project_root, *sim_roots]
     module_flags: Dict[Path, Tuple[str, List[str]]] = {}  # module directory -> (its target, flags)
     for entry, flags in manifest.cxx_flags.items():
@@ -3946,7 +3995,7 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
     for directory in order.roots:
         trees[project_root].directories.setdefault(directory, project_root / "CMakeLists.txt")
         flight_cmake.read_tree(directory / "CMakeLists.txt", stub_dirs, excluded, trees[project_root], set_variables,
-                               hosted=hosted_dirs)
+                               hosted=[*hosted_dirs, *unrestricted_dirs])
     unread_roots: List[str] = []
     for library in library_paths:
         start = next((f for f in (library / "library.cmake", library / f"{library.name}.cmake") if f.is_file()), None)
@@ -4072,6 +4121,10 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
     if on_samd21:
         standin_files.update(samd.headers(samd.scan(
             [top_dir, deployment_dir, *module_dirs, *(f.parent for f in top_fpp)], [*topology_sources])))
+    # A project with drivers of its own hands them the device's peripherals by name
+    standin_files.update(samd.device_headers(
+        [top_dir, deployment_dir, *module_dirs, *(f.parent for f in top_fpp), *(sub.original.file.parent for sub in plan.substitutions)],
+        [*topology_sources]))
     for relative, text in standin_files.items():
         target = output / STANDIN_DIR / relative
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -4256,9 +4309,12 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
     if flight_root.autocoders:
         redirect += ["", "# Carried over from the flight project's CMakeLists.txt: autocoders of its libraries",
                      *flight_root.autocoders]
-    if hosted_dirs:
+    if hosted_dirs or unrestricted_dirs:
         redirect += HOST_MODULES.format(
-            modules="\n".join(f"    {cmake_file(d)}" for d in hosted_dirs)).rstrip("\n").split("\n")
+            origin="From `cmake.build_on_host` in the manifest" if hosted_dirs else "Drivers that are replaced, and whose FPP others use",
+            why="cmake.build_on_host" if not unrestricted_dirs else "for its ports and types" if not hosted_dirs
+            else "cmake.build_on_host, or for its ports and types",
+            modules="\n".join(f"    {cmake_file(d)}" for d in [*hosted_dirs, *unrestricted_dirs])).rstrip("\n").split("\n")
     if replaced or deferred_modules or skipped_dirs or stub_dirs:
         redirect += REDIRECT_TEMPLATE.format(
             originals="\n".join(f'    "${{CMAKE_CURRENT_LIST_DIR}}/{rel(m.original)}"' for m in replaced.values()),
@@ -4273,11 +4329,11 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
             stub_check=STUB_CHECK if stub_dirs else "",
             duplicate_check=DUPLICATE_CHECK,
         ).rstrip("\n").split("\n")
-    elif includes["early"] or hosted_dirs:
+    elif includes["early"] or hosted_dirs or unrestricted_dirs:
         redirect.append("fprime_setup_included_code()")
     elif flight_root.autocoders:
         redirect.append("fprime_setup_included_code()")
-    own_setup = bool(replaced or deferred_modules or skipped_dirs or stub_dirs or includes["early"] or hosted_dirs
+    own_setup = bool(replaced or deferred_modules or skipped_dirs or stub_dirs or includes["early"] or hosted_dirs or unrestricted_dirs
                      or flight_root.autocoders)
     if flight_root.defines_late:
         redirect += [
@@ -4328,6 +4384,22 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
                 f'    message(FATAL_ERROR "[WSTS] cmake.cxx_flags in the manifest names {_rel(directory, project_root)}, and the '
                 f'build has no target {target} for it. If the module registers under another name, set its flags with '
                 'target_compile_options() in a file named under cmake.include.")',
+                "endif()",
+            ]
+    if types_only:
+        after_modules += [
+            "",
+            "# Modules of replaced drivers, built for the ports and types that their FPP defines: without the",
+            "# driver's own sources, which need the target",
+        ]
+        for directory, sources in types_only.items():
+            target = module_name(directory, name_roots)
+            after_modules += [
+                f"if (TARGET {target})",
+                f"    get_target_property(WSTS_SOURCES {target} SOURCES)",
+                *[f'    list(FILTER WSTS_SOURCES EXCLUDE REGEX "(^|/){re.escape(f.relative_to(directory).as_posix() if directory in f.parents else f.name)}$")'.replace("\\", "\\\\")
+                  for f in sources],
+                f'    set_target_properties({target} PROPERTIES SOURCES "${{WSTS_SOURCES}}")',
                 "endif()",
             ]
     if standin_modules:
@@ -4499,6 +4571,8 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
             "file": rel(flight_root.file), "carried_over": flight_root.carried, "not_carried_over": flight_root.not_carried}
     if skipped_dirs:
         report["excluded_modules"] = [rel(d) for d in skipped_dirs]
+    if types_only:
+        report["driver_types"] = [{"module": rel(d), "without": [f.name for f in sources]} for d, sources in types_only.items()]
     if hosted_dirs:
         report["built_on_host"] = [rel(d) for d in hosted_dirs]
     # ---- Code that waits on the host: what may keep stepped time from working ----
@@ -4596,6 +4670,7 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
     ]
     scanned: Dict[str, dict] = {"libraries": {}, "packages": {}}
     search: Dict[str, List[str]] = {"include_directories": [], "link_directories": []}
+    left_out = {f for sources in types_only.values() for f in sources}
     host_sources: List[Tuple[Path, str, str]] = [(s, "/".join(p for p in (deployment_path, top_name) if p), "") for s in topology_sources]
     host_sources += [(s, deployment_path, "") for s in main_sources]
     extra = flight_cmake.BuildTree()
@@ -4603,7 +4678,8 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
         flight_cmake.read_tree(file, stub_dirs, excluded, extra, hosted=hosted_dirs)
     for tree, module_of in [*[(t, lambda f: shown_module(f.parent)) for t in trees.values()],
                             (extra, lambda f: f"{f.name} (the simulation's CMake)")]:
-        host_sources += hostcheck.module_sources(tree, module_of) if tree is not extra else []
+        host_sources += [entry for entry in hostcheck.module_sources(tree, module_of) if entry[0].resolve() not in left_out] \
+            if tree is not extra else []
         found = hostcheck.scan_cmake(tree, module_of, rel)
         for name, needs in found["libraries"].items():
             scanned["libraries"].setdefault(name, []).extend(needs)
@@ -4639,7 +4715,8 @@ def _generate(project_root: Path, settings: fpp.ProjectSettings, manifest: Manif
         "modules": module_list,
         "system_headers": hostcheck.scan_headers(host_sources, index, lambda path: owner(path) in followed, defined, rel,
                                                  assembly,
-                                                 {name for tree in trees.values() for name in hostcheck.generated_headers(tree)}),
+                                                 {name for tree in trees.values() for name in hostcheck.generated_headers(tree)}
+                                                 | set(standin_files)),
         "libraries": scanned["libraries"],
         "packages": scanned["packages"],
         "sdk_paths": [

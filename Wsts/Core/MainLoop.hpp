@@ -9,13 +9,15 @@
 //
 // What arrives from outside (bytes, edges of a pin) must not run flight code on a thread of the
 // simulation beside that loop: a surrogate hands it over with post(), and the loop's thread takes it at
-// the next tick, as an interrupt handler would.
+// the next tick, as an interrupt handler would. A component of the simulation with a thread of its own
+// (Wsts.SimControl) calls flight code only within an Aside.
 // ======================================================================
 #ifndef WSTS_CORE_MAIN_LOOP_HPP
 #define WSTS_CORE_MAIN_LOOP_HPP
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -49,6 +51,22 @@ class MainLoop {
     //! A pass has found something to do
     void worked() { m_idle = 0; }
 
+    //! For a thread of the simulation that calls flight code itself (events, telemetry, a command's
+    //! response): the constructor waits until the loop sleeps, and the loop does not take its next tick
+    //! before the destructor. Such flight software has nothing that keeps two threads apart: on the target
+    //! it masks interrupts. Does nothing where no main loop runs, and in stepped time, where threads
+    //! take turns
+    class Aside {
+      public:
+        Aside();
+        ~Aside();
+        Aside(const Aside&) = delete;
+        Aside& operator=(const Aside&) = delete;
+
+      private:
+        bool m_held = false;
+    };
+
     //! For the signals that end a run (SIGINT, SIGTERM), where flight software handles none itself: a
     //! microcontroller's program ends when the power does
     static void endOnSignals();
@@ -68,6 +86,9 @@ class MainLoop {
     unsigned m_idle = 0;
     std::mutex m_mutex;
     std::vector<Work> m_posted;
+    std::mutex m_flightMutex;
+    std::condition_variable m_flightFree;
+    bool m_inFlight = false;  //!< flight software's code is being run, by the loop or by an Aside
 };
 
 }  // namespace Wsts

@@ -887,7 +887,7 @@ A general-purpose surrogate has no events or telemetry of its own, so when it re
 driver that does, those entries disappear from the simulated dictionary. The report lists
 them. Where that matters, use a *mirror surrogate*: `fprime-wsts scaffold <Component>`
 copies the component's model under a new name, giving a surrogate with identical ports
-and dictionary entries.
+and dictionary entries, and writes its C++.
 
 ## Record and replay
 

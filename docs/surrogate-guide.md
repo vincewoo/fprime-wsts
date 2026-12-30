@@ -678,7 +678,10 @@ Wsts::Bus::get().bindByteStream(m_endpoint, [this](const Wsts::Bytes& data) {
 });
 ```
 
-`post()` runs it on the main loop's thread at the next tick. `Wsts.SimByteStream` and `Wsts.SimGpio` do this by
+`post()` runs it on the main loop's thread at the next tick. `Wsts::Completions` and `Wsts::ReceivedBytes`
+(`Wsts/Core/Completions.hpp`) keep the outcome of transfers and the bytes received until flight software asks the
+driver for them; the surrogates that [`scaffold`](user-guide/surrogates.md#drivers-with-ports-of-their-own) writes use
+them. `Wsts.SimByteStream` and `Wsts.SimGpio` do this by
 themselves, and I2C, SPI and register accesses are answered within the call.
 `Wsts/Samd21/SimSamdRtc` and `SimSamdUsart` are complete examples.
 
@@ -955,10 +958,13 @@ fprime-wsts scaffold Drv.LinuxGpioDriver --project examples/mission --output exa
 ```
 
 This copies the component's model, with its included event and telemetry definitions,
-under a new name, and writes the build file, a catalog entry and a README with the
-remaining steps (`fprime-util impl` for the implementation templates, then the binding
-hook and bus calls). The scaffold does not write the C++ implementation. A model copied
+under a new name, and writes the C++, the build file, a catalog entry and a README with what is left to
+check. In a simulation project without `--output`, it also adds the surrogate to the build and to the manifest
+([Drivers with ports of their own](user-guide/surrogates.md#drivers-with-ports-of-their-own)). A model copied
 into a different module keeps its names as written, so names relative to the old module
 must be qualified (`import Gpio` becomes `import Drv.Gpio`); fpp-check reports them.
-`examples/mission-sim/Surrogates/SimLinuxGpio` is the finished result of the command
-above.
+`examples/mission-sim/Surrogates/SimLinuxGpio` is a finished one, with its events.
+
+A driver that selects one of several chips on a bus itself calls
+`Bus::spiTransfer(endpoint, chip, write, read)`: chip 2 of `boardSpi` is then the device at the endpoint
+`boardSpi_2`, or the one at `boardSpi` when there is none. A model or a fault may name either.

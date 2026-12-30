@@ -34,6 +34,8 @@ def test_tests_run_themselves():
     assert affected.affected(["tests/e2e-ref/test_ref.py"]) == ["release-ref"]
     assert affected.affected(["tests/e2e-zephyr/test_zephyr.py"]) == ["release-zephyr"]
     assert affected.affected(["tests/e2e-samd/test_samd.py"]) == ["release-samd"]
+    assert affected.affected(["tests/release/samd-own-drivers.sh", "tests/e2e-samd-own/conftest.py"]) == ["release-samd"]
+    assert affected.affected(["tests/release/own-shapes/OwnShapes.fpp"]) == ["python", "release-samd"]
     assert affected.affected(["Wsts/Core/test/ut/BusTest.cpp"]) == ["core", "release-core"]
 
 

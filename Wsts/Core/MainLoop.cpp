@@ -54,6 +54,11 @@ void MainLoop::start(std::uint64_t periodNs, Work interrupt) {
     m_next = std::chrono::steady_clock::now();
     Control::get().setTickPeriod(periodNs);
     endOnSignals();
+    {
+        // Topology code goes on after this, up to the loop's first wait
+        std::lock_guard<std::mutex> lock(m_flightMutex);
+        m_inFlight = true;
+    }
     m_active.store(true);
 }
 
@@ -64,6 +69,29 @@ bool MainLoop::post(Work work) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_posted.push_back(std::move(work));
     return true;
+}
+
+MainLoop::Aside::Aside() {
+    MainLoop& loop = MainLoop::get();
+    if (!loop.active() || Control::get().stepped()) {
+        return;
+    }
+    std::unique_lock<std::mutex> lock(loop.m_flightMutex);
+    loop.m_flightFree.wait(lock, [&loop]() { return !loop.m_inFlight; });
+    loop.m_inFlight = true;
+    m_held = true;
+}
+
+MainLoop::Aside::~Aside() {
+    if (!m_held) {
+        return;
+    }
+    MainLoop& loop = MainLoop::get();
+    {
+        std::lock_guard<std::mutex> lock(loop.m_flightMutex);
+        loop.m_inFlight = false;
+    }
+    loop.m_flightFree.notify_all();
 }
 
 void MainLoop::wait() {
@@ -89,6 +117,11 @@ void MainLoop::take() {
         m_tick.reset();
         control.finishTick();
     }
+    {
+        std::lock_guard<std::mutex> lock(m_flightMutex);
+        m_inFlight = false;
+    }
+    m_flightFree.notify_all();
     static const std::atomic<bool> never{false};
     for (;;) {
         if (ended()) {
@@ -98,6 +131,11 @@ void MainLoop::take() {
             break;
         }
         control.onIdle();
+    }
+    {
+        std::unique_lock<std::mutex> lock(m_flightMutex);
+        m_flightFree.wait(lock, [this]() { return !m_inFlight; });
+        m_inFlight = true;
     }
     m_tick.reset(new Activity::Scope());
     control.onTick();

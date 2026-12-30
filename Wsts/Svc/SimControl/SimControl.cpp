@@ -4,6 +4,8 @@
 // ======================================================================
 #include <Wsts/Svc/SimControl/SimControl.hpp>
 
+#include <Wsts/Core/MainLoop.hpp>
+
 namespace Wsts {
 
 namespace {
@@ -46,6 +48,7 @@ void SimControl::wstsBind(const char* endpoint, const char* options) {
 
 void SimControl::tickNotify_internalInterfaceHandler() {
     m_notifyPending.store(false);
+    const MainLoop::Aside aside;  // flight software without an operating system knows no other thread
     this->drainEvents();
     const auto now = std::chrono::steady_clock::now();
     if (Control::get().stepped()) {
@@ -194,6 +197,7 @@ void SimControl::drainEvents() {
 void SimControl::run(FwOpcodeType opCode, U32 cmdSeq, const JsonObj& action) {
     std::string error;
     const bool ok = Control::get().exec(action, error);
+    const MainLoop::Aside aside;
     // Report the outcome before the command response so the two arrive in order
     this->drainEvents();
     this->publishTelemetry();

@@ -326,6 +326,9 @@ class Bus {
     int byteStreamSend(const std::string& endpoint, const Bytes& data);
     int i2cTransact(const std::string& endpoint, std::uint32_t addr, const Bytes& write, Bytes& read);
     int spiTransfer(const std::string& endpoint, const Bytes& write, Bytes& read);
+    //! For a driver that selects one of several chips itself: with the device at "<endpoint>_<chip>" where there
+    //! is one, else with the device of the endpoint
+    int spiTransfer(const std::string& endpoint, std::uint32_t chip, const Bytes& write, Bytes& read);
     int gpioWrite(const std::string& endpoint, bool level);
     int gpioRead(const std::string& endpoint, bool& level);
     //! Flight software reads `width` bytes (4 or 8) of the register block on an endpoint.

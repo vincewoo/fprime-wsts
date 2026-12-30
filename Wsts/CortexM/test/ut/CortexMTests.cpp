@@ -9,6 +9,7 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
 #include <csignal>
 #include <cstdint>
@@ -141,6 +142,36 @@ TEST(Loop, DoesWhatIsPostedOnItsOwnThreadInTheNextTick) {
     MainLoop::get().wait();
     EXPECT_EQ(ran, std::this_thread::get_id());
     EXPECT_EQ(atInterrupt, before) << "before the timer's interrupt";
+}
+
+TEST(Loop, IsNotRunningFlightCodeWhileAnotherThreadIs) {
+    MainLoop& loop = MainLoop::get();
+    std::atomic<bool> inLoop{true}, quit{false}, done{false};
+    std::atomic<unsigned> asides{0}, together{0};
+    std::thread other([&]() {
+        while (!quit.load()) {
+            const MainLoop::Aside aside;
+            together += inLoop.load() ? 1 : 0;
+            std::this_thread::sleep_for(std::chrono::microseconds(300));
+            together += inLoop.load() ? 1 : 0;
+            asides++;
+        }
+        done.store(true);
+    });
+    for (int i = 0; i < 100; i++) {
+        inLoop.store(false);
+        loop.wait();
+        inLoop.store(true);
+        std::this_thread::sleep_for(std::chrono::microseconds(300));
+    }
+    inLoop.store(false);
+    quit.store(true);
+    while (!done.load()) {
+        loop.wait();
+    }
+    other.join();
+    EXPECT_GT(asides.load(), 0u);
+    EXPECT_EQ(together.load(), 0u);
 }
 
 TEST(Loop, ThatSleepsIsNotMadeToWaitForPolling) {
