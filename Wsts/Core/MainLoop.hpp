@@ -11,6 +11,10 @@
 // simulation beside that loop: a surrogate hands it over with post(), and the loop's thread takes it at
 // the next tick, as an interrupt handler would. A component of the simulation with a thread of its own
 // (Wsts.SimControl) calls flight code only within an Aside.
+//
+// A pass may take time (Processor.hpp, or a fault that slows the loop). A tick that comes before it ends is taken
+// all the same: its interrupt is seen by the timer's handler, and the loop goes on at once when it would have
+// slept. Of several such ticks, all but the last are lost to the loop.
 // ======================================================================
 #ifndef WSTS_CORE_MAIN_LOOP_HPP
 #define WSTS_CORE_MAIN_LOOP_HPP
@@ -33,6 +37,9 @@ class MainLoop {
     using Work = std::function<void()>;
 
     static MainLoop& get();
+
+    //! What the fault `slow` knows the loop by: "task:main_loop"
+    static constexpr const char* TASK = "main_loop";
 
     //! The timer runs: from now on wait() takes a tick each time, `periodNs` apart, and calls
     //! `interrupt` in it. What starts a timer has called Control::registerTickSource() before
@@ -75,7 +82,7 @@ class MainLoop {
 
   private:
     MainLoop() = default;
-    void take();
+    void take(bool polled);
     void sleep(std::vector<Work>& posted);
 
     std::atomic<bool> m_active{false};

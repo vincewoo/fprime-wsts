@@ -400,7 +400,7 @@ def render_traffic(traffic: dict) -> List[str]:
 
 def cmd_status(args: argparse.Namespace) -> int:
     """Where a running simulation is: tick, run state, faults, bus counters"""
-    from .runner import describe_memory
+    from .runner import describe_chip
 
     found = _bridges(Path(args.directory), args.element)
     down = _down(Path(args.directory), found)
@@ -442,7 +442,7 @@ def cmd_status(args: argparse.Namespace) -> int:
               + f"; recording: {'yes' if status.get('recording') else 'no'}")
         if status.get("power"):
             print("  power: " + ", ".join(f"{supply} {state}" for supply, state in status["power"].items()))
-        for line in describe_memory(status):
+        for line in describe_chip(status):
             print(f"  {line}")
         for link, line in status.get("link_traffic", {}).items():
             if "busy_us" in line:

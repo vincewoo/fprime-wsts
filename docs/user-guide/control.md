@@ -230,7 +230,8 @@ sim.fault_set("task:*", "slow", arg=500, ticks=200)       # every flight task: 0
 ```
 
 `task:<name>` is an active component's task, by the name of its instance; an unknown name is
-refused with the names there are. `arg` is the processor time each message the task takes costs,
+refused with the names there are. `task:main_loop` is the main loop of a deployment without an operating system
+([Processor speed of a microcontroller](processor.md)). `arg` is the processor time each message the task takes costs,
 in microseconds, before it is handled. `count` counts messages. On a system the target is
 `<element>.task:<name>`, and a system scenario gives the element beside it:
 

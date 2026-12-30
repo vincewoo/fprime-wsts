@@ -100,7 +100,7 @@ Supplies that are switched during a run. A device without power does not answer,
 - `SensorLink.uart.BytesRecv`
 - `SensorLink.uart.BytesSent`
 
-**Added (WSTS):** 100
+**Added (WSTS):** 101
 - `Cdh.wstsControl.FAULT_CLEAR`
 - `Cdh.wstsControl.FAULT_SET`
 - `Cdh.wstsControl.FILE_CORRUPT`
@@ -138,6 +138,7 @@ Supplies that are switched during a run. A device without power does not answer,
 - `Cdh.wstsControl.FaultTriggered`
 - `Cdh.wstsControl.FaultsCleared`
 - `Cdh.wstsControl.Injected`
+- `Cdh.wstsControl.MainLoopLate`
 - `Cdh.wstsControl.MemoryLow`
 - `Cdh.wstsControl.MemoryOverflow`
 - `Cdh.wstsControl.RecordStarted`

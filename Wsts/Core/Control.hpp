@@ -147,6 +147,7 @@ struct SimEvent {
         POWER,       //!< a supply was switched on (a = 1) or off (Power.hpp)
         MEMORY_LOW,       //!< a bytes of the chip's memory are left, of b (Memory.hpp)
         MEMORY_OVERFLOW,  //!< ... or it takes a bytes more than the b there are
+        LATE_PASS,        //!< a pass of the main loop took a us, a tick is b (Processor.hpp)
     };
     Code code = LOG;
     std::string endpoint;
@@ -466,6 +467,8 @@ class Control : public BusObserver {
     [[noreturn]] void endNow(int code, bool keepDevices = false);
     //! Little is left of the chip's memory, or it has run out (Memory::tell)
     void onMemory(bool overflow, const std::string& calls, std::uint32_t bytes, std::uint32_t total);
+    //! A pass of the main loop was longer than a tick, for the first time (Processor::tell)
+    void onLatePass(const std::string& what, std::uint32_t us, std::uint32_t periodUs);
     //! It is to reboot once the tick is finished
     bool rebootRequested() const { return m_reboot.load(); }
     //! Write out what the devices hold, for the next boot (Model::save). Once in a process

@@ -171,6 +171,9 @@ void SimControl::drainEvents() {
             case SimEvent::MEMORY_OVERFLOW:
                 this->log_WARNING_HI_MemoryOverflow(event.a, event.b, text);
                 break;
+            case SimEvent::LATE_PASS:
+                this->log_WARNING_HI_MainLoopLate(event.a, event.b, text);
+                break;
             case SimEvent::SCENARIO_LOADED:
                 this->log_ACTIVITY_HI_ScenarioLoaded(text, event.a);
                 break;

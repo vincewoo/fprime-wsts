@@ -552,6 +552,7 @@
         "Cdh.wstsControl.FaultTriggered",
         "Cdh.wstsControl.FaultsCleared",
         "Cdh.wstsControl.Injected",
+        "Cdh.wstsControl.MainLoopLate",
         "Cdh.wstsControl.MemoryLow",
         "Cdh.wstsControl.MemoryOverflow",
         "Cdh.wstsControl.RecordStarted",

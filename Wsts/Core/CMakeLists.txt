@@ -34,6 +34,7 @@ register_fprime_module(
         "${CMAKE_CURRENT_LIST_DIR}/GroundRelay.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/MainLoop.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/Memory.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/Processor.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/Runtime.cpp"
     HEADERS
         "${CMAKE_CURRENT_LIST_DIR}/Activity.hpp"
@@ -62,6 +63,7 @@ register_fprime_module(
         "${CMAKE_CURRENT_LIST_DIR}/GroundRelay.hpp"
         "${CMAKE_CURRENT_LIST_DIR}/MainLoop.hpp"
         "${CMAKE_CURRENT_LIST_DIR}/Memory.hpp"
+        "${CMAKE_CURRENT_LIST_DIR}/Processor.hpp"
         "${CMAKE_CURRENT_LIST_DIR}/Completions.hpp"
         "${CMAKE_CURRENT_LIST_DIR}/Runtime.hpp"
     DEPENDS
@@ -77,6 +79,12 @@ target_include_directories(Wsts_Core PUBLIC "${CMAKE_CURRENT_LIST_DIR}/../..")
 # multiply-add: signals give the same values on every machine, and in Python
 if(NOT CMAKE_BUILD_TYPE AND NOT BUILD_TESTING)
     target_compile_options(Wsts_Core PRIVATE -O2 -ffp-contract=off)
+endif()
+
+# With `cpu` in the manifest every basic block of flight code calls Processor.cpp. That must not call itself, and
+# nothing here counts: left out, it does not slow the simulation down either
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(Wsts_Core PRIVATE -fno-sanitize-coverage=trace-pc)
 endif()
 
 register_fprime_ut(

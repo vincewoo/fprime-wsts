@@ -28,6 +28,7 @@
 #include <Wsts/Core/Link.hpp>
 #include <Wsts/Core/LinkRegistry.hpp>
 #include <Wsts/Core/Memory.hpp>
+#include <Wsts/Core/Processor.hpp>
 #include <Wsts/Core/Power.hpp>
 
 namespace Wsts {
@@ -290,6 +291,7 @@ class Bridge::Client : public std::enable_shared_from_this<Bridge::Client> {
             GroundRelay::status(response);
             Power::get().addTo(response);
             Memory::get().addTo(response);
+            Processor::get().addTo(response);
         } else if (op == "bus_stats") {
             // Flat, as every bridge message is: bus.<endpoint>.<counter> and
             // bus.<endpoint>.at.<address>.<counter> (fprime_wsts.bridge.bus_traffic nests them)

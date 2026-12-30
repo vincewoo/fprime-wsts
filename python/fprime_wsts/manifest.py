@@ -494,6 +494,8 @@ class Manifest:
     telemetry: Dict[str, bool] = field(default_factory=lambda: {key: True for key in TELEMETRY_KEYS})
     # The memory of the chip (`memory`, docs/user-guide/memory.md): the program built for it, and what to do as it runs out
     memory: dict = field(default_factory=dict)
+    # The speed of the chip (`cpu`, docs/user-guide/processor.md): what an ordinary tick takes, or its clock
+    cpu: dict = field(default_factory=dict)
     # Flight names that must exist (`requires`): a miss is an error, where other missing flight
     # names only drop what depends on them
     requires: List[Requirement] = field(default_factory=list)
@@ -528,7 +530,7 @@ KNOWN_KEYS = {
     "project", "deployment", "topology", "topology_dir", "output", "substitute", "keep", "models", "control", "bridge", "tick_hz",
     "catalogs", "sources", "main", "cmake", "libraries", "fpp_exclude", "defines", "simulators", "devices",
     "clocks", "run", "host", "setup", "time", "shims", "files", "ids", "gpio_endpoints", "telemetry", "dynamics",
-    "ground_relay", "requires", "reboot", "power", "memory",
+    "ground_relay", "requires", "reboot", "power", "memory", "cpu",
 }
 #: Operating system APIs the toolkit implements for project code that calls them (`shims`)
 SHIMS = {"cortex-m": "Wsts/CortexM", "vxworks": "Wsts/VxWorks", "zephyr": "Wsts/Zephyr"}
@@ -548,6 +550,8 @@ MAX_BOOT_MS = 24 * 3600 * 1000
 MEMORY_KEYS = {"elf", "ram", "warn_below", "on_overflow", "interrupt_levels"}
 MEMORY_ON_OVERFLOW = ("stop", "report", "reset")
 DEFAULT_WARN_BELOW = 1024
+#: Keys of `cpu` (docs/user-guide/processor.md)
+CPU_KEYS = {"tick_us", "mhz", "scale"}
 #: Keys of an entry of `power` (docs/user-guide/power.md)
 POWER_KEYS = {"name", "switch", "on_when", "settle_ms", "devices", "unpowered"}
 POWER_LEVELS = ("high", "low")
@@ -557,7 +561,7 @@ GROUND_RELAY_KEYS = {"endpoint", "backlog", "model", "uplink_bps", "downlink_bps
 #: Keys of `ground_relay.passes` given as a mapping: a periodic schedule, in seconds of simulated time
 GROUND_PASS_KEYS = {"period", "duration", "offset"}
 #: Groups of telemetry the generator writes for a deployment (model_tlm.py, sim_tlm.py)
-TELEMETRY_KEYS = {"models", "bus", "timing", "links", "memory"}
+TELEMETRY_KEYS = {"models", "bus", "timing", "links", "memory", "cpu"}
 #: How a manifest may write the two ways simulated time advances, and how the report does
 TIME_MODES = {"realtime": "real-time", "real-time": "real-time", "stepped": "stepped"}
 SETUP_KEYS = {"code", "headers"}
@@ -691,6 +695,29 @@ def _memory(data: dict, where: str) -> dict:
     if result["on_overflow"] not in MEMORY_ON_OVERFLOW:
         raise WstsError(f"{where}: memory.on_overflow must be 'stop' (the run ends and says where), 'report' or 'reset' "
                         f"(the simulated computer), not '{section['on_overflow']}'")
+    return result
+
+
+def _cpu(data: dict, where: str) -> dict:
+    """The `cpu` section, checked, with the default written out"""
+    section = data.get("cpu")
+    if section is None:
+        return {}
+    unknown = set(section) - CPU_KEYS if isinstance(section, dict) else {"(not a mapping)"}
+    if unknown:
+        raise WstsError(f"{where}: cpu: unknown key(s): {unknown_keys(unknown, CPU_KEYS)}")
+    if ("tick_us" in section) == ("mhz" in section):
+        raise WstsError(f"{where}: cpu needs either tick_us, the microseconds that an ordinary tick takes on the chip, or "
+                        "mhz, the chip's clock, for a guess (docs/user-guide/processor.md)")
+    if "scale" in section and "mhz" not in section:
+        raise WstsError(f"{where}: cpu.scale corrects the guess of cpu.mhz: with tick_us, change tick_us")
+    result = {}
+    for key, value in section.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < 1e9:
+            raise WstsError(f"{where}: cpu.{key} must be a number above zero, not '{value}'")
+        result[key] = value
+    if "mhz" in result:
+        result.setdefault("scale", 1)
     return result
 
 
@@ -999,6 +1026,7 @@ def parse_manifest(data: dict, path: Optional[Path] = None) -> Manifest:
     manifest.reboot = _reboot(data, where)
     manifest.power = _power(data, where)
     manifest.memory = _memory(data, where)
+    manifest.cpu = _cpu(data, where)
     manifest.tick_hz = _int(data.get("tick_hz", 10), f"{where}: tick_hz")
     manifest.catalogs = [str(c) for c in data.get("catalogs", [])]
     manifest.fpp_exclude = [str(g) for g in data.get("fpp_exclude", [])]
